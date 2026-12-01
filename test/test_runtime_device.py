@@ -14,6 +14,11 @@ from finesub.speech.runtime import device as runtime_device
 _REAL_INSTALLED_GPU_VENDORS = runtime_device.installed_gpu_vendors
 
 
+@pytest.fixture(autouse=True)
+def _isolated_vendor_platform(monkeypatch):
+    monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: False)
+
+
 def test_ct2_device_query_prepares_native_runtime_before_import(monkeypatch) -> None:
     """Device probing can be the first CT2 caller, before a model is built."""
 

@@ -6,7 +6,9 @@
 [`asr_backend.py`](../src/finesub/speech/recognition/asr_backend.py)，由
 `test/test_asr_backend_contract.py` 钉住。
 
-现在只有一个后端：打过补丁的 CTranslate2（`fw-refine`，`fw_refine_backend.RefinedWhisperModel`）。
+已登记两个后端：打过补丁的 CTranslate2（`fw-refine`）和 Apple Silicon 的实验性
+`mlx-refine`。后者仅实现 greedy，无 beam 或 batch_decode 能力，按窗口保留 trace 并在必要时
+退回 teacher-force，详见 [MLX refine 后端](mlx-refine.md)。
 云端转写（`--asr`，`speech/joint/`）不走这个面：它不进对齐循环，直接把云端的词或段送进分句 DP，写同样格式的 `-aligned.json`
 （[`docs/architecture.md`](architecture.md) 的 `speech/joint/` 一行）。
 

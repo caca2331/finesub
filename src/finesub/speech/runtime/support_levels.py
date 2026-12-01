@@ -18,7 +18,8 @@ Only GPU placements are announced. CPU paths off Windows are also unverified,
 but "which stage ran on an accelerator nobody checked" is the question the
 notice answers; the CPU label lives in the documentation.
 
-The gate is `device.is_gpu_device`, not a ``cuda`` prefix: after Intel, an
+Torch placements use `device.is_gpu_device`; MLX has an explicit Apple notice
+path without introducing a torch device family. After Intel, an
 ``xpu`` placement is just as much an accelerator placement -- and on that
 hardware it is the unverified one that most needs saying -- while a ``cpu`` one
 still needs no notice.
@@ -85,10 +86,13 @@ def note_accelerated_stage(stage: str, device: Optional[str]) -> Optional[str]:
 
     from .device import accelerator, is_gpu_device
 
-    if not is_gpu_device(device):
+    if device != "mlx" and not is_gpu_device(device):
         return device
     gpu = accelerator()
-    if not gpu.gpu_family:
+    if device == "mlx":
+        from .device import Accelerator
+        gpu = Accelerator("apple", "Apple Silicon (MLX)")
+    if device != "mlx" and not gpu.gpu_family:
         return device
     family = platform_family()
     level = support_level(gpu.vendor, family)

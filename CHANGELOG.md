@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Apple Silicon 本地识别
+
+- 源码安装的本地识别默认使用实验性 MLX refine 后端；`--device cpu` / `--gpu-tier cpu` 仍使用补丁版 CTranslate2 CPU。
+
 ## [0.7.2] - 2026-11-25
 
 这一版的大头：新的转写后端 `moss-diarization-aligner`（云端一家的文字与时间，配本机 MOSS 判的说话人）；本地 MOSS 改成 10 分钟一段转，补转、标点、日语断行与对时间一串修正；一体转写的长素材上，同一个人被拆成的几条轨交给说话人裁判并成一条；中文只纠错也读知识库，库里的中文定名有了核查；游戏专名列表加了崩坏：星穹铁道与绝区零；agy 出厂组里的 Gemini 4 Argon 换成 Gemini 4 Neon。

@@ -200,9 +200,8 @@ Separator 的 `batch_size` 在当前依赖中无效，固定为 1；“实例数
   Windows ROCm 另有两处兼容处理：加载 CTranslate2 前的 OpenMP 共存见
   [CT2 分发「Windows ROCm 导入准备」](ct2-distribution.md#windows-rocm-导入准备)，分离器的注意力回退见
   [分离器优化「Windows ROCm 注意力兼容」](separator-optimization.md#windows-rocm-注意力兼容)。
-- **Apple（MPS）**：`accelerator()` 能认出来，但目前没有阶段用它，`auto` 在 Mac 上落 `cpu` 档。等 MPS 的
-  阶段接上时，`auto` 固定落 `standard`（统一内存报不出「显存」，owner 2026-09-11 定），届时验收要记一组
-  分离 1 实例对 2 实例的吞吐。
+- **Apple（MPS）**：Apple Silicon 本地识别默认走实验性 MLX 后端，`auto` 固定落 `standard`。
+  未移植的 torch 阶段仍在 CPU 上执行；显式 CPU 请求使用 CTranslate2 CPU。
 
 ## Intel（XPU，2026-10-22）
 

@@ -148,6 +148,7 @@ class _Playback:
 
 
 class RefinedWhisperModel(WhisperModel):
+    backend_name = "fw-refine"
     """WhisperModel that reuses decoder attention for word timing.
 
     The exact one-pass contract (one temperature and one returned hypothesis)
@@ -230,6 +231,7 @@ class RefinedWhisperModel(WhisperModel):
         # word groups with the decoder trace, so a desync there is recoverable
         # by re-running through faster-whisper's own teacher-force alignment.
         self._force_teacher_force = False
+        self.refine_fallback_count = 0
         self._playback: _Playback | None = None
 
     def encode(self, features: np.ndarray):
@@ -463,6 +465,8 @@ class RefinedWhisperModel(WhisperModel):
             aligned = self._align_pending_segments(segments, tokenizer, num_frames)
         self._pending_refine_trace = None
         if aligned is None:
+            if not self._force_teacher_force:
+                self.refine_fallback_count += 1
             with phase_timing.phase("asr.refine_teacher_force"):
                 return super().add_word_timestamps(
                     segments,
