@@ -2762,6 +2762,20 @@ def _next_interval_start(
     return successor_start
 
 
+def _resume_backend_history(model, resumed, current):
+    previous = (resumed or {}).get("backend_history", [])
+    if not isinstance(previous, list):
+        previous = []
+    if resumed is not None and not previous:
+        previous = ["unrecorded"]
+    history = list(dict.fromkeys(previous + current))
+    if hasattr(model, "__dict__"):
+        model.asr_backend_history = history
+    if len(history) > 1:
+        _note("ASR backend provenance: " + " -> ".join(history))
+    return history
+
+
 def align_segments(
     intervals: List[Dict[str, object]],
     audio: Optional[np.ndarray],
@@ -2795,10 +2809,12 @@ def align_segments(
     # rather than after every group, and not after the last one (cleared below).
     checkpoint = Path(checkpoint_path) if checkpoint_path is not None else None
     fingerprint: Dict[str, object] = {}
+    backend_history = [getattr(model, "backend_name", "fw-refine")]
     if checkpoint is not None:
         fingerprint = dict(checkpoint_key or {})
         fingerprint["intervals"] = checkpoint_store.intervals_digest(intervals)
         resumed = checkpoint_store.load(checkpoint, fingerprint)
+        backend_history = _resume_backend_history(model, resumed, backend_history)
         if resumed is not None:
             out = list(resumed.get("segments") or [])
             processed_intervals = int(resumed["processed_intervals"])
@@ -3026,6 +3042,7 @@ def align_segments(
                 checkpoint,
                 {
                     "version": checkpoint_store.SCHEMA_VERSION,
+                    "backend_history": backend_history,
                     "fingerprint": fingerprint,
                     "processed_intervals": processed_intervals,
                     "group_idx": group_idx,
@@ -3114,11 +3131,13 @@ def main() -> int:
         # The same CT2 backend the stage uses, so the same oracle: torch is
         # not what decodes here (docs/gpu-profiles.md). This CLI has no
         # `--gpu-tier`, so there is no policy layer to fold in.
-        device = resolve_asr_device(args.device or DEFAULT_DEVICE)
+        backend = asr_backend.resolve_backend(args.device)
+        effective_model = asr_backend.resolve_model_name(args.model, backend)
+        device = "mlx" if backend == "mlx-refine" else resolve_asr_device(args.device or DEFAULT_DEVICE)
         device_for_usage = device
         reset_peak_gpu_memory_stats_for_run(device_for_usage)
         align_meta = asr_align_metadata(
-            model=args.model,
+            model=effective_model,
             device=device,
             language=args.language,
             gap_sec=args.gap,
@@ -3140,14 +3159,6 @@ def main() -> int:
         audio_path = Path(args.audio).expanduser().resolve()
         if not audio_path.exists():
             print("Audio file not found. Provide --audio.", file=sys.stderr)
-            return 1
-
-        try:
-            from .fw_refine_backend import RefinedWhisperModel
-        except Exception as exc:
-            # Same reason as the stage's wrapper, and worse here: this path
-            # printed a fixed sentence and dropped the cause entirely.
-            print(missing_asr_backend_message(exc), file=sys.stderr)
             return 1
 
         t0 = time.perf_counter()
@@ -3173,12 +3184,16 @@ def main() -> int:
             return 0
 
         t0 = time.perf_counter()
-        model = RefinedWhisperModel(
-            args.model,
-            device=device,
-            compute_type="float16" if device.startswith("cuda") else "float32",
-            refine_sec=REFINE_SEC,
-        )
+        try:
+            pool = asr_backend.build_pool(backend, effective_model, device=device, size=1, refine_sec=REFINE_SEC)
+            scope.callback(pool.close)
+            model = scope.enter_context(pool.lease())
+        except Exception as exc:
+            if backend != "fw-refine":
+                raise
+            print(missing_asr_backend_message(exc), file=sys.stderr)
+            return 1
+        align_meta["backend"] = backend
         t_model = time.perf_counter() - t0
         t0 = time.perf_counter()
         aligned_segments = align_segments(
@@ -3208,6 +3223,11 @@ def main() -> int:
             energy_track=None,
         )
         align_meta["word_start_correction"] = correction_stats
+        align_meta["backend_history"] = getattr(model, "asr_backend_history", [backend])
+        if len(align_meta["backend_history"]) > 1:
+            align_meta["backend_note"] = "Task decoded using: " + " -> ".join(align_meta["backend_history"])
+        if backend == "mlx-refine":
+            align_meta["mlx_refine"] = model.provenance()
 
         segments = segment_ops.drop_empty_segments(aligned_segments)
         output_segments = [round_floats(seg) for seg in segments]

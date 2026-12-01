@@ -104,6 +104,11 @@ _VISIBLE_DEVICE_VARIABLES = (
 )
 
 
+def is_apple_silicon() -> bool:
+    import platform
+    return sys.platform == "darwin" and platform.machine() in {"arm64", "aarch64"}
+
+
 def is_rocm() -> bool:
     """Whether this PyTorch is the ROCm build (AMD), which still says ``cuda``."""
 
@@ -221,7 +226,7 @@ class Accelerator:
     ``vendor`` is ``"nvidia"``, ``"amd"``, ``"intel"``, ``"apple"`` or ``""``
     (none). A description, never a placement decision: `cuda_usable`,
     `xpu_usable` and `gpu_device` decide placement. Apple's GPU is reported so
-    a run can say what it saw, but no stage uses MPS yet.
+    a run can report it; local ASR uses MLX while torch stages remain on CPU.
 
     ⚠ ``gpu_family`` used to be called ``cuda_family``. The rename is the
     point: Intel is a GPU family that nothing reaches through ``torch.cuda``,
@@ -1190,6 +1195,8 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
     if xpu_usable():
         # The accelerator the user asked for is there, under another token.
         return "xpu"
+    if is_apple_silicon():
+        return "cpu"  # Torch stages are not yet ported to Apple GPU.
     reason = cuda_unusable_reason()
     current_reporter().warning(
         "cpu-fallback",
@@ -1494,7 +1501,7 @@ def installed_gpu_vendors() -> frozenset[str]:
     Asked only when torch says there is nothing, so it cannot go through torch.
     Stdlib and read-only on both platforms: ``EnumDisplayDevicesW`` on Windows
     and PCI class 0x03 devices under ``/sys`` on Linux. macOS returns nothing --
-    no stage runs on an Apple GPU, so there is nothing to report.
+    MLX placement reports Apple support separately from torch device families.
 
     ⚠ **Windows asks the display API, not the driver registry.** The registry's
     display class keeps a subkey per adapter ever installed: this machine still

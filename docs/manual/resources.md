@@ -284,7 +284,8 @@ auto_repair = false   # 对不上时只提示，不自动重建（包括升级 F
 | NVIDIA | RTX 50 / 40 / 30 / 20 系（含 Ti、SUPER、笔记本版），GTX 1660、GTX 1650，以及数据中心的 V100 / A100 / H100 —— 显存需 ≥4GB |
 | AMD（实验） | 装了 ROCm 版 PyTorch 的 Radeon RX 6800 / 6900、RX 7000 / 9000 系与 Strix 系列 APU（RX 6700 XT 等要靠 `HSA_OVERRIDE_GFX_VERSION`，见下文「AMD 显卡」）。Windows 上只覆盖 RX 7000 / 9000 系与 Strix APU，且只能源码装：识别靠 ROCm 版补丁 wheel 上卡（没在实卡上跑过），换回 `cu128` 那份时识别回到 CPU、其余阶段照常用卡；安装版装的是 CUDA 版 PyTorch，在 A 卡上整条走 CPU。见下方等级表 |
 | Intel（实验） | 装了 XPU 版 PyTorch 的 Arc A / B 系独显与带 Arc 核显的 Core Ultra（PyTorch 的 Intel GPU 支持列表；Iris Xe、UHD 等老核显不在其中。需 Python 3.12，见下文「Intel 显卡」）。Intel 平台 `auto` 档位一律封顶 `standard`（核显的「显存」是共享内存，Arc 独显也没在 `standard` 以上标定过）；识别仍在 CPU |
-| 不支持 | GTX 10 系及更早（1080 / 1070 / 1060 / 1050、GTX 9 系等），以及 Apple 的 GPU（Mac 上目前只走 CPU） |
+| Apple Silicon（实验） | 源码安装的本地识别使用 MLX；其他 torch 阶段仍用 CPU，auto 为 standard |
+| 不支持 | GTX 10 系及更早（1080 / 1070 / 1060 / 1050、GTX 9 系等） |
 
 ### 平台与支持等级
 
@@ -297,7 +298,7 @@ auto_repair = false   # 对不上时只提示，不自动重建（包括升级 F
 | Linux + AMD | 实验 | 源码 |
 | Windows + AMD | 实验 | 源码，用 `[asr-win-rocm]`。AMD 的这条线是预览版：限 RX 7000 / 9000 系与 Strix APU、Windows 11、驱动 26.2.2、Python 3.12——见 [`repo-install.md`](repo-install.md)「Windows 上的 A 卡」 |
 | Windows + Intel | 实验 | 源码，用 `[asr-win-xpu]`。需 Python 3.12：补丁版 CTranslate2 只有 cp312 的 Windows 轮子（XPU 的 torch 轮子本身另有 cp313/cp314）。上卡的只有分离、Silero VAD 辅助与语言重解用的 Qwen 裁判，`--qwen-verify` 的尾段校验随识别留在 CPU——见 [`repo-install.md`](repo-install.md)「Intel 显卡」 |
-| macOS（Apple Silicon）+ CPU | 实验 | 源码 |
+| macOS（Apple Silicon）+ MLX / CPU | 实验 | 源码；本地识别默认 MLX，显式 CPU 使用 patched CTranslate2 |
 
 每个组合都有能装的 patched CTranslate2（[`ct2-wheel.md`](ct2-wheel.md)）。⚠ 两个 AMD 的 wheel 没有在任何一张 A 卡上跑过；
 识别出问题时的退路见 [`repo-install.md`](repo-install.md)「其他平台」。

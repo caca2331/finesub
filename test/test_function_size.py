@@ -95,7 +95,7 @@ _ALLOWED: dict[str, int] = {
     # `finish_decoded`, which the collapse ladder's window decodes call too.
     # 566 not 562 since 2026-11-10: `separated_from`, and the one call that hands it with the still-loaded referee to
     # `_separator_wipe_note` -- it has to run before the referee closes, and everything else is in that helper.
-    "finesub/speech/recognition/vad_asr_stage.py:run_vad_asr": 566,
+    "finesub/speech/recognition/vad_asr_stage.py:run_vad_asr": 564,
     # 553 not 603 since 2026-11-07: shrinkage that had gone unrecorded while the check was only `<=`.
     # 555 not 553 since 2026-11-10: capableC-tracked's windows take their speaker material (`window_speakers`).
     # 562 not 555 since 2026-11-11: a single-judged task's windows read the acoustic labels and write the sidecar

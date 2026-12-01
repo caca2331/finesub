@@ -1291,6 +1291,10 @@ def _refuse_local_moss_that_cannot_run(
         if paths.aligned_json.exists() or (asr_stage != "aligned" and paths.stable_json.exists()):
             return
         backend = joint_stage.task_backend(paths.stable_json, paths.aligned_json, requested)
+    if backend == joint_stage.LOCAL:
+        from .speech.recognition import asr_backend
+        asr_backend.resolve_model_name(shared.get("model_name") or shared.get("model") or asr_backend.DEFAULT_MODEL,
+                                       asr_backend.resolve_backend(shared.get("device"), gpu_tier=shared.get("gpu_tier")))
     if backend not in joint_asr.LOCAL_MOSS_BACKENDS:
         return
     from .speech.joint import moss_local

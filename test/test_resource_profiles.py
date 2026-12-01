@@ -12,6 +12,19 @@ from __future__ import annotations
 import io
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def _isolated_vendor_platform(monkeypatch):
+    from finesub.speech.runtime import device
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: False)
+
+
+def test_apple_auto_is_standard_but_explicit_cpu_wins(monkeypatch):
+    from finesub.speech.runtime import device
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: True)
+    assert detect_gpu_tier() == "standard"
+    assert resolve_gpu_tier("cpu") == "cpu"
+
 from finesub.reporting import NullReporter, reporting_to
 from finesub.speech.runtime.resources import (
     AUTO_CEILING_LIFT_CAPACITY_GB,

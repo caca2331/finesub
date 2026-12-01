@@ -68,6 +68,7 @@ CT2 的 CUDA graph、说话人分离的声纹之前，先看 [`decisions.md`](de
 | `speech/runtime/native_paths.py` | 模块 docstring | Windows 上原生库用窄字符打开路径，代码页不是 UTF-8（中文 Windows 是 GBK）时读错含中文的路径、报「文件不存在」。这里两件事：`use_utf8_crt_locale` 把进程的 CRT locale 切到 UTF-8（`pipeline.main` 第一行调用，覆盖所有动态链接 UCRT 的库）；CTranslate2 不靠它，它在 Windows 上本来就把 UTF-8 路径转成宽字符打开；`load_torchscript` 用文件对象加载 TorchScript，路径不进 libtorch。✱ **`torch.jit.load` 只准在这里调**（源码守卫钉着）。⚠ 维护者本机代码页是 65001，GBK 上的效果本机复现不了 |
 | `speech/recognition/fw_refine_backend.py` | `docs/wt-refine-handoff.md` | 模型池 + patched-CT2 adapter 与批解码 driver。换 wheel 前先读 `tools/wt_refine_port/ct2-patches/README.md`：CPU 回退能用，全靠 patched wheel 的 CPU GEMM 走 **oneDNN**——Ruy 在模型析构时死锁、MKL 多吃 3.4 GB 且只支持 Intel，三种失败都要真解码时才暴露。多平台 wheel 由 `build-ct2.yml` 编（`docs/ct2-distribution.md`）。encoder 的 flash attention 由 `device.ct2_flash_attention` 在 `RefinedWhisperModel.__init__` 里决定（默认 `auto`：RTX 30 及以后、fp16 时开），两个构造处不传 |
 | `speech/recognition/asr_backend.py` | `docs/asr-backends.md` | 对齐循环与 ASR 后端之间的契约：✱ 解码选项**只在 `DECODE_OPTIONS` 声明**，`transcribe.py` 只能经 `decode_options()` 拼参数；后端拒绝未知选项、声明 `capabilities`（`beam` 缺失时救援跳过 beam 级）。新后端（如 MLX）的入场条件在那份文档 |
+| `speech/recognition/mlx_refine_backend.py`, `mlx_seek.py`, `mlx_session.py` | `docs/mlx-refine.md` | Apple Silicon greedy trace、未闭合尾段与请求私有解码绑定；默认权重通过统一 HF prepare 通路 |
 
 ## 无依赖的公共层
 

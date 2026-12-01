@@ -26,6 +26,29 @@ from finesub.pipeline import (
     read_manifest,
 )
 from finesub.run_metadata import update_run_metadata
+
+
+@pytest.mark.parametrize("stage,backend,existing,refused", [
+    ("raw-srt", "local", False, True),
+    ("vocal", "local", False, False),
+    ("raw-srt", "scribe", False, False),
+    ("raw-srt", "moss-local", True, False),
+    ("raw-srt", "local", True, False),
+])
+def test_manifest_model_preflight_only_checks_pending_whisper(monkeypatch, tmp_path, stage, backend, existing, refused):
+    from finesub.speech.runtime import device
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: True)
+    monkeypatch.setenv("FINESUB_ASR_BACKEND", "auto")
+    output = tmp_path / "sample.srt"
+    paths = pipeline.default_pipeline_paths(tmp_path / "sample.wav", output_path=output)
+    if existing:
+        paths.aligned_json.write_text("{}")
+    monkeypatch.setattr(pipeline.joint_stage, "task_backend", lambda *_: backend)
+    if refused:
+        with pytest.raises(ValueError, match="MLX requires"):
+            pipeline._refuse_local_moss_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
+    else:
+        pipeline._refuse_local_moss_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
 from finesub.scheduler import BatchItem, IntakePoll, ItemResult, run_batch
 
 
