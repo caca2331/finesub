@@ -26,6 +26,14 @@ git am /path/to/tools/wt_refine_port/ct2-patches/*.patch
 | 0011 | 逐样本 `real_audio_frames`——multi-audio batch 的前置 |
 | 0012 | `flash_attention` 只作用于 encoder 的 self-attention（上游 4.8.1 在 Whisper 上把它接到了 decoder），外加 `ctranslate2.flash_attention_available()` |
 | 0013 | 构建：flash-attention 只编 Whisper encoder 用得到的 kernel（head dim 64、fp16、不要 split-KV / ALiBi / 滑窗 / 非整 head dim） |
+| 0014 | CUDA 13：cuBLAS stub 退到 `CUDA_PATH` 找 DLL 时看 `bin\x64`（CUDA 13 toolkit 的 DLL 挪到了那里）；上游 PR #2160 的那一处，原作者署名 |
+
+**0014 与 CUDA 13**：上游 4.8.1 只发 CUDA 12 构建。CUDA 13 下 4.8.1 的旧 `FindCUDA` 路径、CT2 自带的 CCCL 与
+0001–0013 都不用改（2026-12-04 CI 试编，Linux 与 Windows 一次编过）；唯一要补的是 `src/cuda/cublas_stub.cc`
+的一处：找不到 cuBLAS 时它把 `CUDA_PATH\bin` 设为 DLL 目录再试，而 CUDA 13 toolkit 把 DLL 装在 `bin\x64`。
+0014 取自上游开着的 PR #2160（在 4.9.x 上编过、测过）的第一个提交，只取这一处、不取它的文档改动。
+我们的运行环境不靠这条退路（cuBLAS 由 `speech/runtime/cuda_libs.py` 从 torch 或 `nvidia-cublas` wheel 里找），
+它只管装了 CUDA 13 toolkit、靠 `CUDA_PATH` 找 cuBLAS 的环境。上游合入后升级基线时这个补丁应当消失。
 
 **0012、0013 与 flash attention**（2026-10，A6）：上游 4.8.1 的 `flash_attention=True` 在 Whisper 上换掉的是
 **decoder** 的 self-attention（`WhisperDecoder` 继承 `TransformerDecoder`，后者读 `model.use_flash_attention()`，
@@ -38,7 +46,7 @@ KV 缓存布局也随之改变），encoder 构造层时根本不传这个开关
 特征比较开 / 关时 encoder 的输出（应只差 fp16 噪声）。没编 `WITH_FLASH_ATTN` 的 wheel 照样接受这个参数、要到第一次 encode 才抛错，所以 0012 同时暴露
 `flash_attention_available()`，调用方加载前查（`device.ct2_flash_attention`）。上游的硬条件：只有 CUDA（`WITH_HIP`
 与 `WITH_FLASH_ATTN` 同开时 CMake 直接 FATAL）、compute capability ≥ 8.0、compute type 只能 fp16 / bf16、不能上
-CPU，违反任何一条都在加载时抛错。kernel 源码用 `__CUDA_ARCH__ >= 800` 守住，架构表里留着 7.0 / 7.5 照样编得过。
+CPU，违反任何一条都在加载时抛错。kernel 源码用 `__CUDA_ARCH__ >= 800` 守住，架构表里留着 7.5 照样编得过。
 0013 是体积与编译时间：上游开 flash 要多编 32 个 cutlass kernel 文件（head dim 32–256 × fp16 / bf16 × split），
 每个在每档架构上都要几分钟、几 GB 内存，而且每个文件里又按 causal、even_MN、even_K、local、return_softmax、alibi
 （split 版再乘 split、append_KV）层层展开出几十个 kernel。只保留 head dim 64 时实测 DLL 仍从 79.3 MB 涨到
@@ -73,7 +81,8 @@ CPU，违反任何一条都在加载时抛错。kernel 源码用 `__CUDA_ARCH__ 
 2026-08 的第一次构建就因为漏了其中两项而产出了一个只能在 Ampere 上跑、且完全无法用 CPU 的
 二进制，两个问题都要到运行时才暴露。
 
-以下命令在本机（Windows 11 / MSVC 2022 / CUDA 12.8 / CMake 4.2）**实测配置通过**：
+以下命令在本机（Windows 11 / MSVC 2022 / CMake 4.2）用 CUDA 12.8 **实测配置通过**；CUDA 13.0 下的同一组标志
+（架构表去掉 7.0，见「CUDA 版本要求」）由 CI 的 `windows-cuda.sh` 编过，本机还没用 CUDA 13 手工编过：
 
 **三个构建输入都从 pip 拿，不需要装 oneAPI**（各解包到一个 CT2 的 `find_*` 认得的目录）：
 
@@ -117,7 +126,7 @@ cmake -S . -B build-cu -G "Visual Studio 17 2022" \
       -DDNNL_INCLUDE_DIR=<oneDNN>/install-trim/include \
       -DDNNL_LIBRARY=<oneDNN>/install-trim/lib/dnnl.lib \
       -DBUILD_CLI=OFF \
-      -DCUDA_ARCH_LIST="7.0;7.5;8.0;8.6;8.9;9.0+PTX"
+      -DCUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0+PTX"
 cmake --build build-cu --config Release --parallel
 ```
 
@@ -163,7 +172,7 @@ CMake 4.x 移除了对 `cmake_minimum_required < 3.5` 的兼容，而 `third_par
 
 ```bash
 grep -rohE "compute_[0-9]+,code=[a-z_0-9]+" build-cu | sort -u
-# 期望：compute_70..compute_89,code=sm_XX 各一条 + compute_90,code=compute_90（PTX）
+# 期望：compute_75..compute_89,code=sm_XX 各一条 + compute_90,code=compute_90（PTX）
 ```
 
 构建完成后再验一次二进制本身：
@@ -184,7 +193,7 @@ cuobjdump --list-elf build-cu/.../ctranslate2.dll | grep -oE "sm_[0-9]+" | sort 
 
 `src/cuda/utils.cc` 的 `get_gpu_count()` 拿不到设备时吞掉错误码返回 0，不抛不崩。
 
-本机实测导入表（`dumpbin /dependents`）可交叉验证：
+本机实测导入表（`dumpbin /dependents`，CUDA 12 构建时）可交叉验证：
 
 | | 加载期 CUDA 依赖 | 运行时查找 |
 | --- | --- | --- |
@@ -192,20 +201,24 @@ cuobjdump --list-elf build-cu/.../ctranslate2.dll | grep -oE "sm_[0-9]+" | sort 
 | 新构建（`ON`） | 无 | `cublas64_12.dll` |
 | 官方 PyPI wheel 4.8.1 | 无 | `cublas64_12.dll` |
 
-**新构建与官方 wheel 同构**——上游正是靠这套机制用一个包同时支持 CPU 与 GPU。
+**新构建与官方 wheel 同构**——上游正是靠这套机制用一个包同时支持 CPU 与 GPU。CUDA 13 构建只是运行时查找的名字
+换成 `cublas64_13.dll` / `libcublas.so.13`（名字由 toolkit 的主版本编进二进制），CI 冒烟（`../ct2-build/smoke.py`）
+就是扫二进制里的这个名字，确认构建真的用了 CUDA 13。
 
 ⚠️ **仍未在真正没有 NVIDIA 驱动的机器上实测**（本机有卡）。证据链完整且与上游一致，
 但这是推断加旁证，不是实测。
 
-**CUDA 版本要求**：`cublas64_12.dll` 里的 `12` 是主版本，任何 CUDA 12.x 都可以
-（minor version compatibility）。不需要 cuDNN（`WITH_CUDNN=OFF`）。但 **Blackwell 例外**：
-它没有原生 SASS、必须 JIT sm_90 的 PTX，而 PTX ISA 8.7 需要 CUDA 12.8 级别的驱动
-（Windows 约 571.x+）；sm_70–90 的卡有原生 SASS，较老的 12.x 驱动即可。
+**CUDA 版本要求**：用 CUDA 13.0 编（`../ct2-build/` 的两个 CUDA 脚本）。`cublas64_13.dll` 里的 `13` 是主版本，
+任何 CUDA 13.x 的 cuBLAS 都可以（minor version compatibility），CUDA 12 的不行。不需要 cuDNN（`WITH_CUDNN=OFF`）。
+驱动要 R580 或更新（CUDA 13.0 的最低驱动，所有卡一样）。架构表是 `7.5;8.0;8.6;8.9;9.0+PTX`：
+CUDA 13 的 nvcc 拒绝 `compute_70`，所以 **Volta（sm_70，TITAN V / V100）不再支持**，CUDA 12 构建时表里还有 7.0；
+改表时同步 `../ct2-build/common.sh` 的 `CT2_CUDA_ARCH_LIST` 与 `device.CT2_MIN_COMPUTE_CAPABILITY`（后两者有测试钉在一起）。
+sm_75–90 的卡有原生 SASS；Blackwell（sm_100 / sm_120）没有，靠驱动 JIT sm_90 的 PTX。
 
-**分发待办**：真正用 GPU 时 `cublas64_12.dll` 必须在 DLL 搜索路径上。目前靠调用方
-`os.add_dll_directory(CUDA toolkit bin)`。官方 wheel 同样不打包它——即它也要求机器上有
-CUDA 12 的 cuBLAS。打包时需在三者中选一：随包分发、声明 `nvidia-cublas-cu12` 依赖、
-或要求用户装 CUDA toolkit。
+**cuBLAS 从哪来**：我们的 wheel 与官方 wheel 一样不打包 cuBLAS。真正用 GPU 时由
+`speech/runtime/cuda_libs.py` 在建模型前把它找出来：Windows 上是 cu130 torch 自带的 `torch/lib/cublas64_13.dll`
+（或装了的话 `nvidia-cublas` wheel 的 `nvidia/cu13/bin/x86_64`），Linux 上是 torch 依赖的 `nvidia-cublas`
+（`nvidia/cu13/lib`）。所以 CT2 wheel 与 torch 必须是同一个 CUDA 主版本。
 
 **~~本机没有 MKL / oneDNN / OpenBLAS，Ruy 是唯一零外部依赖的选择~~ —— 这个前提是错的
 （2026-08-10 更正）。** MKL、oneDNN、Intel OpenMP 的构建输入 **PyPI 上都有**

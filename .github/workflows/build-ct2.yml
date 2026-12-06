@@ -5,7 +5,9 @@ name: Build patched CTranslate2
 # tools/wt_refine_port/ct2-build. Process and rules: docs/ct2-distribution.md.
 #
 # Triggers, deliberately narrow because the publish job writes to a Release:
-# - workflow_dispatch: the only way to publish (inputs.publish).
+# - workflow_dispatch: the only way to publish (inputs.publish). It must exist
+#   on main to be dispatchable, but may be dispatched on a ct2-build-test/**
+#   branch, which then runs that branch's copy of this file and the scripts.
 # - push to ct2-build-test/**: builds and smoke-tests without publishing, so the
 #   workflow can be exercised before it exists on main. Fork pull requests never
 #   produce push events in this repository; there is no pull_request trigger.
@@ -59,12 +61,12 @@ jobs:
         run: |
           import json, os
           all_variants = [
-              {"variant": "macos-cpu", "os": "macos-14", "script": "macos-cpu.sh", "suffix": "cpu", "smoke": True, "flash": False},
-              {"variant": "linux-cuda", "os": "ubuntu-22.04", "script": "linux-cuda.sh", "suffix": "cu128", "smoke": True, "flash": True},
-              {"variant": "windows-cuda", "os": "windows-2022", "script": "windows-cuda.sh", "suffix": "cu128", "smoke": True, "flash": True},
+              {"variant": "macos-cpu", "os": "macos-14", "script": "macos-cpu.sh", "suffix": "cpu", "smoke": True, "flash": False, "cublas": ""},
+              {"variant": "linux-cuda", "os": "ubuntu-22.04", "script": "linux-cuda.sh", "suffix": "cu130", "smoke": True, "flash": True, "cublas": "libcublas.so.13"},
+              {"variant": "windows-cuda", "os": "windows-2022", "script": "windows-cuda.sh", "suffix": "cu130", "smoke": True, "flash": True, "cublas": "cublas64_13.dll"},
               # The HIP builds link the system ROCm, which no hosted runner has: built, not smoke-tested.
-              {"variant": "linux-rocm", "os": "ubuntu-24.04", "script": "linux-rocm.sh", "suffix": "rocm7.2", "smoke": False, "flash": False},
-              {"variant": "windows-rocm", "os": "windows-2022", "script": "windows-rocm.sh", "suffix": "rocm7.2", "smoke": False, "flash": False},
+              {"variant": "linux-rocm", "os": "ubuntu-24.04", "script": "linux-rocm.sh", "suffix": "rocm7.2", "smoke": False, "flash": False, "cublas": ""},
+              {"variant": "windows-rocm", "os": "windows-2022", "script": "windows-rocm.sh", "suffix": "rocm7.2", "smoke": False, "flash": False, "cublas": ""},
           ]
           wanted = os.environ["VARIANTS"].strip()
           names = {v["variant"] for v in all_variants} if wanted == "all" else {n.strip() for n in wanted.split(",") if n.strip()}
@@ -162,10 +164,12 @@ jobs:
           python -m pip install wheel/*.whl
           python -m pip install faster-whisper==1.2.1 numpy
           python -c "import ctranslate2; print(ctranslate2.__version__)"
-      - name: Decode on the CPU and delete the model
+      - name: Check the build, decode on the CPU and delete the model
         shell: bash
         env:
           CT2_EXPECT_FLASH_ATTN: ${{ matrix.flash }}
+          # The cuBLAS name compiled into the stub proves which CUDA built the wheel.
+          CT2_EXPECT_CUBLAS: ${{ matrix.cublas }}
         run: python tools/wt_refine_port/ct2-build/smoke.py
 
   publish:
@@ -199,7 +203,10 @@ jobs:
               exit 1
             fi
           done
+          # --target: the tag keeps the commit that built the wheels reachable after
+          # a ct2-build-test/** branch it was dispatched on is deleted.
           gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" \
+            --target "$GITHUB_SHA" \
             --title "patched CTranslate2 $CT2_VERSION+finesub$LABEL" \
             --notes "Built by build-ct2.yml from tools/wt_refine_port/ct2-patches at ${GITHUB_SHA}."
           gh release upload "$tag" wheels/*.whl

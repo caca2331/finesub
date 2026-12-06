@@ -32,8 +32,9 @@ build_onednn() {
 CT2_GPU_BUILD_JOBS="${CT2_GPU_BUILD_JOBS:-2}"
 
 # The CUDA architecture list of every CUDA variant; bump together with
-# device.CT2_MIN_COMPUTE_CAPABILITY and ../ct2-patches/README.md.
-CT2_CUDA_ARCH_LIST="7.0;7.5;8.0;8.6;8.9;9.0+PTX"
+# device.CT2_MIN_COMPUTE_CAPABILITY and ../ct2-patches/README.md. No 7.0: the
+# CUDA 13 nvcc refuses compute_70 (Volta and older).
+CT2_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0+PTX"
 
 # Flash attention in the CUDA variants (patch 0012 routes it to the Whisper
 # encoder, 0013 compiles only the head dimension 64 kernels). The HIP variants
