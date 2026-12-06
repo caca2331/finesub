@@ -61,7 +61,7 @@ jobs:
         run: |
           import json, os
           all_variants = [
-              {"variant": "macos-cpu", "os": "macos-14", "script": "macos-cpu.sh", "suffix": "cpu", "smoke": True, "flash": False, "cublas": ""},
+              {"variant": "macos-cpu", "os": "macos-15", "script": "macos-cpu.sh", "suffix": "cpu", "smoke": True, "flash": False, "cublas": ""},
               {"variant": "linux-cuda", "os": "ubuntu-22.04", "script": "linux-cuda.sh", "suffix": "cu130", "smoke": True, "flash": True, "cublas": "libcublas.so.13"},
               {"variant": "windows-cuda", "os": "windows-2022", "script": "windows-cuda.sh", "suffix": "cu130", "smoke": True, "flash": True, "cublas": "cublas64_13.dll"},
               # The HIP builds link the system ROCm, which no hosted runner has: built, not smoke-tested.
