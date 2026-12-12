@@ -81,8 +81,8 @@ class RequestModel:
         return decoding.detect_language(self, mel, tokenizer)
 
 
-def bind_transcribe(model, timing):
-    from .mlx_seek import adapt_seek_source, split_window
+def bind_transcribe(model, timing, split):
+    from .mlx_seek import adapt_seek_source
 
     module = importlib.import_module("mlx_whisper.transcribe")
     upstream = module.transcribe
@@ -91,7 +91,7 @@ def bind_transcribe(model, timing):
     namespace.update(
         ModelHolder=SimpleNamespace(get_model=lambda *_args, **_kwargs: model),
         add_word_timestamps=timing,
-        _finesub_split_window=split_window,
+        _finesub_split_window=split,
     )
     exec(compile(adapt_seek_source(source), "<finesub-mlx-whisper-0.4.3>", "exec"), namespace)
     digest = hashlib.sha256(source.encode()).hexdigest()

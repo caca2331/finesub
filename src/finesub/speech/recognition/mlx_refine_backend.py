@@ -215,13 +215,17 @@ def _trace_spans(trace: MlxDecodeTrace, tokenizer: Any) -> list[TimestampSpan]:
     tail = tokens[consumed:]
     if len(tail) >= 2 and tail[0] >= tokenizer.timestamp_begin:
         if len(trace.tokens) > len(tokens):
-            spans.append(
-                TimestampSpan(
-                    consumed,
-                    len(tokens),
-                    (*tail, int(tokenizer.eot)),
+            # Ended by EOT. After complete spans the split drops this tail and
+            # re-decodes it (`mlx_seek`), so it gets no span; alone in its window
+            # it is the one segment, aligned up to the EOT query.
+            if not spans:
+                spans.append(
+                    TimestampSpan(
+                        consumed,
+                        len(tokens),
+                        (*tail, int(tokenizer.eot)),
+                    )
                 )
-            )
         else:
             spans.append(
                 TimestampSpan(consumed, len(tokens) - 1, tuple(tail), unfinished=True)
@@ -300,7 +304,7 @@ class MlxRefineModel:
         from .mlx_session import bind_transcribe
         timing = importlib.import_module("mlx_whisper.transcribe").add_word_timestamps
         self._run_transcribe, self.transcribe_source_sha256 = bind_transcribe(
-            self.request_model, lambda **kw: self._add_word_timestamps(timing, **kw))
+            self.request_model, lambda **kw: self._add_word_timestamps(timing, **kw), self._split_window)
         self.runtime_versions["transcribe_source_sha256"] = self.transcribe_source_sha256
 
     def _decode(self, _model: Any, mel: Any, options: Any):
@@ -335,6 +339,15 @@ class MlxRefineModel:
         mx.eval(results[0].audio_features)
         self._latest_trace = task.trace()
         return results[0]
+
+    def _split_window(self, tokens, tokenizer, *args):
+        """`mlx_seek.split_window`, told from this window's trace whether the decode hit the length limit."""
+
+        from .mlx_seek import split_window
+
+        trace = self._latest_trace
+        hit_limit = trace is not None and trace.tokens[-1:] != (tokenizer.eot,)
+        return split_window(tokens, tokenizer, *args, hit_length_limit=hit_limit)
 
     def _align_trace(
         self,

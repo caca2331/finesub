@@ -65,32 +65,41 @@ def test_mlx_routing_respects_explicit_cpu_and_source_platform(monkeypatch):
         asr_backend.resolve_backend()
 
 
-@pytest.mark.parametrize("tokens,unfinished", [
-    ((200, 1, 205, 205, 2), True),
-    ((200, 1, 205, 205, 2, 100), False),
-    ((200, 1, 100), False),
+@pytest.mark.parametrize("tokens,kept,seek_after,whole_window", [
+    # No EOT: the decode hit the length limit. The unfinished tail is kept and
+    # the whole window consumed, as the CT2 backend does.
+    ((200, 1, 205, 205, 2), 5, 6000, True),
+    ((200, 1), 2, 6000, True),
+    # EOT after a complete segment: upstream's -- the tail is dropped, seek
+    # goes back to the last timestamp, and the trace gives it no span.
+    ((200, 1, 205, 205, 2, 100), 3, 3010, False),
+    # EOT with no timestamp pair: one segment, aligned up to the EOT query;
+    # not the whole window, so upstream moves seek back to the last word's end.
+    ((200, 1, 100), 2, 6000, False),
 ])
-def test_mlx_seek_and_trace_keep_tail_or_early_eot(tokens, unfinished):
+def test_mlx_seek_matches_ct2_for_length_limit_and_early_eot(tokens, kept, seek_after, whole_window):
     np = pytest.importorskip("numpy")
     pytest.importorskip("scipy")
-    from finesub.speech.recognition.mlx_refine_backend import MlxDecodeTrace, _trace_spans
-    from finesub.speech.recognition.mlx_seek import split_window
+    from finesub.speech.recognition.mlx_refine_backend import MlxDecodeTrace, MlxRefineModel, _trace_spans
 
     tokenizer = SimpleNamespace(eot=100, timestamp_begin=200)
     trace = MlxDecodeTrace(tokens, tuple(-0.1 for _ in tokens),
                            np.zeros((len(tokens), 2, 1500)), np.zeros(1700))
+    model = MlxRefineModel.__new__(MlxRefineModel)
+    model._latest_trace = trace
     spans = _trace_spans(trace, tokenizer)
     decoded = np.array([t for t in tokens if t != tokenizer.eot])
-    segments, seek, full_window = split_window(
+    segments, seek, full_window = model._split_window(
         decoded, tokenizer, lambda **kw: kw, None, 30., 30., 3000, 3000, 2, .02)
-    assert seek == 6000 and full_window
+    assert (seek, full_window) == (seek_after, whole_window)
     assert len(segments) == len(spans)
-    assert spans[-1].unfinished is unfinished
-    assert segments[-1]["end"] == 60.
-    assert sum(len(s["tokens"]) for s in segments) == len(decoded)
+    assert sum(len(s["tokens"]) for s in segments) == kept
     for segment, span in zip(segments, spans):
         assert tuple(segment["tokens"]) == tuple(decoded[span.token_start:span.token_end + 1])
-    if tokens[-1] == tokenizer.eot:
+    assert spans[-1].unfinished is (tokens[-1] != tokenizer.eot)
+    if whole_window:
+        assert segments[-1]["end"] == 60.
+    if tokens[-1] == tokenizer.eot and kept == len(decoded):
         assert spans[-1].tokens[-1] == tokenizer.eot
         assert trace.token_logprobs[spans[-1].token_end] == -0.1
 

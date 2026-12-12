@@ -1,9 +1,13 @@
-"""Timestamp splitting for MLX 0.4.3, retaining CT2-style unfinished tails.
+"""Timestamp splitting for MLX 0.4.3, with the CT2 backend's seek semantics.
 
-The pinned upstream loop drops the tail after a consecutive timestamp pair.
-FineSub aligns that tail using its actual final query, and consumes the full
-window instead of decoding it again. Early EOT uses its recorded query as a
-temporary alignment boundary; it is not an invented decoded timestamp.
+The pinned upstream loop drops the tail after a consecutive timestamp pair and
+re-decodes it. The CT2 backend (`RefinedWhisperModel._split_segments_by_timestamps`)
+departs from that in one case only: a tail cut off by the decode length limit
+is kept and the whole window consumed. This does the same, and nothing more:
+a tail ended by EOT is upstream's, dropped after complete segments, and a
+window with no timestamp pair stays one segment -- upstream then moves seek
+back to the last word's end. The split cannot tell the two endings apart (its
+tokens carry no EOT), so the caller says which from the decode trace.
 """
 from __future__ import annotations
 
@@ -11,7 +15,8 @@ import numpy as np
 
 
 def split_window(tokens, tokenizer, new_segment, result, time_offset,
-                 segment_duration, seek, segment_size, input_stride, time_precision):
+                 segment_duration, seek, segment_size, input_stride, time_precision,
+                 *, hit_length_limit=False):
     values = np.asarray(tokens)
     timestamp = values >= tokenizer.timestamp_begin
     single_ending = timestamp[-2:].tolist() == [False, True]
@@ -20,7 +25,7 @@ def split_window(tokens, tokenizer, new_segment, result, time_offset,
     if not cuts:
         duration = segment_duration
         stamps = values[timestamp]
-        unfinished = bool(len(values) >= 2 and timestamp[0] and not timestamp[-1])
+        unfinished = bool(hit_length_limit and len(values) >= 2 and timestamp[0] and not timestamp[-1])
         if len(stamps) and not unfinished and stamps[-1] != tokenizer.timestamp_begin:
             duration = (int(stamps[-1]) - tokenizer.timestamp_begin) * time_precision
         segments.append(new_segment(start=time_offset, end=time_offset + duration,
@@ -28,7 +33,7 @@ def split_window(tokens, tokenizer, new_segment, result, time_offset,
         return segments, seek + segment_size, single_ending or unfinished
     tail_start = cuts[-1]
     tail = values[tail_start:]
-    unfinished = bool(len(tail) >= 2 and tail[0] >= tokenizer.timestamp_begin
+    unfinished = bool(hit_length_limit and len(tail) >= 2 and tail[0] >= tokenizer.timestamp_begin
                       and tail[-1] < tokenizer.timestamp_begin)
     if single_ending or unfinished:
         cuts.append(len(values))

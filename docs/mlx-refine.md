@@ -6,7 +6,9 @@ Apple Silicon 的实验性本地 Whisper 后端使用 `mlx-whisper==0.4.3`、`ml
 解码时保存选中 token 的概率、alignment heads cross-attention、终止状态和真实帧边界，
 交给共享 WT refine 逻辑产生词、confidence 与 alignment_events。
 trace 与分段对账失败时，仅该窗口改用 teacher-force 对齐，并记录次数与原因。
-未闭合尾段必须保留并整窗前进，避免在相同音频上重复解码。
+分段与 seek 和 CT2 后端一致：撞上解码长度上限的未闭合尾段保留并整窗前进；
+由 EOT 结束的尾段照上游，跟在完整段后面就丢掉、回到最后一个词的结尾重解，独占一窗时就是这一窗唯一的段。
+两种结尾靠 trace 里有没有 EOT 区分。
 
 当前移植版本仅声明已实现的解码能力；未知选项在入口拒绝。
 CPU 运行使用 patched CTranslate2；缺少其 trace 扩展必须报错。
