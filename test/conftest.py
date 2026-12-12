@@ -423,6 +423,10 @@ def _no_installed_cards(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(device, "installed_gpu_vendors", frozenset)
     monkeypatch.setattr(device, "_WARNED_UNUSED_CARD", False)
+    # Nor which platform it is: the macOS CI runner is Apple Silicon, where
+    # `cpu_by_design()` silences every fallback the mocked tests expect.
+    # Tests of Apple behaviour set this to True themselves.
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: False)
 
 
 @pytest.fixture(autouse=True)

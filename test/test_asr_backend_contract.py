@@ -149,15 +149,25 @@ def test_hardware_acceptance_counts_internal_teacher_force():
 
 
 @pytest.mark.parametrize("forced", [False, True])
-def test_refine_window_counters_exclude_explicit_forcing(monkeypatch, forced):
-    from collections import Counter
-    from finesub.speech.recognition import fw_refine_backend as fw, mlx_refine_backend as mlx
+def test_ct2_refine_window_counter_excludes_explicit_forcing(monkeypatch, forced):
+    pytest.importorskip("faster_whisper")
+    from finesub.speech.recognition import fw_refine_backend as fw
+
     model = fw.RefinedWhisperModel.__new__(fw.RefinedWhisperModel)
     model._force_teacher_force, model.refine_fallback_count = forced, 0
     model._align_pending_segments = lambda *_: None
     monkeypatch.setattr(fw.WhisperModel, "add_word_timestamps", lambda *_: None)
     model.add_word_timestamps([], None, None, 10, "", "", 0.)
     assert model.refine_fallback_count == int(not forced)
+
+
+@pytest.mark.parametrize("forced", [False, True])
+def test_mlx_refine_window_counter_excludes_explicit_forcing(forced):
+    from collections import Counter
+
+    pytest.importorskip("scipy")
+    from finesub.speech.recognition import mlx_refine_backend as mlx
+
     model = mlx.MlxRefineModel.__new__(mlx.MlxRefineModel)
     model._force_teacher_force, model.refine_fallback_count = forced, 0
     model.teacher_force_count, model.fallback_reasons = 0, Counter()

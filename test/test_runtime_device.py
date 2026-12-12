@@ -14,11 +14,6 @@ from finesub.speech.runtime import device as runtime_device
 _REAL_INSTALLED_GPU_VENDORS = runtime_device.installed_gpu_vendors
 
 
-@pytest.fixture(autouse=True)
-def _isolated_vendor_platform(monkeypatch):
-    monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: False)
-
-
 def test_apple_silicon_cpu_placement_is_by_design_not_a_fallback(monkeypatch, reported) -> None:
     """`auto` lands on `standard` on Apple Silicon, so every GPU-tier fallback path is reached there.
 
@@ -40,6 +35,10 @@ def test_apple_silicon_cpu_placement_is_by_design_not_a_fallback(monkeypatch, re
     assert runtime_device.resolve_asr_device("cuda", gpu_allowed=profile.gpu) == "cpu"
     assert runtime_device.resolve_device("cuda") == "cpu"
     assert reported.codes() == []
+    # Only the default accelerator request is by design: an explicit Intel one still says it fell back.
+    monkeypatch.setattr(separation, "xpu_unusable_reason", lambda: "no Intel GPU")
+    assert separation._settle_separation_device("xpu", profile) == (None, "cpu")
+    assert reported.codes() == ["cpu-fallback"]
 
 
 def test_ct2_device_query_prepares_native_runtime_before_import(monkeypatch) -> None:
