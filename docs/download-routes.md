@@ -347,9 +347,13 @@ lgpl 构建里有 `libopenh264`，但它吃码率不吃 `-crf`、没有 `-tune s
 `("libopus", "aac")`——`libopus` 我们从来没有请求过（`.ogg` 是 soundfile 写的 Vorbis），
 `libx264` 又不在里面，两头都错，于是一个缺 x264 的构建可以一路通过体检。
 
-`version` 是**静态标签而不是构建号**（`n9.0-latest`）：`status()` 比的是 installed == spec.version，
+`version` 是**静态标签而不是构建号**（`n9.1-latest`）：`status()` 比的是 installed == spec.version，
 所以装过一次不会每天重下；要把所有人推到新 ffmpeg，改这个标签，用户看到 `outdated`
 （提示升级，不阻塞）。
+
+⚠ **资产名跟着上游的发行分支走，会过期**：`latest` 里每个大版本只留最新的那个小版本（2026-12 是 `n8.1` 与
+`n9.1`），上游从 9.0 升到 9.1 时 `n9.0` 那个资产整个消失，已发布版本的首次装机就 404 在下 ffmpeg 那一步。
+发版前的 `scripts/check-pinned-urls.ps1` 会在这里红；修法是把 URL、`version` 与 `required_files` 里的版本号一起改成上游现有的那个。
 
 失败面比钉死的多一处：`api.github.com` 得能连上（未认证按 IP 每小时 60 次；一次装机花一次，
 只有共用出口才可能撞到，撞到时报的是「稍后重试」而不是下载损坏）。
