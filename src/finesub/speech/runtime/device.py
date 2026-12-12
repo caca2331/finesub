@@ -109,6 +109,19 @@ def is_apple_silicon() -> bool:
     return sys.platform == "darwin" and platform.machine() in {"arm64", "aarch64"}
 
 
+def cpu_by_design() -> bool:
+    """Whether torch and CTranslate2 stay on the CPU here by design, not as a fallback.
+
+    True on Apple Silicon: its GPU is reached only by the MLX ASR backend
+    (`docs/mlx-refine.md`); no torch stage and no CT2 build runs on it. A CPU
+    placement there is the plan, so "falling back to CPU" would send the user
+    after a fault that does not exist. Every fallback warning that a GPU tier
+    can reach asks this first.
+    """
+
+    return is_apple_silicon()
+
+
 def is_rocm() -> bool:
     """Whether this PyTorch is the ROCm build (AMD), which still says ``cuda``."""
 
@@ -644,7 +657,7 @@ def resolve_asr_device(requested_device: str, *, gpu_allowed: bool = True) -> st
         return device
     if normalized != "cuda":
         raise ValueError(_device_index_refusal(device))
-    if not gpu_allowed:
+    if not gpu_allowed or cpu_by_design():
         return "cpu"
     if xpu_usable() and not cuda_usable():
         # `"cuda"` is the historical spelling of "the accelerator", so this is
@@ -1195,8 +1208,8 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
     if xpu_usable():
         # The accelerator the user asked for is there, under another token.
         return "xpu"
-    if is_apple_silicon():
-        return "cpu"  # Torch stages are not yet ported to Apple GPU.
+    if cpu_by_design():
+        return "cpu"
     reason = cuda_unusable_reason()
     current_reporter().warning(
         "cpu-fallback",

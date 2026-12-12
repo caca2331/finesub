@@ -19,6 +19,29 @@ def _isolated_vendor_platform(monkeypatch):
     monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: False)
 
 
+def test_apple_silicon_cpu_placement_is_by_design_not_a_fallback(monkeypatch, reported) -> None:
+    """`auto` lands on `standard` on Apple Silicon, so every GPU-tier fallback path is reached there.
+
+    Separation, the recall repair's ASR device (`resolve_asr_device` with `gpu_allowed` from the tier)
+    and the torch resolver all place on the CPU, and none of them may say "falling back".
+    """
+
+    from finesub.speech.preprocessing.separator import separation
+    from finesub.speech.runtime.resources import get_resource_profile
+
+    monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: True)
+    for module in (runtime_device, separation):
+        monkeypatch.setattr(module, "cuda_usable", lambda: False)
+        monkeypatch.setattr(module, "xpu_usable", lambda: False)
+    profile = get_resource_profile("standard")
+    assert profile.gpu
+
+    assert separation._settle_separation_device("cuda", profile) == (None, "cpu")
+    assert runtime_device.resolve_asr_device("cuda", gpu_allowed=profile.gpu) == "cpu"
+    assert runtime_device.resolve_device("cuda") == "cpu"
+    assert reported.codes() == []
+
+
 def test_ct2_device_query_prepares_native_runtime_before_import(monkeypatch) -> None:
     """Device probing can be the first CT2 caller, before a model is built."""
 

@@ -37,6 +37,7 @@ from ....reporting import (
     terminal_reporter,
 )
 from ...runtime.device import (
+    cpu_by_design,
     cuda_unusable_reason,
     cuda_usable,
     device_type,
@@ -1250,7 +1251,7 @@ def _settle_separation_device(
         # A FALLBACK only: an explicit `--device cpu` and a `cpu` tier are
         # choices, and warning "the GPU is unavailable" about a choice would
         # send the user to check a driver that is fine.
-        if requested_family in ("cuda", "xpu") and resource_profile.gpu:
+        if requested_family in ("cuda", "xpu") and resource_profile.gpu and not cpu_by_design():
             _warn_separation_falls_back(device)
         return None, "cpu"
     # The placement is the family that answered yes, not `gpu_device()`: on a
