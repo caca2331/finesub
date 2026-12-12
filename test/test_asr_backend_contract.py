@@ -155,10 +155,12 @@ def test_ct2_refine_window_counter_excludes_explicit_forcing(monkeypatch, forced
 
     model = fw.RefinedWhisperModel.__new__(fw.RefinedWhisperModel)
     model._force_teacher_force, model.refine_fallback_count = forced, 0
+    model.refine_eligible_count = 0
     model._align_pending_segments = lambda *_: None
     monkeypatch.setattr(fw.WhisperModel, "add_word_timestamps", lambda *_: None)
     model.add_word_timestamps([], None, None, 10, "", "", 0.)
     assert model.refine_fallback_count == int(not forced)
+    assert model.refine_eligible_count == int(not forced)
 
 
 @pytest.mark.parametrize("forced", [False, True])

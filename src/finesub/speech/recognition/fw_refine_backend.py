@@ -232,6 +232,7 @@ class RefinedWhisperModel(WhisperModel):
         # by re-running through faster-whisper's own teacher-force alignment.
         self._force_teacher_force = False
         self.refine_fallback_count = 0
+        self.refine_eligible_count = 0
         self._playback: _Playback | None = None
 
     def encode(self, features: np.ndarray):
@@ -456,6 +457,8 @@ class RefinedWhisperModel(WhisperModel):
         append_punctuations: str,
         last_speech_timestamp: float,
     ):
+        if not self._force_teacher_force:
+            self.refine_eligible_count += 1
         # Two siblings, not one span: `asr.refine` is the Python pass that
         # reuses the decoder trace, and the fallback below is faster-whisper's
         # own cross-attention alignment -- the cost of *not* being able to

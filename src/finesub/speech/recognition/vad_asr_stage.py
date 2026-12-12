@@ -1277,6 +1277,9 @@ def _record_backend_stats(metadata, backend, model):
         metadata["backend_note"] = "Task decoded using: " + " -> ".join(metadata["backend_history"])
     if backend == "mlx-refine":
         metadata["mlx_refine"].update(model.provenance())
+    elif (eligible := getattr(model, "refine_eligible_count", None)) is not None:
+        metadata["fw_refine"]["refine_eligible_windows"] = eligible
+        metadata["fw_refine"]["refine_fallback_rate"] = model.refine_fallback_count / eligible if eligible else None
     metadata["recovery"]["refine_teacher_force_windows"] = getattr(model, "refine_fallback_count", 0)
 
 
