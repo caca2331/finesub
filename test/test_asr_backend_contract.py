@@ -162,10 +162,8 @@ def test_refine_window_counters_exclude_explicit_forcing(monkeypatch, forced):
     model._force_teacher_force, model.refine_fallback_count = forced, 0
     model.teacher_force_count, model.fallback_reasons = 0, Counter()
     model._align_trace = lambda *_: None
-    model._record_search_alignment = lambda *_: None
-    model._teacher_force_timing = lambda *_, **kw: None
     model._last_fallback_reason = "test"
-    model._add_word_timestamps(None, segments=[], tokenizer=None, num_frames=10)
+    model._add_word_timestamps(lambda **_: None, segments=[], tokenizer=None, num_frames=10)
     assert model.refine_fallback_count == int(not forced)
 
 
@@ -196,8 +194,6 @@ def test_backend_resume_is_provenance_not_identity():
 def test_mlx_unknown_language_stays_null(monkeypatch):
     import sys
     import threading
-    from collections import Counter
-
     pytest.importorskip("scipy")
     from finesub.speech.recognition import mlx_refine_backend as backend, mlx_session
 
@@ -213,11 +209,52 @@ def test_mlx_unknown_language_stays_null(monkeypatch):
     model._force_teacher_force = model._detect_disfluencies = False
     model._collect_refine_signals = model._collect_attention_signals = False
     model.request_model, model.model_path = object(), "model"
-    model.runtime_versions, model.search_stats = {}, Counter()
     model.condition_on_previous_text, model.peak_memory_bytes = True, 0
-    model.encoder = SimpleNamespace(hits=0, misses=0, evictions=0, bytes=0)
     model._run_transcribe = lambda *a, **kw: {"segments": [], "language": None}
     assert model.transcribe_wt(None, language=None)["language"] is None
+
+
+def test_mlx_pool_holds_one_model_one_lease_at_a_time(monkeypatch):
+    import threading
+
+    pytest.importorskip("scipy")
+    from finesub.speech.recognition import mlx_refine_backend as backend
+
+    built, closed, fail = [], [], [True]
+
+    class Model:
+        def __init__(self, name, **kwargs):
+            if fail[0]:
+                fail[0] = False
+                raise RuntimeError("load failed")
+            built.append(self)
+
+        def close(self):
+            closed.append(self)
+
+    monkeypatch.setattr(backend, "MlxRefineModel", Model)
+    with pytest.raises(ValueError, match="size must be 1"):
+        backend.MlxRefineModelPool("m", size=2)
+    pool = backend.MlxRefineModelPool("m", size=1)
+    with pytest.raises(RuntimeError, match="load failed"):
+        pool.warm()
+    pool.warm()  # a failed load is retried
+    entered = threading.Event()
+
+    def second_lease():
+        with pool.lease():
+            entered.set()
+
+    with pool.lease() as first:
+        other = threading.Thread(target=second_lease)
+        other.start()
+        assert not entered.wait(0.2)  # held until the first lease ends
+    other.join(5)
+    assert entered.is_set() and built == [first]
+    pool.close()
+    assert closed == [first]
+    with pool.lease() as again:
+        assert again is not first and built == [first, again]
 
 
 class _MissingRequired:

@@ -18,7 +18,6 @@ import importlib
 import inspect
 import math
 import threading
-import time
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -104,7 +103,6 @@ def _require_internal_contract() -> None:
 class _TraceInference:
     def __init__(self, model: Any) -> None:
         self.model = model
-        self.keep_device = getattr(model, "keep_attention_on_device", False)
         self.kv_cache = None
         self.rows: list[np.ndarray] = []
 
@@ -118,7 +116,7 @@ class _TraceInference:
         selected = mx.stack(
             [cross_qk[int(layer)][0, int(head), -1] for layer, head in heads]
         )
-        self.rows.append(selected.astype(mx.float32) if self.keep_device else np.asarray(selected, dtype=np.float32))
+        self.rows.append(np.asarray(selected, dtype=np.float32))
         return logits.astype(mx.float32)
 
     def rearrange_kv_cache(self, source_indices: Iterable[int]) -> None:
@@ -179,11 +177,7 @@ class _TraceDecodingTask:
     def trace(self) -> MlxDecodeTrace | None:
         if not self.inference.rows or not self.selected_tokens:
             return None
-        if self.inference.keep_device:
-            import mlx.core as mx
-            attention = mx.stack(self.inference.rows[:len(self.selected_tokens)], axis=0)
-        else:
-            attention = np.stack(self.inference.rows[: len(self.selected_tokens)], axis=0)
+        attention = np.stack(self.inference.rows[: len(self.selected_tokens)], axis=0)
         return MlxDecodeTrace(
             tokens=tuple(self.selected_tokens),
             token_logprobs=tuple(self.selected_logprobs),
@@ -274,13 +268,6 @@ class MlxRefineModel:
         self.refine_fallback_count = 0
         self.peak_memory_bytes = 0
         self.fallback_reasons: Counter[str] = Counter()
-        self.search_stats = Counter({
-            f"{mode}_{metric}": 0
-            for mode in ("greedy", "beam")
-            for metric in ("windows", "one_pass", "teacher_force", "decode_sec",
-                           "teacher_force_sec", "peak_memory_bytes")
-        })
-        self._search_mode = "greedy"
         self._last_fallback_reason = "trace-unavailable"
 
         def build(plan: hf_weights.HfLoad):
@@ -296,10 +283,8 @@ class MlxRefineModel:
         self.model_path, self.model = hf_weights.offline_first(
             build, load, what="mlx asr"
         )
-        from .mlx_session import CachedEncoder, RequestModel
-        self.encoder = CachedEncoder(self.model.encoder)
+        from .mlx_session import RequestModel
         self.request_model = RequestModel(self)
-        self.alignment_mode = "cpu"
         self._request_lock = threading.RLock()
         from .mlx_session import bind_transcribe
         timing = importlib.import_module("mlx_whisper.transcribe").add_word_timestamps
@@ -308,22 +293,8 @@ class MlxRefineModel:
         self.runtime_versions["transcribe_source_sha256"] = self.transcribe_source_sha256
 
     def _decode(self, _model: Any, mel: Any, options: Any):
-        mode = "beam" if (options.beam_size or 1) > 1 else "greedy"
-        started = time.perf_counter()
-        try:
-            result = self._decode_inner(_model, mel, options)
-            sink = getattr(self, "trace_sink", None)
-            if sink is not None:
-                sink(result, self._latest_trace, options)
-            return result
-        finally:
-            self.search_stats[f"{mode}_decode_sec"] += time.perf_counter() - started
-
-    def _decode_inner(self, _model: Any, mel: Any, options: Any):
         import mlx.core as mx
 
-        self._search_mode = "beam" if (options.beam_size or 1) > 1 else "greedy"
-        self.search_stats[f"{self._search_mode}_windows"] += 1
         single = mel.ndim == 2
         batch = mel[None] if single else mel
         if options.temperature != 0 or not single:
@@ -442,11 +413,10 @@ class MlxRefineModel:
     ):
         if self._force_teacher_force:
             self._last_fallback_reason = "forced"
-            self._record_search_alignment("teacher_force")
             self.teacher_force_count += 1
             self.fallback_reasons["forced"] += 1
             with phase_timing.phase("asr.refine_teacher_force"):
-                return self._teacher_force_timing(original,
+                return original(
                     segments=segments,
                     tokenizer=tokenizer,
                     num_frames=num_frames,
@@ -462,11 +432,10 @@ class MlxRefineModel:
             self._latest_trace = None
         if aligned is None:
             self.refine_fallback_count += 1
-            self._record_search_alignment("teacher_force")
             self.teacher_force_count += 1
             self.fallback_reasons[self._last_fallback_reason] += 1
             with phase_timing.phase("asr.refine_teacher_force"):
-                return self._teacher_force_timing(original,
+                return original(
                     segments=segments,
                     tokenizer=tokenizer,
                     num_frames=num_frames,
@@ -474,7 +443,6 @@ class MlxRefineModel:
                 )
 
         self.one_pass_count += 1
-        self._record_search_alignment("one_pass")
         time_offset = float(segments[0]["seek"]) * 160 / 16000
         for segment, result in zip(segments, aligned):
             words = [
@@ -508,20 +476,6 @@ class MlxRefineModel:
                 segment["start"] = words[0]["start"]
                 segment["end"] = words[-1]["end"]
 
-    def _record_search_alignment(self, outcome: str) -> None:
-        if hasattr(self, "search_stats"):
-            self.search_stats[f"{self._search_mode}_{outcome}"] += 1
-            if outcome == "teacher_force":
-                self.search_stats[f"{self._search_mode}_fallback:{self._last_fallback_reason}"] += 1
-
-    def _teacher_force_timing(self, original, **kwargs):
-        started = time.perf_counter()
-        try:
-            return original(**kwargs)
-        finally:
-            if hasattr(self, "search_stats"):
-                self.search_stats[f"{self._search_mode}_teacher_force_sec"] += time.perf_counter() - started
-
     def transcribe_wt(self, audio: np.ndarray, **options: Any) -> dict[str, object]:
         asr_backend.reject_unknown(options, self.accepted_decode_options, backend=self.backend_name)
         with self._request_lock:
@@ -530,7 +484,6 @@ class MlxRefineModel:
     def _transcribe_wt(self, audio: np.ndarray, **options: Any) -> dict[str, object]:
         import mlx.core as mx
 
-        beam_size = 1
         previous = (
             self._force_teacher_force,
             self._detect_disfluencies,
@@ -562,12 +515,6 @@ class MlxRefineModel:
             self.peak_memory_bytes = max(
                 self.peak_memory_bytes, int(mx.get_peak_memory())
             )
-            memory_key = f"{'beam' if beam_size > 1 else 'greedy'}_peak_memory_bytes"
-            self.search_stats[memory_key] = max(self.search_stats[memory_key], int(mx.get_peak_memory()))
-            self.search_stats["encoder_cache_hits"] = self.encoder.hits
-            self.search_stats["encoder_cache_misses"] = self.encoder.misses
-            self.search_stats["encoder_cache_evictions"] = self.encoder.evictions
-            self.search_stats["encoder_cache_bytes"] = self.encoder.bytes
         finally:
             (
                 self._force_teacher_force,
@@ -612,8 +559,6 @@ class MlxRefineModel:
 
     def close(self) -> None:
         self._latest_trace = None
-        self.encoder.clear()
-        self.encoder.encoder = None  # release the bound raw encoder/model too
         self.model = None
         try:
             import mlx.core as mx
@@ -635,15 +580,13 @@ class MlxRefineModel:
             if self.one_pass_count + self.refine_fallback_count else None,
             "one_pass_hit_rate": self.one_pass_count / total if total else None,
             "fallback_reasons": dict(self.fallback_reasons),
-            "search_stats": dict(self.search_stats),
             "peak_memory_bytes": self.peak_memory_bytes,
         }
 
 
-_MODEL_LOAD_LOCK = threading.Lock()
-
-
 class MlxRefineModelPool:
+    """The one in-process MLX model, loaded at the first lease and held by one lease at a time."""
+
     def __init__(
         self,
         model_name: str,
@@ -652,61 +595,28 @@ class MlxRefineModelPool:
         refine_sec: float = 1.0,
         load: hf_weights.HfLoad = hf_weights.UNMANAGED,
     ) -> None:
-        self._model_name = str(model_name)
-        self._size = max(1, int(size))
-        if self._size != 1:
+        if int(size) != 1:
             raise ValueError("MLX in-process pool size must be 1; parallel inference is not supported")
+        self._model_name = str(model_name)
         self._refine_sec = float(refine_sec)
         self._load = load
-        self._idle: list[MlxRefineModel] = []
-        self._loaded = 0
-        self._condition = threading.Condition()
+        self._model: MlxRefineModel | None = None
+        self._lock = threading.Lock()
 
     @contextlib.contextmanager
     def lease(self):
-        model = self._acquire()
-        try:
-            yield model
-        finally:
-            self._release(model)
-
-    def _acquire(self) -> MlxRefineModel:
-        with self._condition:
-            while True:
-                if self._idle:
-                    return self._idle.pop()
-                if self._loaded < self._size:
-                    self._loaded += 1
-                    break
-                self._condition.wait()
-        try:
-            with _MODEL_LOAD_LOCK:
-                model = MlxRefineModel(
-                    self._model_name,
-                    refine_sec=self._refine_sec,
-                    load=self._load,
-                )
-                return model
-        except BaseException:
-            with self._condition:
-                self._loaded -= 1
-                self._condition.notify()
-            raise
-
-    def _release(self, model: MlxRefineModel) -> None:
-        with self._condition:
-            self._idle.append(model)
-            self._condition.notify()
+        with self._lock:
+            if self._model is None:
+                # A failed load leaves `_model` unset, so the next lease tries again.
+                self._model = MlxRefineModel(self._model_name, refine_sec=self._refine_sec, load=self._load)
+            yield self._model
 
     def warm(self) -> None:
         with self.lease():
             pass
 
     def close(self) -> None:
-        with self._condition:
-            models = list(self._idle)
-            self._idle.clear()
-            self._loaded -= len(models)
-            self._condition.notify_all()
-        for model in models:
+        with self._lock:
+            model, self._model = self._model, None
+        if model is not None:
             model.close()

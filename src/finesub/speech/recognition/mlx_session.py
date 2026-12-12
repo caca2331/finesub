@@ -12,66 +12,14 @@ import importlib
 import inspect
 from types import SimpleNamespace
 
-import numpy as np
-
-from .encoder_cache import EncoderCache
-
-
-class CachedEncoder:
-    def __init__(self, encoder, entries=0, max_bytes=64 * 1024 * 1024):
-        self.encoder = encoder
-        self.entries = entries
-        self.max_bytes = max_bytes
-        self.cache = EncoderCache(entries)
-        self.bytes = 0
-        self.hits = self.misses = self.evictions = 0
-
-    def __call__(self, features):
-        if not self.entries:
-            return self.encoder(features)
-        # Snapshot the exact post-preprocessing mel. Never key on audio paths.
-        key = np.asarray(features).copy()
-        hit = self.cache.get(key)
-        if hit is not None:
-            self.hits += 1
-            return hit
-        self.misses += 1
-        output = self.encoder(features)
-        import mlx.core as mx
-        mx.eval(output)
-        cost = key.nbytes + output.nbytes
-        if self.bytes + cost > self.max_bytes or len(self.cache) >= self.entries:
-            self.evictions += len(self.cache)
-            self.cache.clear()
-            self.bytes = 0
-        if cost <= self.max_bytes:
-            self.cache.put(key, output)
-            self.bytes += cost
-        return output
-
-    def clear(self):
-        self.cache.clear()
-        self.bytes = 0
-
 
 class RequestModel:
-    """A model view whose decode and encoder hooks are local to one owner."""
+    """A model view whose decode is local to one owner; everything else is the loaded model's."""
     def __init__(self, owner):
         self.owner = owner
 
     def __getattr__(self, name):
         return getattr(self.owner.model, name)
-
-    def encoder(self, features):
-        return self.owner.encoder(features)
-
-    @property
-    def keep_attention_on_device(self):
-        return self.owner.alignment_mode == "metal"
-
-    @property
-    def admission_workers(self):
-        return getattr(self.owner, "admission_workers", 1)
 
     def decode(self, mel, options):
         return self.owner._decode(self, mel, options)
