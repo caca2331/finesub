@@ -26,6 +26,7 @@ from finesub.pipeline import (
     read_manifest,
 )
 from finesub.run_metadata import update_run_metadata
+from finesub.scheduler import BatchItem, IntakePoll, ItemResult, run_batch
 
 
 @pytest.mark.parametrize("stage,backend,existing,refused", [
@@ -46,10 +47,9 @@ def test_manifest_model_preflight_only_checks_pending_whisper(monkeypatch, tmp_p
     monkeypatch.setattr(pipeline.joint_stage, "task_backend", lambda *_: backend)
     if refused:
         with pytest.raises(ValueError, match="MLX requires"):
-            pipeline._refuse_local_moss_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
+            pipeline._refuse_local_asr_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
     else:
-        pipeline._refuse_local_moss_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
-from finesub.scheduler import BatchItem, IntakePoll, ItemResult, run_batch
+        pipeline._refuse_local_asr_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
 
 
 def _item(label: str, stages: dict) -> BatchItem:

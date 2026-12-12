@@ -1267,11 +1267,12 @@ def build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None)
         return _build_item(opts, claims=claims)
 
 
-def _refuse_local_moss_that_cannot_run(
+def _refuse_local_asr_that_cannot_run(
     source: str, output: Any, shared: Mapping[str, Any], asr_stage: str
 ) -> None:
-    """Stop a task that would decode with local MOSS (`moss-local`, `moss-diarization-aligner`) on a run that cannot
-    (`moss_local.unusable_reason`: the card or transformers) when it
+    """Stop a task whose local decode cannot run -- a Whisper `--model` the local backend cannot load
+    (`asr_backend.resolve_model_name`), or local MOSS (`moss-local`, `moss-diarization-aligner`) on a run that cannot
+    (`moss_local.unusable_reason`: the card or transformers) -- when it
     is built -- before a download, a model fetch or a place in the asr queue. A startup row stops the run; a row
     appended later is skipped. Only a task that will decode: at or past `aligned`, its `-aligned.json` not there
     (nor its `-stable.json`, unless it stops at aligned). A URL's products are not known before it downloads, so
@@ -1293,8 +1294,11 @@ def _refuse_local_moss_that_cannot_run(
         backend = joint_stage.task_backend(paths.stable_json, paths.aligned_json, requested)
     if backend == joint_stage.LOCAL:
         from .speech.recognition import asr_backend
-        asr_backend.resolve_model_name(shared.get("model_name") or shared.get("model") or asr_backend.DEFAULT_MODEL,
-                                       asr_backend.resolve_backend(shared.get("device"), gpu_tier=shared.get("gpu_tier")))
+        try:
+            asr_backend.resolve_model_name(shared.get("model_name") or asr_backend.DEFAULT_MODEL,
+                                           asr_backend.resolve_backend(shared.get("device"), gpu_tier=shared.get("gpu_tier")))
+        except ValueError as exc:
+            raise ValueError(f"{source}: {exc}") from exc
     if backend not in joint_asr.LOCAL_MOSS_BACKENDS:
         return
     from .speech.joint import moss_local
@@ -1331,7 +1335,7 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
     )
     diarize_default = default_diarize(target_stage, profile)
     warn_if_the_judge_cannot_run(diarize or diarize_default, target_stage)
-    _refuse_local_moss_that_cannot_run(source, opts.get("output"), shared, asr_stage)
+    _refuse_local_asr_that_cannot_run(source, opts.get("output"), shared, asr_stage)
 
     def _run(payload: dict[str, Any], stage: str) -> None:
         # The reporter is bound by `run_batch` around every stage, so that

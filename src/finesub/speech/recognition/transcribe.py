@@ -2762,13 +2762,15 @@ def _next_interval_start(
     return successor_start
 
 
-def _resume_backend_history(model, resumed, current):
-    previous = (resumed or {}).get("backend_history", [])
-    if not isinstance(previous, list):
-        previous = []
-    if resumed is not None and not previous:
-        previous = ["unrecorded"]
-    history = list(dict.fromkeys(previous + current))
+def _resume_backend_history(model, resumed, current: str) -> List[str]:
+    """The backends that decoded this task, in order: provenance only, never part of the resume key.
+
+    A partial written before backends were recorded can only be fw-refine's, the one backend there was.
+    """
+
+    history = list((resumed or {}).get("backend_history") or (["fw-refine"] if resumed is not None else []))
+    if history[-1:] != [current]:
+        history.append(current)
     if hasattr(model, "__dict__"):
         model.asr_backend_history = history
     if len(history) > 1:
@@ -2814,7 +2816,7 @@ def align_segments(
         fingerprint = dict(checkpoint_key or {})
         fingerprint["intervals"] = checkpoint_store.intervals_digest(intervals)
         resumed = checkpoint_store.load(checkpoint, fingerprint)
-        backend_history = _resume_backend_history(model, resumed, backend_history)
+        backend_history = _resume_backend_history(model, resumed, backend_history[0])
         if resumed is not None:
             out = list(resumed.get("segments") or [])
             processed_intervals = int(resumed["processed_intervals"])
@@ -3184,15 +3186,19 @@ def main() -> int:
             return 0
 
         t0 = time.perf_counter()
-        try:
-            pool = asr_backend.build_pool(backend, effective_model, device=device, size=1, refine_sec=REFINE_SEC)
-            scope.callback(pool.close)
-            model = scope.enter_context(pool.lease())
+        from .vad_asr_stage import ensure_asr_weights
+
+        load = ensure_asr_weights(effective_model)
+        try:  # only the backend's import: a failed model load is not an install problem
+            pool = asr_backend.build_pool(backend, effective_model, device=device, size=1,
+                                          refine_sec=REFINE_SEC, load=load)
         except Exception as exc:
             if backend != "fw-refine":
                 raise
             print(missing_asr_backend_message(exc), file=sys.stderr)
             return 1
+        scope.callback(pool.close)
+        model = scope.enter_context(pool.lease())
         align_meta["backend"] = backend
         t_model = time.perf_counter() - t0
         t0 = time.perf_counter()

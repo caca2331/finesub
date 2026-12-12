@@ -186,9 +186,14 @@ def test_model_aliases_and_directories(tmp_path):
 def test_backend_resume_is_provenance_not_identity():
     from finesub.speech.recognition.transcribe import _resume_backend_history
     model = SimpleNamespace()
-    history = _resume_backend_history(model, {"backend_history": ["fw-refine"]}, ["mlx-refine"])
+    history = _resume_backend_history(model, {"backend_history": ["fw-refine"]}, "mlx-refine")
     assert history == model.asr_backend_history == ["fw-refine", "mlx-refine"]
-    assert _resume_backend_history(model, {"segments": []}, ["mlx-refine"]) == ["unrecorded", "mlx-refine"]
+    # A partial from before backends were recorded is fw-refine's: resuming on it adds nothing.
+    assert _resume_backend_history(model, {"segments": []}, "fw-refine") == ["fw-refine"]
+    assert _resume_backend_history(model, {"segments": []}, "mlx-refine") == ["fw-refine", "mlx-refine"]
+    assert _resume_backend_history(model, {"backend_history": ["fw-refine", "mlx-refine"]}, "fw-refine") == [
+        "fw-refine", "mlx-refine", "fw-refine"]
+    assert _resume_backend_history(model, None, "mlx-refine") == ["mlx-refine"]
 
 
 def test_mlx_unknown_language_stays_null(monkeypatch):

@@ -17,7 +17,7 @@ CPU 运行使用 patched CTranslate2；缺少其 trace 扩展必须报错。
 Apple Silicon 的 `auto` 使用 `standard` 档；MLX 识别会提示该平台为实验状态。
 尚未移植的 torch 阶段继续使用 CPU。任务切换后端续跑时保留已有 partial，
 只记日志并在 aligned metadata 的 `backend_history` / `backend_note` 留下来源记录；
-旧 partial 未记录的后端标为 `unrecorded`，不据此改变兼容键。
+旧 partial 没有这条记录时按 `fw-refine` 记（此前只有这一个后端），同一后端续跑不留 note；来源记录不进兼容键。
 
 开发对照可用 `FINESUB_ASR_BACKEND=auto|fw-refine|mlx-refine`；显式 `--device cpu`
 或 `--gpu-tier cpu` 优先走 CT2 CPU。该开关供开发者验收使用，用户入口仍是既有 `--asr`。
@@ -26,14 +26,9 @@ Apple Silicon 的 `auto` 使用 `standard` 档；MLX 识别会提示该平台为
 源码适配对象为 MIT 许可证的 mlx-whisper 0.4.3 `decoding.py`、`timing.py`、
 `transcribe.py`；seek loop 的有界替换与内部接口均在启动时核查，不追踪上游 main。
 
-## 时间戳契约
-
-零时长词的起点不得越过所属段边界并造成跨段倒序。
-上游 `normalize_segment_timeline` 将越界词约束到所属段内，
-同时保留文本、confidence 和 alignment_events，并在 segment_time_repairs 记录修复。
-aligned 与 stable 的输出路径均使用该契约，回归测试使用合成坐标验证边界行为。
-
 ## 验收状态
 
 入场验收还需同机 patched CT2 CPU 与 MLX 的差异报告，包含至少一段 30 分钟素材、
 实际软件版本、词覆盖与边界误差及 refine 回退率。refine 回退只统计非主动强制的 teacher-force 窗口。
+读回退率时要知道：完整段之后跟一个由 EOT 结束的尾段时，CT2 的 trace 比分段多出一个 span，
+整窗退回 teacher-force 并计入回退；MLX 在这类窗口上不为尾段建 span，走 one-pass。

@@ -77,13 +77,9 @@ def resolve_model_name(model_name: str, backend: str) -> str:
     return model_name
 
 
-def build_pool(backend: str, model_name: str, *, device: str, size: int, refine_sec: float,
-               load=None):
-    from ..runtime import hf_weights
+def build_pool(backend: str, model_name: str, *, device: str, size: int, refine_sec: float, load):
+    """The model pool for `backend`; `load` is `vad_asr_stage.ensure_asr_weights` of the resolved model."""
 
-    if load is None:
-        load = (hf_weights.prepare("whisper-mlx") if backend == "mlx-refine"
-                and resolve_model_name(model_name, backend) == MLX_DEFAULT_MODEL else hf_weights.UNMANAGED)
     if backend == "mlx-refine":
         from .mlx_refine_backend import MlxRefineModelPool
 

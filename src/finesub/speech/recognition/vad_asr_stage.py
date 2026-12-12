@@ -1253,8 +1253,6 @@ def _warm_asr_model_pool(
         # this used to answer a failed native load with "install [asr]",
         # which on Windows + AMD is the one instruction that breaks the
         # install it is given to.
-        if backend == "mlx-refine":
-            raise
         if backend != "fw-refine":
             raise
         raise RuntimeError(missing_asr_backend_message(exc)) from exc
@@ -1273,7 +1271,7 @@ def _warm_asr_model_pool(
     return model_pool
 
 
-def _record_mlx_refine_stats(metadata, backend, model):
+def _record_backend_stats(metadata, backend, model):
     metadata["backend_history"] = getattr(model, "asr_backend_history", [backend])
     if len(metadata["backend_history"]) > 1:
         metadata["backend_note"] = "Task decoded using: " + " -> ".join(metadata["backend_history"])
@@ -1671,7 +1669,7 @@ def run_vad_asr(
                     lang_redecoder.run_audit()
         timing["asr_align_sec"] = time.perf_counter() - t0
         align_meta["recovery"] = dict(recovery_stats)
-        _record_mlx_refine_stats(align_meta, backend, model)
+        _record_backend_stats(align_meta, backend, model)
         # Every group, not just the ones that fell short: a missing subtitle
         # inside a group whose coverage was fine is precisely the case with
         # nothing else left to look at. ⚠ This measures the DECODE stage --
