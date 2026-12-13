@@ -104,6 +104,30 @@ def test_mlx_seek_matches_ct2_for_length_limit_and_early_eot(tokens, kept, seek_
         assert trace.token_logprobs[spans[-1].token_end] == -0.1
 
 
+def test_mlx_seek_skips_only_substride_redecode():
+    from finesub.speech.recognition.mlx_seek import adapt_seek_source
+
+    # Exercise the adapted loop before decoding, independently of Metal.
+    source = """def run(seek_clip_start, seek, segment_size, input_stride=2):
+    mel = range(seek + segment_size)
+    if segment_size:
+        for seek_clip_start, seek_clip_end in [(seek_clip_start, len(mel))]:
+            while seek < seek_clip_end:
+                mel_segment = mel[seek : seek + segment_size]
+                return len(mel_segment)
+                timestamp_tokens = tokens >= tokenizer.timestamp_begin
+                if word_timestamps:
+                    add_word_timestamps(
+                    )
+"""
+    namespace = {}
+    exec(adapt_seek_source(source), namespace)
+    run = namespace["run"]
+    assert run(0, 120, 1) is None
+    assert run(0, 120, 2) == 2
+    assert run(120, 120, 1) == 1
+
+
 def test_mlx_seek_source_rejects_unverified_shape():
     from finesub.speech.recognition.mlx_seek import adapt_seek_source
 

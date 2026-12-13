@@ -3,7 +3,7 @@
 The pinned upstream loop drops the tail after a consecutive timestamp pair and
 re-decodes it. The CT2 backend (`RefinedWhisperModel._split_segments_by_timestamps`)
 departs from that in one case only: a tail cut off by the decode length limit
-is kept and the whole window consumed. This does the same, and nothing more:
+is kept and the whole window consumed. MLX follows that split rule:
 a tail ended by EOT is upstream's, dropped after complete segments, and a
 window with no timestamp pair stays one segment -- upstream then moves seek
 back to the last word's end. The split cannot tell the two endings apart (its
@@ -53,7 +53,7 @@ def split_window(tokens, tokenizer, new_segment, result, time_offset,
 
 
 def adapt_seek_source(source: str) -> str:
-    """Change one bounded block; fail on incompatible repackaged source.
+    """Guard sub-stride re-decodes and replace the timestamp split; fail on incompatible repackaged source.
 
     This executes only the installed, version-checked MIT-licensed 0.4.3
     transcribe function in a private globals namespace. All other seek,
@@ -61,8 +61,17 @@ def adapt_seek_source(source: str) -> str:
     """
     begin = "                timestamp_tokens = tokens >= tokenizer.timestamp_begin\n"
     end = "                if word_timestamps:\n                    add_word_timestamps(\n"
-    if source.count(begin) != 1 or source.count(end) != 1:
+    mel_slice = "                mel_segment = mel[seek : seek + segment_size]\n"
+    if any(source.count(marker) != 1 for marker in (begin, end, mel_slice)):
         raise RuntimeError("mlx-whisper 0.4.3 seek contract changed; reinstall pinned dependencies")
+    # Word-end seek is quantized to 20 ms, but the mel can have an odd
+    # frame count. Re-decoding the last 10 ms as a padded window can invent
+    # seconds of speech beyond this group's audio. Leave first windows alone.
+    source = source.replace(
+        mel_slice,
+        "                if seek > seek_clip_start and segment_size < input_stride:\n"
+        "                    break\n" + mel_slice,
+    )
     left, remaining = source.split(begin, 1)
     _, right = remaining.split(end, 1)
     replacement = (
