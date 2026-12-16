@@ -44,6 +44,8 @@
 
 ## 快速开始
 
+想先看成品效果、或手头不是 Windows x64 环境（暂不想折腾补丁版 CTranslate2 与 API Key），可以先[在线运行 FineSub 对音频或视频出精修中文字幕](https://socialistic.ai/zh/skill/finesub-bd5d66?utm_source=github&utm_medium=readme&utm_campaign=20261209-audio-transcription&utm_content=hyperlink)（上传 `mp4`/`mkv`/`wav`/`mp3` 或贴链接即可，本地术语库持久化与大批量 GPU 处理仍按下面步骤装在本机）。
+
 ### 命令行 CLI（推荐）
 
 用 [uv](https://docs.astral.sh/uv/) 安装：
