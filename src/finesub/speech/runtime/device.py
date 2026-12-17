@@ -1164,7 +1164,7 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
       warning: nothing went wrong, nothing was downgraded.
     * ``"xpu"`` is the explicit Intel request: honoured when it works, and
       answered with a warning plus the CPU when it does not.
-    * ``"cpu"`` (and any other string) is honoured as given.
+    * ``"cpu"`` (and any other string) is honoured, trimmed and lower-cased.
 
     ⚠ An empty request here is a *request* not yet made, so it means
     ``"cuda"`` (as in `resolve_asr_device`) -- the opposite of the placement
