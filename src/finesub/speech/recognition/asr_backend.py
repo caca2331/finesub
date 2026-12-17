@@ -55,7 +55,7 @@ def resolve_backend(device: str | None = None, *, gpu_tier: str | None = None) -
     choice = os.environ.get("FINESUB_ASR_BACKEND", "auto")
     if choice not in {"auto", "fw-refine", "mlx-refine"}:
         raise ValueError("FINESUB_ASR_BACKEND must be auto, fw-refine or mlx-refine")
-    if str(device).lower() == "cpu" or str(gpu_tier).lower() == "cpu":
+    if str(device).strip().lower() == "cpu" or str(gpu_tier).strip().lower() == "cpu":
         return "fw-refine"
     from ..runtime.device import is_apple_silicon
     apple = is_apple_silicon()

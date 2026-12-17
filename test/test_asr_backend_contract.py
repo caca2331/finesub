@@ -55,6 +55,7 @@ def test_mlx_routing_respects_explicit_cpu_and_source_platform(monkeypatch):
     assert asr_backend.resolve_backend() == "mlx-refine"
     assert asr_backend.resolve_backend("cpu") == "fw-refine"
     assert asr_backend.resolve_backend(gpu_tier="cpu") == "fw-refine"
+    assert asr_backend.resolve_backend(" CPU ") == "fw-refine"  # the device resolver accepts this spelling too
     monkeypatch.setenv("FINESUB_ASR_BACKEND", "fw-refine")
     assert asr_backend.resolve_backend() == "fw-refine"
     monkeypatch.setattr(device, "is_apple_silicon", lambda: False)
