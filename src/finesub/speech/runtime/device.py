@@ -654,7 +654,7 @@ def resolve_asr_device(requested_device: str, *, gpu_allowed: bool = True) -> st
         _warn_ct2_has_no_intel_backend()
         return "cpu"
     if not normalized.startswith("cuda"):
-        return device
+        return normalized
     if normalized != "cuda":
         raise ValueError(_device_index_refusal(device))
     if not gpu_allowed or cpu_by_design():
@@ -1200,11 +1200,11 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
         )
         return "cpu"
     if not normalized.startswith("cuda"):
-        return device
+        return normalized
     if normalized != "cuda":
         raise ValueError(_device_index_refusal(device))
     if cuda_usable():
-        return device
+        return normalized
     if xpu_usable():
         # The accelerator the user asked for is there, under another token.
         return "xpu"

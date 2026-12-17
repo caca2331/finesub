@@ -1326,3 +1326,9 @@ def test_validate_device_token_refuses_a_spelling_no_stage_can_honour(refused) -
 
     with pytest.raises(ValueError, match="--device accepts 'cpu', 'cuda' or 'xpu'"):
         runtime_device.validate_device_token(refused)
+
+
+def test_resolvers_hand_on_the_normalized_device_name():
+    """CTranslate2 takes only an exact `cpu`/`CPU`: a blank-padded request is normalized before it reaches a model."""
+    assert runtime_device.resolve_asr_device(" CPU ") == "cpu"
+    assert runtime_device.resolve_device(" CPU ") == "cpu"
