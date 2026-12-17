@@ -554,6 +554,38 @@ def test_an_mlx_model_with_no_ct2_form_skips_whisper_when_this_run_is_not_mlx(mo
     assert reporter.warnings == ["collapse-ladder-fallback"]
 
 
+@pytest.mark.parametrize("gap", ["auto", "on"])
+def test_an_mlx_model_with_no_ct2_form_and_the_gap_fill(gap, monkeypatch, tmp_path) -> None:
+    payload, log = _ladder_hook(monkeypatch)
+    payload["metadata"]["asr_align"].update(backend="mlx-refine", model="someone/whisper-small-mlx")
+    monkeypatch.setattr(rd.rr, "gaps", lambda current: [object()])
+    hook, reporter = _hook(monkeypatch, tmp_path, squeeze="off", gap=gap, devices=CUDA, backend=lambda: "fw-refine")
+    if gap == "on":
+        with pytest.raises(RuntimeError, match="--gap-fill on"):
+            hook(payload, payload["segments"])
+        return
+    _, record = hook(payload, payload["segments"])
+    assert record["skipped"] == {"gap": "no ct2 model"} and reporter.warnings == ["recall-repair-skipped"]
+
+
+@pytest.mark.parametrize("kw", [{"device": "cpu", "gpu_tier": "auto"}, {"device": None, "gpu_tier": "cpu"}],
+                         ids=["device", "tier"])
+def test_on_apple_silicon_either_cpu_request_alone_hears_on_ct2(kw, monkeypatch, tmp_path) -> None:
+    from finesub import stages
+    from finesub.speech.runtime import device as runtime_device
+
+    monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: True)
+    monkeypatch.delenv("FINESUB_ASR_BACKEND", raising=False)
+    seen = {}
+    monkeypatch.setattr(rd, "recall_repair", lambda **k: seen.update(k) or "hook")
+    paths = stages.default_pipeline_paths(tmp_path / "x.wav", tmp_path / "out" / "x.srt")
+    stages._recall_repair(paths, squeeze="auto", gap="off", profile=0, row_fill="off", qwen_verify="auto", **kw)
+    assert seen["backend"]() == "fw-refine"
+    stages._recall_repair(paths, squeeze="auto", gap="off", profile=0, row_fill="off", qwen_verify="auto",
+                          device=None, gpu_tier="auto")
+    assert seen["backend"]() == "mlx-refine"  # the control: no CPU request on Apple is MLX
+
+
 def test_in_any_language_the_ladder_and_the_row_fill_run(monkeypatch, tmp_path) -> None:
     _, log = _ladder_hook(monkeypatch)
     payload = _payload([{**_row("안녕하세요여러분오늘도반갑습니다", 10.0, 10.24), "lang": "ko"}], [(10.0, 15.0)])

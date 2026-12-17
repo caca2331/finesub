@@ -23,7 +23,7 @@ Apple Silicon 的 `auto` 使用 `standard` 档；MLX 识别会提示该平台为
 只记日志并在 aligned metadata 的 `backend_history` / `backend_note` 留下来源记录；
 旧 partial 没有这条记录时按 `fw-refine` 记（此前只有这一个后端），同一后端续跑不留 note；来源记录不进兼容键。
 stable 的补救按 aligned 记的后端重听，但这次运行不走 MLX 时（显式 CPU、没有 MLX 的机器）改用同一模型的 CT2 版；
-只有默认模型有 CT2 版，别的 MLX 模型这几样补救跳过并告警。
+只有默认模型有 CT2 版，别的 MLX 模型：补空档与行内补漏在 `auto` 下跳过并告警、`on` 下报错，坍缩行退回只用拉长修（告警）。
 
 开发对照可用 `FINESUB_ASR_BACKEND=auto|fw-refine|mlx-refine`；显式 `--device cpu`
 或 `--gpu-tier cpu` 优先走 CT2 CPU。该开关供开发者验收使用，用户入口仍是既有 `--asr`。
