@@ -160,14 +160,15 @@ def test_the_spk_cell_reads_the_product_lines_and_keeps_a_cell_whose_line_is_gon
 
     stable = heard_stable(tmp_path)
     cell = _speaker_cells(stable)
-    assert cell(["2b"]) == "s1<s0", "the second half on the judge's track, the row's acoustic cell beside it"
+    # row 1 is raw track 1 and reads s1, row 2 raw track 0 and reads s2
+    assert cell(["2b"]) == "s1<s2", "the second half on the judge's track, the row's acoustic cell beside it"
     assert cell(["4i"]) == "s1<", "the acoustic layer never saw an inserted line"
     assert cell(["3"]) == "s1"
     jd.sidecar_path(stable).unlink()  # the judge, run again, left row 2 whole
     cell = _speaker_cells(stable)
     assert cell(["2b"]) is None
     header = "type|position|start|end|gap|corrected_text|translation|conf|char_count|spk|note"
-    annotated = f"{header}\nsub|2b|7.0|8.0|0.0|2|2|high|1|s1<s0|\n"
+    annotated = f"{header}\nsub|2b|7.0|8.0|0.0|2|2|high|1|s1<s2|\n"
     assert respeak_annotated_csv(annotated, cell) == annotated
 
 
@@ -179,9 +180,9 @@ def test_the_per_speaker_export_writes_the_product_lines(tmp_path):
     stable = heard_stable(tmp_path)
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False,
                               announce=lambda *args, **kwargs: None)
-    track = (tmp_path / "clip-speakers" / "clip-speakers-speaker1.srt").read_text(encoding="utf-8")
+    track = (tmp_path / "clip-speakers" / "clip-speakers-s1.srt").read_text(encoding="utf-8")
     assert "00:00:07,000 --> 00:00:08,000\n2\n" in track and "ほんと" in track and "そう line 4" not in track, \
-        "row 2's second half and the inserted line on s1; the filled row 4 stays on s0"
+        "row 2's second half and the inserted line on raw track 1 (s1); the filled row 4 stays on raw 0 (s2)"
 
 
 def test_a_three_pass_task_corrects_the_product_lines(tmp_path, monkeypatch):
@@ -269,6 +270,7 @@ def test_a_second_half_or_an_inserted_line_on_a_new_label_gets_its_own_track(tmp
 
     from finesub.llm.stages.correction.run import _speaker_cells
     from finesub.llm.stages.speaker_judge.task import new_tracks_of
+    from finesub.subtitles.stable_rows import read_rows
     from finesub.stages import _run_speaker_export_stage
 
     stable = heard_stable(tmp_path)
@@ -276,12 +278,13 @@ def test_a_second_half_or_an_inserted_line_on_a_new_label_gets_its_own_track(tmp
             inserts=[{"row": "4", "start": 14.1, "end": 14.9, "text": "ほんと", "label": "丙"},
                      {"row": "5", "start": 17.0, "end": 17.2, "text": "うん", "label": "丁"}])
     judged = jd.read_judgments(stable)
-    assert judged.new_tracks == (2, 3, 4) and new_tracks_of(judged) == ["s2", "s3"], "丁's line is deferred"
-    assert _speaker_cells(stable)(["2b"]) == "s2<s0"
+    assert judged.new_tracks == (2, 3, 4) and new_tracks_of(judged, read_rows(stable)) == ["s3", "s4"], \
+        "丁's line is deferred; raw 2 and 3 read as the spk column shows them"
+    assert _speaker_cells(stable)(["2b"]) == "s3<s2", "raw 2 is the third track to appear, raw 0 the second"
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False,
                               announce=lambda *args, **kwargs: None)
     written = sorted(path.name for path in (tmp_path / "clip-speakers").glob("*.srt"))
-    assert written == [f"clip-speakers-speaker{n}.srt" for n in range(4)]
+    assert written == [f"clip-speakers-s{n}.srt" for n in range(1, 5)]
 
 
 def test_the_knowledge_harvest_marks_the_lines_the_judge_heard():

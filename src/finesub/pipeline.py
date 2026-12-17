@@ -40,6 +40,7 @@ from .reporting import (
     terminal_reporter,
 )
 from .run_metadata import load_run_metadata
+from .telemetry.record import FACTS_KEY, item_facts
 from .batch_state import (
     CONTROL_CURSOR_FILENAME,
     CONTROL_FILENAME,
@@ -72,6 +73,7 @@ from .scheduler import (
 )
 from .speech import joint as joint_asr
 from .speech.joint import repair as cloud_repair
+from .speech.joint import singing
 from .speech.joint import stage as joint_stage
 from .speech.postprocessing import stabilization as asr_stabilize
 from .speech.preprocessing.separator.rates import SEPARATOR_SAMPLE_RATES
@@ -85,10 +87,12 @@ from .stages import (
     ASR_CONTEXT_LEVELS,
     DIARIZE_LEVELS,
     default_diarize,
+    judge_of,
     warn_if_the_judge_cannot_run,
     PIPELINE_STAGE_ORDER,
     compose_url_extra_info,
     default_pipeline_paths,
+    resolve_llm_media_for_source,
     prepare_url_input,
     resolve_asr_context,
     resolve_llm_switches,
@@ -101,7 +105,7 @@ from .subtitles.postprocess import (
 
 
 def _add_recall_repair_options(parser: argparse.ArgumentParser) -> None:
-    """The stable step's recall repair (docs/manual/tuning.md)."""
+    """The stable step's recall repair (docs/manual/reference/cli-options.md)."""
     for flag, what in (
         ("--squeeze-repair", "give collapsed lines (a whole sentence squeezed into a fraction of a second) back "
                              "their time where the Qwen referee hears their speech after them"),
@@ -118,6 +122,36 @@ def _add_recall_repair_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_knowledge_options(parser: argparse.ArgumentParser) -> None:
+    """The LLM stages' knowledge base, and what the correction reads beside the transcript: the refined SRT and the
+    side tracks (docs/manual/guide/knowledge.md, docs/manual/guide/side-tracks.md)."""
+    parser.add_argument(
+        "--knowledge",
+        choices=["none", "read", "update"],
+        default=None,
+        help=(
+            "Knowledge switch for LLM stages. Default read: read/inject the "
+            "base, collect nothing, write nothing back. none: the knowledge base "
+            "is not read or injected at "
+            "all; update: read, collect task_update_feedback, and run the "
+            "unified knowledge update after correction."
+        ),
+    )
+    parser.add_argument(
+        "--refined-srt",
+        help="User-refined SRT for the knowledge update (with --knowledge update).",
+    )
+    parser.add_argument("--side-track", help="Side-track file (made with `finesub side-tracks add`; from a checkout "
+                        "`python -m finesub.llm.side_tracks add`): subtitles of the media the recording plays, or the "
+                        "stream's chat, read by the quality-tier translation.")
+    parser.add_argument(
+        "--chat-condense", choices=("auto", "decisions", "llm", "literal"), default=None,
+        help="How a side track's chat (弹幕) is condensed before the correction windows are cut (default: auto = "
+             "a Decisions model when one is usable, else a general LLM when one is, else literal matching; "
+             "[llm] chat_condense).")
+    parser.add_argument("--knowledge-root", help="Override local knowledge base root for LLM stages.")
+
+
 def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
     """`--asr` and the options of the joint-ASR backends (`speech/joint/`)."""
     parser.add_argument(
@@ -127,10 +161,11 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
         help=(
             "Who transcribes: local (default: separation, VAD, Whisper here), a cloud service fed "
             "the mix (the audio leaves this machine) -- mai2, scribe (ElevenLabs; both paid per hour), "
-            "gemini / gemini-35t (GEMINI_FREE keys), moss / moss-pro (MOSS_PRO keys) -- or moss-local (open MOSS on an "
+            "gemini / gemini-transcribe (GEMINI_FREE keys; GEMINI_PAID after them with [asr] gemini_transcribe_paid), moss / moss-pro (MOSS_PRO keys), qwen / qwen-asr (QWEN_ASR keys, "
+            "Alibaba Cloud, paid per token) -- or moss-local (open MOSS on an "
             "NVIDIA GPU of compute capability 8.0+, 1.7 GB download on first use), or moss-diarization-aligner "
             "(the lines of --asr-rows, each line's speaker chosen by open MOSS on that GPU). A task keeps the "
-            "backend its -aligned.json / -stable.json came from; see docs/manual/asr-backend-choice.md."
+            "backend its -aligned.json / -stable.json came from; see docs/manual/reference/asr-and-diarization.md."
         ),
     )
     parser.add_argument(
@@ -138,9 +173,9 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
         choices=("auto", "on", "off"),
         default=None,
         help=(
-            "forced-aligner timing (1.8 GB model; GPU, else CPU) for moss-pro / moss-local long segments and gemini-35t "
-            "repairs (also as moss-diarization-aligner's --asr-rows); on a GPU, Whisper re-times MOSS's unsure "
-            "boundaries. auto (default): the aligner's languages, Whisper not in English; on: any language, English "
+            "forced-aligner timing (1.8 GB model; GPU, else CPU) for moss-pro / moss-local / qwen-asr long segments and "
+            "every gemini-transcribe word (also as moss-diarization-aligner's --asr-rows); on a GPU, Whisper re-times the "
+            "aligner's unsure boundaries in the first three. auto (default): the aligner's languages, Whisper not in English; on: any language, English "
             "too; off: Silero."
         ),
     )
@@ -149,11 +184,23 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
         choices=cloud_repair.MODES,
         default=None,
         help=(
-            "gemini-35t, mai2 and scribe (also as moss-diarization-aligner's --asr-rows): repair what the cloud "
-            "transcript missed or garbled. on (default) fills "
-            "gaps the local VAD hears speech in -- mai2 by asking it again (a few %% more billed audio), "
-            "gemini-35t through Gemini Live (no daily requests) -- and trims runaway repeats; quota also "
-            "lets gemini-35t re-ask on its daily requests; scribe re-asks collapsed timestamps (on = quota); off: none."
+            "gemini-transcribe, mai2, qwen-asr and scribe (also as moss-diarization-aligner's --asr-rows): repair what the "
+            "cloud transcript missed or garbled. on (default) fills "
+            "gaps the local VAD hears speech in -- mai2, qwen-asr and scribe by asking them again (a few %% more "
+            "billed audio or tokens; on = quota), "
+            "gemini-transcribe through Gemini Live (no daily requests) -- and trims runaway repeats; quota also "
+            "lets gemini-transcribe re-ask on its daily requests; scribe also re-asks collapsed timestamps; off: none "
+            "(gemini-transcribe's local repairs -- collapses, word timing -- stay on)."
+        ),
+    )
+    parser.add_argument(
+        "--song-rescue",
+        choices=singing.MODES,
+        default=None,
+        help=(
+            "The joint backends' repairs and local MOSS's rescues also look for singing the local VAD misses under "
+            "music (FireRedVAD, a 2.4 MB model fetched on first use, about 10 s per hour of audio on the CPU) in gaps of "
+            "10 s or more. auto (default) and on: they do; off: the VAD alone (config [asr] song_rescue)."
         ),
     )
     parser.add_argument(
@@ -161,7 +208,7 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
         choices=(*joint_asr.ROWS_BACKENDS, *(a for a, b in joint_asr.ALIASES.items() if b in joint_asr.ROWS_BACKENDS)),
         default=None,
         help=(
-            "moss-diarization-aligner: the backend its lines come from -- mai2, scribe or gemini-35t (config "
+            "moss-diarization-aligner: the backend its lines come from -- mai2, scribe or gemini-transcribe (config "
             "[asr] rows) -- read from --asr-transcript, else this task's cache, else that backend's API (billed "
             "as --asr <it>)."
         ),
@@ -180,8 +227,8 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "moss-diarization-aligner: join one person's line pieces around a short interjection into one cue "
-            "shown over it (default: on; config [asr] overlap_cue)."
+            "joint ASR (--asr other than local): join one person's line pieces around a short interjection into "
+            "one cue shown over it (default: on; config [asr] overlap_cue)."
         ),
     )
 
@@ -266,7 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Rate the vocal separator works at (default: 44100, the model's "
             "own). 32000 and 22050 cut the chunk count roughly in proportion "
             "and cost separation quality; neither is recommended -- see "
-            "docs/separator-optimization.md. The vocal stage skips on the "
+            "docs/experiments/separator-optimization.md. The vocal stage skips on the "
             "file existing, so switching rates means deleting the existing "
             "<stem>-vocal.* and everything downstream of it."
         ),
@@ -325,14 +372,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--diarize-backend",
-        choices=("nemotron3", "diarizen", "sortformer"),
+        choices=("nemotron3",),
         default=None,
-        help=(
-            "Which diarization model produces the timeline. Default nemotron3, downloaded "
-            "on first use (about 450 MB). diarizen and sortformer are kept for research; "
-            "see docs/manual/diarization.md before choosing them. "
-            "A cached *-diar.json is reused whatever this says -- delete it to recompute."
-        ),
+        # Hidden (owner 2026-12-13): one value left once the research backends went, so it is the seam a
+        # future backend plugs into rather than a choice a user makes.
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--diarize-max-speakers",
@@ -345,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
             "out -- a guest, a game character, background speech -- lands in a real "
             "person's track rather than disappearing. Measured on 24 files with a "
             "perfect headcount plus one: 23 of them got worse, median +530. Set it "
-            "only if you know something the measurement did not. Not for sortformer."
+            "only if you know something the measurement did not."
         ),
     )
     parser.add_argument(
@@ -356,7 +400,7 @@ def build_parser() -> argparse.ArgumentParser:
             "Under --diarize, cut a subtitle line in two where the speaker change inside it is "
             "acoustically clear (Japanese only for now; no LLM). On by default: -raw.srt and the "
             "LLM stage use the split lines; --no-diarize-split keeps the original ones. A task "
-            "keeps the choice of its first run; see docs/manual/diarization.md."
+            "keeps the choice of its first run; see docs/manual/reference/asr-and-diarization.md."
         ),
     )
     parser.add_argument(
@@ -410,7 +454,7 @@ def build_parser() -> argparse.ArgumentParser:
             "prefetches the next single-window groups in one batched decode. "
             "Opt-in: on the default model the end-to-end gain missed its "
             "floor, on large-v3-class models it clears it "
-            "(docs/bench-baselines.md 二十二/二十三)."
+            "(docs/experiments/bench-baselines.md 二十二/二十三)."
         ),
     )
     parser.add_argument(
@@ -468,7 +512,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "LLM window continuity (default: serial). parallel dispatches "
             "correction windows concurrently, giving up the chained "
-            "inter-window context (docs/llm_harness_behavior.md)."
+            "inter-window context (docs/llm_harness_behavior/concurrency-and-slots.md)."
         ),
     )
     parser.add_argument(
@@ -533,20 +577,7 @@ def build_parser() -> argparse.ArgumentParser:
             "again. No effect on local inputs."
         ),
     )
-    parser.add_argument(
-        "--knowledge",
-        choices=["none", "read", "update"],
-        default=None,
-        help=(
-            "Knowledge switch for LLM stages. Default read: read/inject the "
-            "base, collect nothing, write nothing back. none: the knowledge base "
-            "is not read or injected at "
-            "all; update: read, collect task_update_feedback, and run the "
-            "unified knowledge update after correction."
-        ),
-    )
-    parser.add_argument("--refined-srt", help="User-refined SRT for the knowledge update (with --knowledge update).")
-    parser.add_argument("--knowledge-root", help="Override local knowledge base root for LLM stages.")
+    _add_knowledge_options(parser)
     parser.add_argument("--task-artifact-dir", help="Override LLM task artifact directory.")
     parser.add_argument("--task-id", default=None, help="Stable task id for LLM artifacts.")
     parser.add_argument("--task-summary", default=None, help="Task summary for knowledge update prompts.")
@@ -619,7 +650,7 @@ def build_parser() -> argparse.ArgumentParser:
             "task-parallelism plan W4/W5). A preference, not a calibrated "
             "constant: too high burns the 5h agent quota mid-session and "
             "trades token efficiency for diminishing wall-clock gains "
-            "(docs/manual/agent.md). Items sharing a manifest 'group' stay "
+            "(docs/manual/reference/agent-and-runtime.md). Items sharing a manifest 'group' stay "
             "serial regardless."
         ),
     )
@@ -857,8 +888,9 @@ _ROW_ALIASES = {
 
 
 #: Row keys that are not pipeline parameters: which source, which scheduling
-#: group it belongs to, and how urgent it is.
-_ROW_ONLY_KEYS = frozenset({"source", "group", "priority"})
+#: group it belongs to, how urgent it is, and `name`, the row form of `--name`
+#: that `merge_item_options` turns into the row's `output`.
+_ROW_ONLY_KEYS = frozenset({"source", "group", "priority", "name"})
 
 
 #: Options that identify ONE run's outputs. Legal per row; as an invocation
@@ -880,6 +912,7 @@ _PER_SOURCE_KEYS = frozenset({
     # of this set and inherited as before).
     "llm_video",
     "refined_srt",
+    "side_track",
     # One source's transcript: another source's would be read as this one's words.
     "asr_transcript",
 })
@@ -957,8 +990,15 @@ def merge_item_options(
         raise ValueError(f"unknown manifest keys {sorted(unknown)} in row {row!r}")
     if not str(row.get("source", "") or "").strip():
         raise ValueError(f"manifest row is missing 'source': {row!r}")
+    name = row.get("name")
+    if name is not None and row.get("output") is not None:
+        raise ValueError(f"manifest row sets both 'name' and 'output'; keep one: {row!r}")
     merged = dict(defaults)
-    merged.update({k: v for k, v in row.items() if v is not None})
+    merged.update({k: v for k, v in row.items() if v is not None and k != "name"})
+    if name is not None:
+        # Resolved here, not carried: the published queue row then records the
+        # output it stands for, so a resume reads back a plain `output`.
+        merged["output"] = str(resolve_name_output_path(str(name)))
     merged.update({key: defaults[key] for key in override if key in defaults})
     return merged
 
@@ -1267,6 +1307,32 @@ def build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None)
         return _build_item(opts, claims=claims)
 
 
+def _refuse_a_heard_side_track_without_the_judge(source: str, shared: Mapping[str, Any], profile: Any,
+                                                 diarize: str) -> None:
+    """Stop, when it is built, a task whose side track has its sound in the recording (`present` or `partial`) but that runs no
+    speaker judge: the judge reads the side tracks and marks the media's own lines, which is all the correction
+    writes `media` on (`llm.chunking.judges_media`; owner 2026-11-13). That is `--diarize off` or `acoustics`, on any
+    ASR backend; quality at the LLM stage runs the judge by default. Only where the task uses side tracks
+    (`side_tracks.usable`); a file that does not read is left to the LLM stage to report."""
+
+    path = shared.get("side_track")
+    if not path or judge_of(diarize) != "off":
+        return
+    from .llm.side_tracks import tracks as side_tracks
+
+    if not side_tracks.usable(profile):
+        return
+    try:
+        heard = side_tracks.load(Path(path)).media_heard
+    except side_tracks.SideTrackError:
+        return
+    if heard:
+        raise ValueError(
+            f"--side-track {path}: a track whose sound is in the recording (audio = present or partial) needs the speaker judge "
+            f"to tell the media's own lines from the streamer's; use --diarize judge-text or judge-audio for {source}"
+        )
+
+
 def _refuse_local_asr_that_cannot_run(
     source: str, output: Any, shared: Mapping[str, Any], asr_stage: str
 ) -> None:
@@ -1336,11 +1402,22 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
     diarize_default = default_diarize(target_stage, profile)
     warn_if_the_judge_cannot_run(diarize or diarize_default, target_stage)
     _refuse_local_asr_that_cannot_run(source, opts.get("output"), shared, asr_stage)
+    if needs_llm:
+        _refuse_a_heard_side_track_without_the_judge(source, shared, profile, diarize or diarize_default)
 
     def _run(payload: dict[str, Any], stage: str) -> None:
         # The reporter is bound by `run_batch` around every stage, so that
         # callers which build their own items get it too.
+        # Before the stage too, from the paths the run will use: a stage that fails still leaves its record
+        # what it knows (where the metadata is, the options it ran with).
+        payload[FACTS_KEY] = item_facts(
+            lambda: default_pipeline_paths(payload["audio"], output_path=payload.get("output")),
+            target_stage=target_stage, audio=payload.get("audio"), source=source, options=shared,
+        )
         paths = _run_pipeline_for(payload, stage)
+        payload[FACTS_KEY] = item_facts(
+            paths, target_stage=target_stage, audio=payload.get("audio"), source=source, options=shared,
+        )
         metadata_path = getattr(paths, "metadata_json", None)
         if metadata_path is not None:
             metadata = load_run_metadata(metadata_path)
@@ -1406,6 +1483,10 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
                     _claim if claims is not None and not opts.get("output") else None
                 ),
             )
+            # As a single run does, before the ASR bin: the ASR half runs only to raw-srt, where this is not
+            # checked, and the LLM half would see the download as a local audio file and downgrade.
+            resolve_llm_media_for_source(Path(audio), stage=target_stage, llm_media=switches.media,
+                                         llm_video=opts.get("llm_video"), downloaded=True)
             # The one assembly point (`stages.compose_url_extra_info`). The
             # inline join that used to sit here is how the scraped title came
             # to exist in single runs and not in batch ones.
@@ -1820,10 +1901,17 @@ def main() -> int:
                 return 2
             if args.batch_id:
                 warn_on_unfinished_batch_id(batch_id)
+        from . import telemetry as usage_telemetry
+
+        # Here, once the run is sure to start: a run refused above neither sends nor moves the daily send.
+        # Sends earlier runs' records in the background; this run's are written at the end.
+        telemetry_run = usage_telemetry.begin("transcribe")
         if single:
-            return _run_single(
+            results = _run_single(
                 items[0], merged[0], workers, status_path, level, args.retry_failed, publish
             )
+            _report_usage(telemetry_run, results)
+            return 0 if results[0].status == "done" else 1
         if status_path is not None:
             record_batch(batch_id, status_path.with_name(QUEUE_VIEW_FILENAME),
                          state="running", items=len(items))
@@ -1852,6 +1940,7 @@ def main() -> int:
                 state="finished" if _settled(results) else "unfinished",
                 items=len(results),
             )
+        _report_usage(telemetry_run, results)
     return 0 if _settled(results) else 1
 
 
@@ -1863,7 +1952,7 @@ def _run_single(
     level: str,
     retry_failed: int | None = None,
     publish: Callable[[Sequence[BatchItem], Sequence[ItemResult]], None] | None = None,
-) -> int:
+) -> list[ItemResult]:
     """One source, in the foreground: same runner, this front end's manners.
 
     What N=1 keeps that a batch cannot have: progress redrawn in place (one
@@ -1914,7 +2003,22 @@ def _run_single(
                 retry_failed=retry_failed,
                 publish=publish,
             )
-    return 0 if results[0].status == "done" else 1
+    return list(results)
+
+
+def _report_usage(run: Any, results: Sequence[ItemResult]) -> None:
+    """One usage-telemetry record per source (`finesub.telemetry`); silent and cheap when it is off."""
+
+    if not run.active:
+        return
+    from .telemetry.record import pipeline_source
+
+    for result in results:
+        run.report(
+            lambda result=result: pipeline_source(result, result.row, since=run.started),
+            batch_size=len(results),
+        )
+    run.finish()
 
 
 if __name__ == "__main__":

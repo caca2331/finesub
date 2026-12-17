@@ -88,8 +88,8 @@ def embed_audio(model, waveform, device="cuda"):
     """One embedding for a whole waveform, through the exported WeSpeaker resnet."""
     import torch
 
-    from finesub.speech.diarization.diarizen_features import compute_fbank
-    from finesub.speech.diarization.diarizen_runtime import jit_fusion_disabled, tf32_disabled
+    from finesub.speech.diarization.speaker_fbank import compute_fbank
+    from finesub.speech.diarization.ts_runtime import jit_fusion_disabled, tf32_disabled
 
     with jit_fusion_disabled(), tf32_disabled(), torch.inference_mode():
         # ⚠ `(batch, channel, samples)`: `compute_fbank` vmaps over the batch and hands each
@@ -122,11 +122,11 @@ def main() -> None:
 
     import backend_cost as bc
     from check_port import source_for
-    from finesub.speech.diarization import diarizen_assemble as assembler
+    from finesub.speech.diarization import chunk_assemble as assembler
     from frame_grid import to_frame_grid
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
-    from finesub.speech.diarization import diarizen_runtime as runtime
+    from finesub.speech.diarization import ts_runtime as runtime
     from finesub.speech.diarization.assign import assign_all
     from finesub.speech.diarization.segments import FRAME_SECONDS, segments_from_activity
 

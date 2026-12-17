@@ -21,7 +21,7 @@ Run it for one block core (600s) and for the 270s protocol clip:
     python -m tools.separator_accel_bench.cpu_chain 600
 
 Numbers and the conclusion they support are in
-``docs/separator-optimization.md`` E13.
+``docs/experiments/separator-optimization.md`` E13.
 """
 
 from __future__ import annotations

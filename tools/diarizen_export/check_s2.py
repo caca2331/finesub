@@ -34,7 +34,7 @@ def main() -> None:
     import torch
 
     import accuracy_lab as lab
-    from finesub.speech.diarization import diarizen_embed as embedder
+    from finesub.speech.diarization import speaker_embed as embedder
     from finesub.speech.diarization import diarizen_runner as runner
 
     for ident in args.ids:

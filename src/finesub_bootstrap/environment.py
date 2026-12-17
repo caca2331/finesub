@@ -73,6 +73,10 @@ def shared_environment_overrides(paths: AppPaths) -> dict[str, str]:
         overrides["FINESUB_CONFIG_FILE"] = str(config_file)
     if "FINESUB_KNOWLEDGE_ROOT" not in os.environ:
         overrides["FINESUB_KNOWLEDGE_ROOT"] = str(paths.user_data / "knowledge")
+    # Same reason as the knowledge base: a vendored pipeline cannot infer a
+    # custom FINESUB_HOME, and `finesub telemetry off` writes here.
+    if "FINESUB_TELEMETRY_DIR" not in os.environ:
+        overrides["FINESUB_TELEMETRY_DIR"] = str(paths.user_data / "telemetry")
     # Cross-process limiter state (a single JSON file). Left to resolve itself
     # it lands either at the %LOCALAPPDATA% default (wrong under a custom
     # FINESUB_HOME) or, for the desktop worker, inside the versioned app
@@ -522,18 +526,7 @@ class RuntimeEnvironment:
 
         staging = self.paths.runtime / "python.staging"
         previous = self.paths.runtime / "python.previous"
-        environment = os.environ.copy()
-        environment.update(
-            {
-                "UV_CACHE_DIR": str(self.paths.cache / "uv"),
-                "UV_PYTHON_INSTALL_DIR": str(
-                    self.paths.runtime / "python-builds"
-                ),
-                "PYTHONUTF8": "1",
-                "UV_SYSTEM_PYTHON": "1",
-            }
-        )
-        apply_network_environment(environment)
+        environment = self._uv_environment()
         # A staging tree carrying this exact marker was already built and
         # validated by an attempt that only failed to swap it in. Finishing it
         # is one rename; rebuilding it is minutes and 2.8GB of unpacking. It
@@ -648,6 +641,81 @@ class RuntimeEnvironment:
             raise
         return self.status()
 
+    def install_into(
+        self,
+        target: Path,
+        lock: Path,
+        *,
+        log: LogCallback | None = None,
+        should_pause: PauseCheck | None = None,
+    ) -> None:
+        """Install ``lock`` into the directory ``target``, for this runtime's Python.
+
+        An add-on's packages (`finesub_bootstrap.addons`): from the regional
+        lock with the official fallback, through the live proxy route and the
+        shared uv cache -- the runtime's own install path, aimed at a directory,
+        then held to the lock file by file and mended once (`_verify_staging`).
+        Raises `RuntimeError` for a tree that still does not match. The caller
+        holds `holding_install_lock`, as a runtime install does.
+        """
+
+        uv = self.uv_executable().expanduser().resolve()
+        if not uv.is_file():
+            raise FileNotFoundError(f"uv bootstrap executable was not found: {uv}")
+        if not self.python_executable.is_file():
+            raise FileNotFoundError(f"the runtime's Python was not found: {self.python_executable}")
+        environment = self._uv_environment()
+        self._install_dependencies(
+            uv,
+            self.python_executable,
+            environment,
+            log=log,
+            should_pause=should_pause,
+            lock=lock,
+            target=target,
+        )
+        self._verify_staging(
+            uv,
+            self.python_executable,
+            environment,
+            verify_hashes=False,
+            log=log,
+            should_pause=should_pause,
+            lock=lock,
+            target=target,
+        )
+
+    def holding_install_lock(
+        self,
+        *,
+        log: LogCallback | None = None,
+        should_pause: PauseCheck | None = None,
+    ):
+        """The lock every install under the runtime directory runs inside."""
+
+        return _holding_install_lock(
+            self.paths.runtime / ".install.lock",
+            log=log,
+            should_pause=should_pause,
+        )
+
+    def _uv_environment(self) -> dict[str, str]:
+        """What every uv install runs with: our cache, our interpreters, the live proxy route."""
+
+        environment = os.environ.copy()
+        environment.update(
+            {
+                "UV_CACHE_DIR": str(self.paths.cache / "uv"),
+                "UV_PYTHON_INSTALL_DIR": str(
+                    self.paths.runtime / "python-builds"
+                ),
+                "PYTHONUTF8": "1",
+                "UV_SYSTEM_PYTHON": "1",
+            }
+        )
+        apply_network_environment(environment)
+        return environment
+
     def _install_dependencies(
         self,
         uv: Path,
@@ -657,6 +725,8 @@ class RuntimeEnvironment:
         log: LogCallback | None,
         should_pause: PauseCheck | None,
         reinstall: Sequence[str] = (),
+        lock: Path | None = None,
+        target: Path | None = None,
     ) -> None:
         """Install from the regional lock, falling back to the canonical one.
 
@@ -668,7 +738,14 @@ class RuntimeEnvironment:
         or a hash mismatch means the bytes were wrong or could not be stored,
         and asking a second host to serve them again neither diagnoses that nor
         fixes it -- it just spends another few GB before failing the same way.
+
+        ``lock`` is the canonical lock (default: the runtime's) and ``target``
+        a directory to install into instead of ``staging_python``'s
+        environment -- an add-on, whose wheels are still picked for that
+        interpreter. Either way the same mirror, fallback and route apply.
         """
+
+        canonical = self.runtime_lock if lock is None else lock
 
         def install_from(lock: Path) -> None:
             self._run(
@@ -678,6 +755,7 @@ class RuntimeEnvironment:
                     "install",
                     "--python",
                     str(staging_python),
+                    *(("--target", str(target)) if target is not None else ()),
                     "--requirement",
                     str(lock),
                     *(
@@ -691,9 +769,9 @@ class RuntimeEnvironment:
                 should_pause=should_pause,
             )
 
-        regional = self.regional_lock()
+        regional = self.regional_lock(canonical)
         if regional is None:
-            install_from(self.runtime_lock)
+            install_from(canonical)
             return
         try:
             install_from(regional)
@@ -709,7 +787,7 @@ class RuntimeEnvironment:
             record_failure(self.paths.data_root, "pypi")
             # uv's own cache is kept: whatever it already verified is reusable
             # regardless of which mirror served it.
-            install_from(self.runtime_lock)
+            install_from(canonical)
             return
         try:
             from finesub_bootstrap.download_routes import record_success
@@ -954,8 +1032,13 @@ class RuntimeEnvironment:
         verify_hashes: bool,
         log: LogCallback | None,
         should_pause: PauseCheck | None,
+        lock: Path | None = None,
+        target: Path | None = None,
     ) -> None:
         """Hold the freshly built environment to its lock, and mend it once.
+
+        ``lock`` and ``target``: an add-on's lock and the directory it was
+        installed into (`install_into`), held to the same check and mend.
 
         uv's exit code and the import probe both pass an environment whose
         cache handed back a quarantined or corrupted file: files are hardlinked
@@ -967,15 +1050,23 @@ class RuntimeEnvironment:
         too. A tree that still fails is not swapped in.
         """
 
-        site_packages = runtime_health.site_packages_of(staging_python)
-        report = runtime_health.check_runtime(
-            site_packages, self.runtime_lock, verify_hashes=verify_hashes
+        canonical = self.runtime_lock if lock is None else lock
+        site_packages = (
+            runtime_health.site_packages_of(staging_python)
+            if target is None
+            else target
         )
+        what = "运行环境" if target is None else f"附加包 {target.name.removesuffix('.staging')} "
+        report = runtime_health.check_runtime(
+            site_packages, canonical, verify_hashes=verify_hashes
+        )
+        if report is None and target is not None:
+            raise RuntimeError(f"读不了{what}的锁 {canonical}")
         if report is None or not report.mismatched:
             return
         packages = report.packages_to_reinstall()
         if log is not None:
-            log("新运行环境与锁不一致，清掉缓存重装：" + "、".join(packages))
+            log(f"新装的{what}与锁不一致，清掉缓存重装：" + "、".join(packages))
         for name in packages:
             self._run(
                 [str(uv), "cache", "clean", name],
@@ -990,17 +1081,19 @@ class RuntimeEnvironment:
             log=log,
             should_pause=should_pause,
             reinstall=packages,
+            lock=lock,
+            target=target,
         )
         report = runtime_health.check_runtime(
-            site_packages, self.runtime_lock, verify_hashes=verify_hashes
+            site_packages, canonical, verify_hashes=verify_hashes
         )
         if report is not None and report.mismatched:
             raise RuntimeError(
-                "新装的运行环境里仍有文件缺失或内容不对（"
+                f"新装的{what}里仍有文件缺失或内容不对（"
                 + "；".join(report.problems())
                 + "）。这几乎总是杀毒软件在安装的同时隔离了文件：请把 "
                 f"{self.paths.runtime} 与 {self.paths.cache} 加进杀毒软件的白名单后重试。"
-                "原来的运行环境没有改动。"
+                f"原来的{what}没有改动。"
             )
 
     def _active_runtime_health(
@@ -1210,28 +1303,34 @@ class RuntimeEnvironment:
 
         return marker == self._marker()
 
-    def regional_lock(self) -> Path | None:
+    def regional_lock(self, lock: Path | None = None) -> Path | None:
         """The lock for this machine's region, if one shipped and applies.
 
         The cn lock has shipped since 2026-08-10 and its artefacts were hashed
         whole in the 2026-08-21 drill, so this returns it on a mainland exit.
         Absent -- no regional lock, or this machine resolving to `global` --
         every install uses the canonical lock, which is the official source.
+        ``lock`` is the canonical lock asked about (default: the runtime's; an
+        add-on's regional lock sits beside its own, named the same way).
         """
 
+        canonical = self.runtime_lock if lock is None else lock
         # The file first, and the region only if there is one. Resolving can
         # cost a network round trip, and asking "which country is this?" before
         # knowing whether any answer would change anything spends it on every
         # install of a release that ships no regional lock at all.
-        candidate = self.runtime_lock.with_name(
-            self.runtime_lock.name.replace(".toml", ".cn.toml")
-        )
+        candidate = canonical.with_name(canonical.name.replace(".toml", ".cn.toml"))
         if not candidate.is_file():
             return None
         try:
-            from finesub_bootstrap.download_routes import is_degraded, resolve_region
+            from finesub_bootstrap.download_routes import active_mirror, resolve_region
 
-            if is_degraded(self.paths.data_root, "pypi"):
+            # Asked as if in cn, before resolving: "" here means the pypi class is
+            # off whatever the region -- `FINESUB_PYPI_INDEX` set empty, or this
+            # machine gave up on the mirror. A non-empty override cannot re-point
+            # the lock (its URLs were fixed when it was built), so the shipped cn
+            # lock still serves a mainland exit.
+            if not active_mirror(self.paths.data_root, "pypi", "cn"):
                 return None
             if resolve_region(self.paths.data_root).region != "cn":
                 return None

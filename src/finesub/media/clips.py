@@ -101,6 +101,9 @@ def extract_window_video_clip(
     clip_start: float,
     clip_end: float,
     out_path: str | Path,
+    *,
+    audio_path: str | Path | None = None,
 ) -> Path:
-    """Extract a visual+audio clip for future multimodal tasks (opt-in only)."""
-    return extract_video_clip(media_path, clip_start, clip_end, out_path)
+    """A visual+audio clip (`--llm-media video`); its sound is ``audio_path``'s when that is another file
+    (`ffmpeg.extract_video_clip`)."""
+    return extract_video_clip(media_path, clip_start, clip_end, out_path, audio_path=audio_path)

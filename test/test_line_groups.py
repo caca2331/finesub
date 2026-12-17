@@ -207,6 +207,21 @@ def test_a_product_row_is_keyed_by_its_first_source_and_an_inserted_one_by_none(
     assert product_keys(rows, chunking._subtitle_segments([line(0.0, 1.0, "a")], None)) is None
 
 
+def test_a_local_collapse_lane_joined_after_a_line_keeps_the_first_line_s_key():
+    """Only the judge's merged-line lane carries over a correction join (`joined_key`): a local line on a
+    collapse-repair lane joined after a line without a key is keyed as the first line, as always, so a local task
+    groups its cues as before; a merged line's lane wins wherever it sits."""
+    lane = {"overlap_lane": line_groups.lane_id((2.0, 2.5))}
+    rows = [{"id": "1", "start": 0.0, "end": 2.0, "text": "a"}, {"id": "2", "start": 2.0, "end": 6.0, "text": "b", **lane},
+            {"id": "3", "start": 3.0, "end": 4.0, "text": "c"}]
+    lines = chunking._subtitle_segments(rows, None)
+    assert [s.group_key for s in lines] == [None, f"{line_groups.LANE}:2.0-2.5", None]
+    assert product_keys([_row(["1", "2"]), _row(["3"])], lines) is None
+    merged = f"{line_groups.LANE}:{line_groups.merged_lane('5')}"
+    assert line_groups.joined_key(["S01", merged]) == merged
+    assert line_groups.joined_key(["S01", f"{line_groups.LANE}:2.0-2.5"]) == "S01"
+
+
 def _finished(tmp_path, annotated_rows, cues):
     from finesub.llm.correction_translation import _finished_keys
     from finesub.llm.output_protocol import ANNOTATED_CSV_HEADER
@@ -233,6 +248,46 @@ def test_finishing_from_disk_reads_the_keys_off_the_annotated_rows(tmp_path):
     rows = ["sub|1|6.0|0.0|a|a|||||", "sub|2|1.0|0.0|b|b|||||", "insert|4.0,1.0|1.0|0.0|c|c|||||"]
     keys, seen = _finished(tmp_path, rows, [(0.0, 6.0, "a"), (2.0, 3.0, "b"), (4.0, 5.0, "c")])
     assert keys == ["S01", "S02", None] and seen == []
+
+
+def test_finishing_from_disk_keys_a_subtitle_whose_style_hid_the_media_rows(tmp_path):
+    """Whether the media's own lines were hidden is read off the two files (`subtitle_rows_on_disk`), not the
+    style, which may have changed since: either count that matches keys the cues."""
+    rows = ["sub|1|6.0|0.0|a|a|||||", "media|2|1.0|0.0|b|b|||||", "sub|3|1.0|0.0|c|c|||||"]
+    keys, seen = _finished(tmp_path, rows, [(0.0, 6.0, "a"), (6.5, 8.0, "c")])
+    assert keys == ["S01", "S01"] and seen == []
+    keys, seen = _finished(tmp_path, rows, [(0.0, 6.0, "a"), (2.0, 3.0, "b"), (6.5, 8.0, "c")])
+    assert keys == ["S01", "S02", "S01"] and seen == []
+
+
+def test_a_hidden_media_row_is_in_the_corrected_products_only(tmp_path):
+    from finesub.llm.output_protocol import KIND_MEDIA
+    from finesub.llm.stages.correction.run import _write_products
+    from finesub.subtitles.model import parse_srt
+
+    lines = chunking._subtitle_segments(CLOUD[:3], None)
+    rendered = [_row(["1"]), _row(["2"], kind=KIND_MEDIA, start=2.0, end=3.0), _row(["3"], start=6.5, end=8.0)]
+    for hide, cues in ((False, 3), (True, 2)):
+        products = _write_products(rendered, tmp_path / "x.srt", "", None, lines, postprocess_profile=0,
+                                   audio_end=None, simplified=False, hide_media=hide)
+        assert len(parse_srt(products.translated_text)) == cues
+        assert len(parse_srt((tmp_path / "x.srt").read_text(encoding="utf-8"))) == cues
+        assert len(parse_srt(products.corrected_text)) == 3
+        assert "media|2|" in (tmp_path / "x-annotated.csv").read_text(encoding="utf-8")
+
+
+def test_only_the_final_products_warn_about_a_squeezed_tail(tmp_path, monkeypatch):
+    """Pass 2's products (`-pass2`) are pass 3's input; the final ones are delivered, and only they warn."""
+    from finesub.llm.stages.correction import run as correction_run
+
+    warned = []
+    monkeypatch.setattr(correction_run, "warn_squeezed_tail", lambda report, *, where: warned.append(where.name))
+    lines = chunking._subtitle_segments(CLOUD[:3], None)
+    rendered = [_row(["1"]), _row(["2"], start=2.0, end=3.0), _row(["3"], start=6.5, end=8.0)]
+    for suffix in (correction_run.PASS2_SUFFIX, ""):
+        correction_run._write_products(rendered, tmp_path / "x.srt", suffix, None, lines, postprocess_profile=0,
+                                       audio_end=None, simplified=False)
+    assert warned == ["x.srt"]
 
 
 def test_finishing_from_disk_warns_and_drops_the_keys_when_the_rows_do_not_match(tmp_path):
@@ -304,6 +359,16 @@ def test_the_raw_srt_stage_keeps_two_speakers_through_both_timeline_passes(tmp_p
     paths.stable_json.write_text(json.dumps({"segments": CLOUD}), encoding="utf-8")
     stages._write_raw_srt(paths, word=False, postprocess_profile=0, empty_cues=False)
     assert _spans(paths.raw_srt.read_text(encoding="utf-8")) == RAW
+    # What the passes changed, as counts for usage telemetry (`telemetry.collect._run_metadata`).
+    fixed = json.loads(paths.metadata_json.read_text(encoding="utf-8"))["raw_srt_postprocess"]
+    assert set(fixed) == {"overlaps_fixed", "duration_extended", "flash_extended", "trimmed_lines", "squeezed_cues"}
+    assert all(isinstance(value, int) for value in fixed.values()) and sum(fixed.values()) > 0
+    # Rebuilt under a profile without the timeline: the counts are replaced by zeros, not left from the last build.
+    paths.raw_srt.unlink()
+    stages._write_raw_srt(paths, word=False, postprocess_profile=2, empty_cues=False)
+    fixed = json.loads(paths.metadata_json.read_text(encoding="utf-8"))["raw_srt_postprocess"]
+    assert set(fixed) == {"overlaps_fixed", "duration_extended", "flash_extended", "trimmed_lines", "squeezed_cues"}
+    assert not any(fixed.values())
 
 
 def test_the_correction_stage_rewrites_the_raw_srt_with_the_keys(tmp_path, monkeypatch):
@@ -327,7 +392,8 @@ def test_each_overlap_lane_is_a_group_and_every_other_local_line_one_more():
     lane = line_groups.key_of({"overlap_lane": line_groups.lane_id((10.0, 10.24))})
     other = line_groups.key_of({"overlap_lane": line_groups.lane_id((10.0, 10.48))})
     assert lane.startswith(line_groups.LANE) and lane != other
-    assert line_groups.key_of({"overlap_lane": "10.0-10.24", "line_speaker": "S01"}) == "S01"
+    # a line on a lane is shown over the lines after it whoever speaks it: the judge's merged line of a cloud task
+    assert line_groups.key_of({"overlap_lane": "merged-4", "line_speaker": "S01"}) == f"{line_groups.LANE}:merged-4"
     assert line_groups.groups([None, lane, None, None, lane, other]) == [[0, 2, 3], [1, 4], [5]]
     assert not line_groups.speakers([None, lane, other]) and line_groups.speakers([None, lane, "S01"])
     # with a speaker anywhere a line without a key is its own group again

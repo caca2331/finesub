@@ -330,6 +330,199 @@ def test_a_fresh_session_carries_no_chat_text_past_the_opening_limit(tmp_path, m
     assert "- the answer is bad" in tight
 
 
+PATCH_INSTRUCTION = "PATCH ROUND: row 2 is wrong; send only <patch>"
+WHOLE_INSTRUCTION = "WHOLE ROUND: rows 1-3 are wrong; send the whole answer again"
+
+
+@pytest.fixture
+def _patchable(monkeypatch):
+    """A validator whose rejection of "almost" asks for a patch (small errors, as `correction_patch.repair_base`
+    gives a base) and whose merge lays "<patch>" over that draft into "good"; "wrong" is rejected with an
+    instruction that wants the whole answer again (a judge's whole repair, a proofread repair)."""
+
+    from finesub.llm.agent.agent_task_runtime import PatchOutcome
+
+    def build(_manifest):
+        def validate(candidate, _m):
+            if candidate == "almost":
+                return ValidationResult.repairable(
+                    "row 2 is wrong", metadata={"repair_instruction": PATCH_INSTRUCTION, "patch_repair": True})
+            if candidate == "wrong":
+                return ValidationResult.repairable("rows 1-3 are wrong", metadata={"repair_instruction": WHOLE_INSTRUCTION})
+            if candidate == "good":
+                return ValidationResult.accepted(candidate)
+            return ValidationResult.repairable("say good, not bad")
+
+        return validate
+
+    def merge(candidate, draft, _manifest):
+        if candidate != "<patch>":
+            return PatchOutcome()
+        if draft != "almost":
+            return PatchOutcome(errors=("no draft to lay the patch over",), spends_repair=False)
+        return PatchOutcome(text="good")
+
+    monkeypatch.setitem(agent_validators.VALIDATOR_BUILDERS, "test-reject-bad", build)
+    monkeypatch.setitem(agent_validators.VALIDATOR_MERGES, "test-reject-bad", merge)
+
+
+def test_a_text_with_small_errors_opens_the_patch_round_in_the_same_conversation(
+    tmp_path, monkeypatch, _patchable
+) -> None:
+    """Owner 2026-12-06: a text a patch can fix is a submitted answer that was rejected -- repair round 1, kept as
+    the draft -- and the resumed conversation is handed what that rejected submit returned, the patch
+    instruction alone (it lists the errors)."""
+
+    _no_api(monkeypatch)
+    seen: list[dict] = []
+
+    def agent(server):
+        if not seen:
+            _read_blocks_and_leave(server)
+            seen.append(server.runtime.task_record(assignment_id=server.assignment_id, task_id="call"))
+            return
+        seen.append(server.runtime.task_record(assignment_id=server.assignment_id, task_id="call"))
+        assert _call(server, 31, "submit", payload="<patch>")["status"] == "accepted"
+
+    driver = _ResumingDriver(agent, ["almost", "submitted"])
+    result = _client(driver, tmp_path).complete(
+        LLMRole.GENERAL_CAPABLE, MESSAGES, validator_spec={"id": "test-reject-bad", "params": {}},
+        max_repair_attempts=3,
+    )
+
+    assert result.content == "good"
+    assert len(driver.calls) == 2
+    before, after = seen
+    assert before["last_candidate"] is None and after["last_candidate"] == "almost"
+    assert after["status"] == "repairing" and after["repair_attempts"] == 1
+    (followup,) = driver.calls[1][0]
+    assert driver.calls[1][1]["conversation_handle"] == "conv-1"
+    assert f"<repair_instruction>\n{PATCH_INSTRUCTION}\n</repair_instruction>" in followup["content"]
+    assert "row 2 is wrong" not in followup["content"].replace(PATCH_INSTRUCTION, "")
+    assert "<previous_chat_text>" not in followup["content"]
+    assert result.execution_attempts[0]["session_text_rejected"] is True
+
+
+def test_a_text_with_small_errors_opens_the_patch_round_in_a_new_session(tmp_path, monkeypatch, _patchable) -> None:
+    """Without resume the new session is shown the text, so the text stays the draft its patch lays over even
+    though the reset starts a new context: the blocks are owed again, the draft is not."""
+
+    _no_api(monkeypatch)
+    owed: list = []
+
+    def agent(server):
+        _read_blocks_and_leave(server)
+        if len(driver.calls) == 2:
+            owed.append(_call(server, 30, "pull_status")["owed_blocks"])
+            assert _call(server, 31, "submit", payload="<patch>")["status"] == "accepted"
+
+    driver = _TextLeavingDriver(agent, ["almost", "submitted"])
+    result = _client(driver, tmp_path).complete(
+        LLMRole.GENERAL_CAPABLE, MESSAGES, validator_spec={"id": "test-reject-bad", "params": {}},
+        max_repair_attempts=3,
+    )
+
+    assert result.content == "good" and owed == [[]]
+    (opening,) = driver.calls[1][0]
+    assert "<previous_chat_text>\nalmost\n</previous_chat_text>" in opening["content"]
+    assert PATCH_INSTRUCTION in opening["content"]
+
+
+def test_the_text_patch_round_spends_no_premature_stop_retry(tmp_path, monkeypatch, _patchable) -> None:
+    """A premature stop (text past patching), then a text with small errors: the patch round is a third start."""
+
+    _no_api(monkeypatch)
+
+    def agent(server):
+        _read_blocks_and_leave(server)
+        if len(driver.calls) == 3:
+            assert _call(server, 31, "submit", payload="<patch>")["status"] == "accepted"
+
+    driver = _TextLeavingDriver(agent, ["bad", "almost", "submitted"])
+    result = _client(driver, tmp_path).complete(
+        LLMRole.GENERAL_CAPABLE, MESSAGES, validator_spec={"id": "test-reject-bad", "params": {}},
+        max_repair_attempts=3,
+    )
+
+    assert result.content == "good" and len(driver.calls) == 3
+    assert "did not pass" in driver.calls[1][0][0]["content"]
+    assert PATCH_INSTRUCTION in driver.calls[2][0][0]["content"]
+
+
+def test_a_session_that_leaves_its_text_patch_round_has_left_its_repair(tmp_path, monkeypatch, _patchable) -> None:
+    """As after a rejected submit: the session that ends again without a submit is not asked again, and the text
+    is the rejected answer the call reports, its repair chain spent; the round it opened was not answered, so the
+    rounds used are what one rejected submit reports (`_submit_budget`)."""
+
+    _no_api(monkeypatch)
+    driver = _TextLeavingDriver(_read_blocks_and_leave, ["almost", "almost again"])
+    tool_session = RoleClient._run_agent_tool_session
+
+    def run(self, *args, **kwargs):
+        outcome = tool_session(self, *args, **kwargs)
+        ran.append(outcome)
+        return outcome
+
+    ran: list = []
+    monkeypatch.setattr(RoleClient, "_run_agent_tool_session", run)
+    client = _client(driver, tmp_path)
+    try:
+        client.complete(LLMRole.GENERAL_CAPABLE, MESSAGES, validator_spec={"id": "test-reject-bad", "params": {}},
+                        max_repair_attempts=3)
+    except Exception:  # noqa: BLE001 -- how the call reports a spent chain is the caller's; the session's is below
+        pass
+    assert len(driver.calls) == 2
+    result, _attempts, _blocked, repairs_used, exhausted = ran[0]
+    assert result.content == "almost" and repairs_used == 0 and exhausted is True
+
+
+def test_without_a_repair_round_left_the_text_is_a_premature_stop(tmp_path, monkeypatch, _patchable) -> None:
+    """With no repair budget a rejected submit would be the last word, so the text is asked again as today."""
+
+    _no_api(monkeypatch)
+
+    def agent(server):
+        _read_blocks_and_leave(server)
+        if len(driver.calls) == 2:
+            _call(server, 31, "submit", payload="good")
+
+    driver = _TextLeavingDriver(agent, ["almost", "submitted"])
+    result = _client(driver, tmp_path).complete(
+        LLMRole.GENERAL_CAPABLE, MESSAGES, validator_spec={"id": "test-reject-bad", "params": {}},
+    )
+    assert result.content == "good"
+    followup = driver.calls[1][0][0]["content"]
+    assert "- row 2 is wrong" in followup and "<repair_instruction>" not in followup
+
+
+def test_a_text_whose_rejection_wants_the_whole_answer_is_a_premature_stop(tmp_path, monkeypatch, _patchable) -> None:
+    """Only a rejection that asks for a patch makes the text a rejected answer: one that wants the whole answer
+    again (it carries an instruction too) is not a small error, so the text is asked again as a premature stop,
+    no repair round spent and no draft kept."""
+
+    _no_api(monkeypatch)
+    seen: list[dict] = []
+
+    def agent(server):
+        _read_blocks_and_leave(server)
+        if len(driver.calls) == 2:
+            seen.append(server.runtime.task_record(assignment_id=server.assignment_id, task_id="call"))
+            _call(server, 31, "submit", payload="good")
+
+    driver = _ResumingDriver(agent, ["wrong", "submitted"])
+    result = _client(driver, tmp_path).complete(
+        LLMRole.GENERAL_CAPABLE, MESSAGES, validator_spec={"id": "test-reject-bad", "params": {}},
+        max_repair_attempts=3,
+    )
+    assert result.content == "good"
+    (record,) = seen
+    assert record["repair_attempts"] == 0 and record["last_candidate"] is None
+    followup = driver.calls[1][0][0]["content"]
+    assert "- rows 1-3 are wrong" in followup and "<repair_instruction>" not in followup
+    assert WHOLE_INSTRUCTION not in followup
+    assert "session_text_rejected" not in result.execution_attempts[0]
+
+
 def _execution_attempts(error: BaseException) -> list:
     """The attempts the harness hung on an error, wherever routing left them."""
 

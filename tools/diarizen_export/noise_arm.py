@@ -36,9 +36,9 @@ from check_port import (  # noqa: E402
 
 def run_port_on(waveform):
     """The port's four stages on an already-loaded `(1, samples)` tensor."""
-    from finesub.speech.diarization import diarizen_assemble as assembler
-    from finesub.speech.diarization import diarizen_cluster as clusterer
-    from finesub.speech.diarization import diarizen_embed as embedder
+    from finesub.speech.diarization import chunk_assemble as assembler
+    from finesub.speech.diarization import vbx_cluster as clusterer
+    from finesub.speech.diarization import speaker_embed as embedder
     from finesub.speech.diarization import diarizen_runner as runner
 
     local = runner.segment(EXPORT_DIR / "diarizen_segmentation.ts", waveform).data

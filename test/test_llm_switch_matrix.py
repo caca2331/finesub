@@ -146,7 +146,7 @@ def test_forcing_a_lite_model_into_capable_cells_still_routes() -> None:
     correction and knowledge floors.
     """
 
-    from finesub.llm.routing.model_routes import TASK_GROUP_IDS
+    from finesub.llm.routing.model_routes import GENERATIVE_TASK_GROUP_IDS
 
     routes = load_model_routes(
         user_config={
@@ -157,7 +157,7 @@ def test_forcing_a_lite_model_into_capable_cells_still_routes() -> None:
                     "test_target": "gemini-free-3_5-flash-lite",
                     "bindings": {
                         f"{task_group}/{difficulty}": "gemini-free-3_5-flash-lite"
-                        for task_group in TASK_GROUP_IDS
+                        for task_group in GENERATIVE_TASK_GROUP_IDS
                         for difficulty in DIFFICULTY
                     },
                 }
@@ -165,7 +165,7 @@ def test_forcing_a_lite_model_into_capable_cells_still_routes() -> None:
         }
     )
 
-    for task_group in TASK_GROUP_IDS:
+    for task_group in GENERATIVE_TASK_GROUP_IDS:
         for difficulty in DIFFICULTY:
             config = role_config_for(task_group, difficulty, routes=routes)
             plan = ModelRouter(routes, policy_id="api-only").plan(config)

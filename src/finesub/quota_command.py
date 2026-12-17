@@ -5,7 +5,7 @@
 
 Lists the keys frozen in `key_freeze` -- ElevenLabs keys until their credits refresh, Gemini keys spent for the
 Pacific day on one model (`<provider tier>/<model>/<key>`), agent subscriptions (`agent/<pool>`, 2 h), search keys
-(`search/<provider>/<key>`, 24 h) -- and today's account of the 35t and MOSS Pro keys (`speech/joint/quota.py`:
+(`search/<provider>/<key>`, 24 h) -- and today's account of the Gemini and MOSS Pro keys (`speech/joint/quota.py`:
 which are spent, and the audio each has taken). `thaw` clears a freeze or a spent flag; a name is a row as listed or
 a prefix of rows (`elevenlabs`, `GEMINI_FREE`, `agent`, `search/exa`, `moss-pro/<model>`). The hours MOSS Pro's
 account has counted stay: it still holds a key to its free hours until Beijing midnight. A key that really is
@@ -32,7 +32,7 @@ def render(frozen: list[key_freeze.Frozen], account: list[tuple[str, dict]]) -> 
         lines.append("Frozen (`finesub quota thaw <row>` puts one back early):")
         lines += [f"  {f.row}  until {f.until:%Y-%m-%d %H:%M} UTC  ({f.reason})" for f in frozen]
     if account:
-        lines.append("Today's account (35t: Pacific day, MOSS Pro: Beijing day):")
+        lines.append("Today's account (Gemini: Pacific day, MOSS Pro: Beijing day):")
         lines += [f"  {row}  {u['calls']} calls, {u['seconds'] / 3600:.2f} h of audio" + (", spent" if u["exhausted"] else "")
                   for row, u in account]
     return "\n".join(lines) if lines else "No key is frozen or has an account today."

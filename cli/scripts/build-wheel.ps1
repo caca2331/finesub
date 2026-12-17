@@ -59,6 +59,23 @@ foreach ($ProjectFile in @("pyproject.toml", "MANIFEST.in", "README.md")) {
         -Destination $Stage `
         -Force
 }
+# The README is the long description PyPI renders at pypi.org, where a relative
+# link (`../docs/...`, `install.ps1`) points nowhere. The staged copy links into
+# the public repository instead; the tracked file keeps relative links, which
+# work on GitHub and in a checkout. The links point at `main` on purpose: an old
+# release's page then shows the current manual, which is what a reader wants.
+# The wheel check below fails the build if a relative link survives, or if a
+# rewritten one names a file the repository does not have (a target the rewrite
+# does not understand, such as `](<../a>)`, ends up there). Both cover inline
+# links (`](...)`) only: a reference-style link (`[x]: ../a`) or an HTML
+# `<a href>` would pass unnoticed, so write the README's links inline. An image
+# (`![..](..)`) would become a blob page and render broken: link it by raw URL.
+$PublicBlob = "https://github.com/caca2331/finesub/blob/main/"
+$StagedReadme = Join-Path $Stage "README.md"
+$ReadmeText = [System.IO.File]::ReadAllText($StagedReadme)
+$ReadmeText = [regex]::Replace($ReadmeText, '\]\(\.\./', "]($PublicBlob")
+$ReadmeText = [regex]::Replace($ReadmeText, '\]\((?!https?://|#|mailto:)', "](${PublicBlob}cli/")
+[System.IO.File]::WriteAllText($StagedReadme, $ReadmeText)
 # License comes from the repository root so the wheel carries it (PEP 639).
 Copy-Item `
     -LiteralPath (Join-Path $RepoRoot "LICENSE") `
@@ -99,6 +116,8 @@ foreach ($RequiredFile in @(
     "src\finesub_cli\_vendor\src\finesub_bootstrap\environment.py",
     "src\finesub_cli\_vendor\src\finesub_bootstrap\pylock.win-py312.toml",
     "src\finesub_cli\_vendor\src\finesub_bootstrap\pylock.win-py312.cn.toml",
+    "src\finesub_cli\_vendor\src\finesub_bootstrap\pylock.win-py312.kb-phonetic.toml",
+    "src\finesub_cli\_vendor\src\finesub_bootstrap\pylock.win-py312.kb-phonetic.cn.toml",
     "src\finesub_cli\_vendor\src\finesub_bootstrap\runtime-manifest.json",
     "src\finesub_cli\_vendor\src\finesub_bootstrap\download-sources.json",
     "src\finesub_cli\_vendor\src\finesub_bootstrap\model-manifest.json"
@@ -118,13 +137,41 @@ if (-not $Wheel) {
     throw "Expected wheel finesub-$Version-*.whl was not produced."
 }
 & $Python -c @"
-import sys, zipfile
+import os, pathlib, posixpath, re, sys, zipfile
 with zipfile.ZipFile(sys.argv[1]) as wheel:
     names = wheel.namelist()
+    metadata = next(name for name in names if name.endswith('.dist-info/METADATA'))
+    description = wheel.read(metadata).decode('utf-8')
+relative = [
+    target for target in re.findall(r'\]\(([^)\s]*)', description)
+    if not re.match(r'(https?://|#|mailto:)', target)
+]
+if relative:
+    raise SystemExit(f'the PyPI description keeps relative links: {relative}')
+blob, root = sys.argv[2], pathlib.Path(sys.argv[3])
+def tracked(relative):
+    # Case-exact, as GitHub resolves paths: Windows' exists() would accept AGENT.md for agent.md.
+    relative = posixpath.normpath(relative.strip('/'))
+    if relative == '..' or relative.startswith('../'):
+        return False
+    here = root
+    for part in relative.split('/'):
+        if not here.is_dir() or part not in os.listdir(here):
+            return False
+        here = here / part
+    return True
+unresolved = [
+    target for target in re.findall(r'\]\(([^)\s]*)', description)
+    if target.startswith(blob) and not tracked(target[len(blob):].split('#')[0])
+]
+if unresolved:
+    raise SystemExit(f'the PyPI description links to files the repository does not have: {unresolved}')
 for required in (
     'finesub_cli/main.py',
     'finesub_cli/_vendor/src/finesub_bootstrap/pylock.win-py312.toml',
     'finesub_cli/_vendor/src/finesub_bootstrap/pylock.win-py312.cn.toml',
+    'finesub_cli/_vendor/src/finesub_bootstrap/pylock.win-py312.kb-phonetic.toml',
+    'finesub_cli/_vendor/src/finesub_bootstrap/pylock.win-py312.kb-phonetic.cn.toml',
     'finesub_cli/_vendor/src/finesub_bootstrap/runtime-manifest.json',
     'finesub_cli/_vendor/src/finesub/pipeline.py',
     'finesub_cli/_vendor/src/finesub/scheduler.py',
@@ -136,7 +183,7 @@ for required in (
     if not any(name.startswith(required) for name in names):
         raise SystemExit(f'wheel is missing {required}')
 print('wheel contents verified')
-"@ $Wheel[0].FullName
+"@ $Wheel[0].FullName $PublicBlob $RepoRoot
 if ($LASTEXITCODE -ne 0) {
     throw "Wheel content verification failed."
 }

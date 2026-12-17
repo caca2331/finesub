@@ -121,6 +121,33 @@ def test_build_video_clip_command_includes_hwaccel_filters_and_faststart(tmp_pat
     assert VIDEO_ENCODER_ARGS[0] in cmd
 
 
+def test_a_video_clip_takes_its_sound_from_another_audio_file_over_the_same_span(tmp_path) -> None:
+    """`--llm-video` beside the transcribed audio: the model hears what was transcribed (owner 2026-11-10, 2026-12-01)."""
+    video, audio, out = tmp_path / "v.mp4", tmp_path / "a.wav", tmp_path / "0001.mp4"
+    cmd = build_video_clip_command("ffmpeg", video, 1500.0, 2700.0, out, audio_path=audio)
+
+    inputs = [i for i, arg in enumerate(cmd) if arg == "-i"]
+    assert [cmd[i + 1] for i in inputs] == [str(video), str(audio)]
+    assert all(cmd[i - 2:i] == ["-ss", "1500.000"] for i in inputs)  # both cut at the same start
+    maps = [cmd[i + 1] for i, arg in enumerate(cmd) if arg == "-map"]
+    assert maps == ["0:v:0", "1:a:0"]
+
+
+def test_a_video_clip_keeps_the_videos_own_sound_when_the_audio_is_the_same_file(monkeypatch, tmp_path) -> None:
+    from finesub.media.ffmpeg import extract_video_clip
+
+    video, wav, out = tmp_path / "v.mp4", tmp_path / "a.wav", tmp_path / "0001.mp4"
+    video.write_bytes(b"x")
+    wav.write_bytes(b"x")
+    commands: list[list[str]] = []
+    monkeypatch.setattr("finesub.media.ffmpeg._run_ffmpeg", commands.append)
+    extract_video_clip(video, 0.0, 1.0, out, audio_path=tmp_path / "." / "v.mp4", ffmpeg="ffmpeg")
+    extract_video_clip(video, 0.0, 1.0, out, audio_path=wav, ffmpeg="ffmpeg")
+
+    assert [cmd.count("-i") for cmd in commands] == [1, 2]
+    assert "0:a:0?" in commands[0] and "1:a:0" in commands[1]
+
+
 def test_extract_window_clip_rejects_empty_range(tmp_path) -> None:
     src = tmp_path / "src.wav"
     src.write_bytes(b"not used")

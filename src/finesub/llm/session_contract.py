@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from typing import Dict, List
 
 from .output_tags import find_top_level_tag_blocks
+from .validation_codes import coded
 
 
 @dataclass(frozen=True)
@@ -42,12 +43,12 @@ class SessionContract:
         for tag in self.nonempty:
             blocks = find_top_level_tag_blocks(content, tag)
             if not blocks:
-                errors.append(f"missing <{tag}> block")
+                errors.append(coded("missing_block", f"missing <{tag}> block"))
             elif not any(b.strip() for b in blocks):
-                errors.append(f"empty <{tag}> block")
+                errors.append(coded("empty_block", f"empty <{tag}> block"))
         for tag in self.present:
             if not find_top_level_tag_blocks(content, tag):
-                errors.append(f"missing <{tag}> block")
+                errors.append(coded("missing_block", f"missing <{tag}> block"))
         return errors
 
 
@@ -91,7 +92,7 @@ def correction_request_contract(*, search: bool) -> SessionContract:
 # The preparation entries are the ``retrieval=local`` shapes, derived from the
 # same function production uses so the two can never drift. Replay fixtures are
 # all frozen at ``local`` + ``continuity=serial``; the none/native and parallel
-# shapes have no fixture yet (docs/llm_harness_behavior.md).
+# shapes have no fixture yet (docs/llm_harness_behavior/switches-and-task-graph.md「会话清单与选模规则」).
 SESSION_CONTRACTS: Dict[str, SessionContract] = {
     "prepare_task_request": prepare_task_contract(delivered=False),
     "prepare_task_delivery": prepare_task_contract(delivered=True),

@@ -1,7 +1,7 @@
 # patched CTranslate2 的打包与分发
 
 面向维护者。用户侧的安装步骤见
-[`manual/ct2-wheel.md`](manual/ct2-wheel.md)；补丁内容与 CMake 构建标志见
+[`manual/guide/source-install.md`](manual/guide/source-install.md)；补丁内容与 CMake 构建标志见
 [`../tools/wt_refine_port/ct2-patches/README.md`](../tools/wt_refine_port/ct2-patches/README.md)。
 本文只讲**编译产物怎么变成用户能装的东西**。
 
@@ -91,29 +91,30 @@ sha256 也算对了，就是没跑上面那条 `gh release create`。产品 rele
 
 | 变体 | runner | local label 末段 | 脚本 | CI 冒烟 |
 | --- | --- | --- | --- | --- |
-| macOS arm64 CPU | `macos-14` | `cpu` | `macos-cpu.sh` | 有 |
-| Linux x86_64 CUDA 12.8 | `ubuntu-22.04`（manylinux_2_28） | `cu128` | `linux-cuda.sh` | 有（CPU 解码） |
-| Windows x64 CUDA 12.8 | `windows-2022` | `cu128` | `windows-cuda.sh` | 有（CPU 解码） |
+| macOS arm64 CPU | `macos-15` | `cpu` | `macos-cpu.sh` | 有 |
+| Linux x86_64 CUDA 13.0 | `ubuntu-22.04`（manylinux_2_28） | `cu130` | `linux-cuda.sh` | 有（CPU 解码） |
+| Windows x64 CUDA 13.0 | `windows-2022` | `cu130` | `windows-cuda.sh` | 有（CPU 解码） |
 | Linux x86_64 ROCm/HIP | `ubuntu-24.04`（manylinux_2_28） | `rocm7.2` | `linux-rocm.sh` | 无（runner 没有 ROCm） |
 | Windows x64 ROCm/HIP | `windows-2022` | `rocm7.2` | `windows-rocm.sh` | 无 |
 
 ⚠ **Windows ROCm 这一格发布前先看一眼 torch**：AMD 的 Windows 版 PyTorch 停在 2.9.1，所以那个组合走
-`[asr-win-rocm]`（`docs/manual/repo-install.md`「Windows 上的 A 卡」、计划 10.3 第 13 条）。这个 wheel 的 ROCm 运行库
+`[asr-win-rocm]`（`docs/manual/guide/source-install.md`「其他平台：Linux、AMD、Intel、macOS」、计划 10.3 第 13 条）。这个 wheel 的 ROCm 运行库
 来自那条线装的 ROCm SDK pip 包（`cuda_libs._preload_windows_rocm`）；改 torch 线时连它一起看。
 
 - **CPU 侧与手工构建一致**：静态裁剪的 oneDNN 3.12.3，不开 MKL、不开 Ruy（理由见 `ct2-patches/README.md`）。
   macOS 用 Accelerate（我们在 CPU 上只跑 float32，SGEMM 足够），上游的 arm64 配方带 Ruy，这里去掉。
 - **flash attention 只在两个 CUDA 变体里编**（`CT2_WITH_FLASH_ATTN`，默认 `ON`，在 `ct2-build/common.sh`）：ROCm 那边
   上游 CMake 不允许，macOS 没有 CUDA。编进去不等于用上：运行时由环境变量 `FINESUB_CT2_FLASH_ATTENTION` 决定、默认 `auto`
-  （`README_DEV.md`「开发专用的 ASR 开关」）；它也是给用户的排查开关，`off` 的用法写在 `manual/ct2-wheel.md`。补丁 0012 / 0013 的来由与上游的硬条件见 `ct2-patches/README.md`。
+  （`README_DEV.md`「开发专用的 ASR 开关」）；它也是给用户的排查开关，`off` 的用法写在 `manual/guide/source-install.md`。补丁 0012 / 0013 的来由与上游的硬条件见 `ct2-patches/README.md`。
 - **CUDA 架构列表与 AMD 目标列表**写在 `ct2-build/common.sh`，分别与 `device.CT2_MIN_COMPUTE_CAPABILITY`、
   `device.CT2_HIP_GFX_TARGETS` 对齐，`test_ct2_build_targets_match_the_device_layer` 钉着。
 - **HIP 构建**照上游 v4.8.1 自己的 ROCm 配方（ROCm 7.2）。它同时定义 `CT2_WITH_CUDA`，所以补丁 0006
   的 `#ifdef` 生效，0003 的 `median_filter_gpu.cu` 按 HIP 语言编译。ROCm 库不打进 wheel，用系统的——
   而 PyTorch 的 ROCm 版自带一套，同进程两套运行库是 AMD 那条路的已知风险。
 - **冒烟**（`ct2-build/smoke.py`）：local label 与补丁扩展在不在；`flash_attention_available()` 与该变体应有的一致
-  （workflow 按变体传 `CT2_EXPECT_FLASH_ATTN`）；真在 CPU 上解一次码；删模型限时返回
-  （Ruy 那版就是死在析构）。它替不了换 wheel 后的完整验收（下面「CI 编的 Windows wheel」）。
+  （workflow 按变体传 `CT2_EXPECT_FLASH_ATTN`）；CUDA 变体二进制里写死的 cuBLAS 名正好是 `libcublas.so.13` /
+  `cublas64_13.dll`（按变体传 `CT2_EXPECT_CUBLAS`，证明确实是 CUDA 13 编的）；真在 CPU 上解一次码；删模型限时返回
+  （Ruy 那版就是死在析构）。它替不了换 wheel 后的完整验收（下面「换 Windows wheel 的验收」）。
 - **耗时与资源**（2026-09-17 首次全绿）：CUDA / ROCm 变体各 30–45 分钟，macOS 约 2 分钟。GPU 内核的编译并行度
   固定为 2（`CT2_GPU_BUILD_JOBS`）：按核数并行时两个 Linux 变体把 16 GB 的 runner 拖到失联，连日志都没留下。
 
@@ -122,23 +123,26 @@ sha256 也算对了，就是没跑上面那条 `gh release create`。产品 rele
   wheel 占着 `0.4.0`，CI 版同名就会撞上）。发布 job 单独持有 `contents: write`，上传到 Release
   `ct2-4.8.1+finesub<label>`，**从不覆盖已有资产**：上传前先比对 Release 里已有的文件名，撞上一个就整批不传
   （pylock 记着 sha256，`scripts/check-pinned-urls.ps1` 对它校验）。重编某个变体就换一个补丁集版本号。
-- 推到 `ct2-build-test/**` 分支只编译和冒烟、不发布，label 固定为 `0.0.0.dev0`——workflow 还没进 `main` 时只能这样试
-  （`workflow_dispatch` 要求文件已在默认分支上）。⚠ 这种分支要从公开的 `main` 起、把改过的 workflow 叠上去，
-  **不能从 `dev` 起**：公开仓库只收与 `dev` 没有共同历史的提交，`scripts/pre-push` 会拒掉从 `dev` 派生的推送。
-  fork 的 PR 在本仓库不产生 push 事件；没有 `pull_request` 触发。
+- 推到 `ct2-build-test/**` 分支只编译和冒烟、不发布，label 固定为 `0.0.0.dev0`。⚠ 这种分支要从公开的 `main` 起、
+  把改过的构建输入（workflow、`ct2-build/`、`ct2-patches/`）叠上去，**不能从 `dev` 起**：公开仓库只收与 `dev` 没有共同历史的
+  提交，`scripts/pre-push` 会拒掉从 `dev` 派生的推送。fork 的 PR 在本仓库不产生 push 事件；没有 `pull_request` 触发。
+- **发布也在这种分支上触发**：`workflow_dispatch` 只要求 workflow 文件已在默认分支上（0.6.0 起就在），触发时
+  `gh workflow run build-ct2.yml --repo caca2331/finesub --ref ct2-build-test/<名字> -f label=<版本> -f variants=all -f publish=true`
+  跑的是那个分支上的 workflow 与脚本。这样构建输入改了不必先把 `dev` 快照到 `main`（快照要求改动已合进 `dev`，
+  还会把「锁还指着旧 wheel」的中间状态发到公开的 `main`）。推分支本身会触发一次不发布的构建，取消掉即可。
+  Release 的 tag 由发布 job 建在构建那个提交上（`--target`），分支删掉后 tag 仍留着它；用完照规矩删分支。
 
-**起步顺序**（资产只能由公开仓库上的 CI 在快照之后编出来）：① 一次快照把 workflow 发到 `main`；
-② 在 `main` 上手动触发构建并发布；③ 之后的改动才能在文档与 CI 的 macOS job 里引用这些资产。
+**现状**：五个变体发布在 Release `ct2-4.8.1+finesub0.8.0`（补丁 0001–0014，两个 CUDA 变体用 CUDA 13.0 编，随迁到 CUDA 13
+一起换，见[约束与已定项](#约束与已定项)第一条）。之前的 `ct2-4.8.1+finesub0.6.0`（CUDA 12.8）与手工编的 `finesub0.4.0` 留在
+Release 里给旧版本用。下次重编时同样换一个 label，照上面的「触发与发布」走。
 
-**现状**：五个变体随 finesub 0.6.0 发布在 Release `ct2-4.8.1+finesub0.6.0`（owner 2026-09-17 定在发版前、2026-10-10
-确认随发版发：期间补丁集与构建脚本还可能改，早发一轮就要再发一轮）。CI 版 Windows CUDA 替换了手工编的 `finesub0.4.0`，
-后者留在 Release 里给旧版本用。下次重编时同样换一个 label，按上面的起步顺序走。
-
-**CI 编的 Windows wheel**（计划 P1）：它不会与手工编的同一个 hash，所以替换手工 wheel 时换补丁集版本号、
-发新 Release、重新生成两份锁——**所有 Windows 安装会重建一次运行时**。替换前要在两份逐字节夹具上与手工 wheel 比对：
-2026-10-10 那一轮（补丁 0001–0013，`ct2-build-test` 试编 run 全绿）在开关 `FINESUB_CT2_FLASH_ATTENTION=off` 时与手工版
-逐字节相同，开 flash 时与本机构建逐字节相同，所以不需要 A 类刻画。之后再改补丁或构建脚本就要重比，拿不到逐字节就按
-`README_DEV.md` 开发原则 A 类刻画。
+**换 Windows wheel 的验收**：新编的 wheel 不会与上一版同一个 hash，所以换 wheel 时换补丁集版本号、发新 Release、重新生成
+两份锁——**所有 Windows 安装会重建一次运行时**。换之前在两份逐字节夹具上与正在用的 wheel 比对，开关
+`FINESUB_CT2_FLASH_ATTENTION` 关、开各一次；拿不到逐字节就按 `README_DEV.md` 开发原则 A 类刻画。做法与记录：
+- 2026-10-10（`finesub0.6.0`，补丁 0001–0013）：CI 编的替换手工编的 `finesub0.4.0`，关时与手工版逐字节相同，开时与本机构建逐字节相同。
+- 2026-12-05（`finesub0.8.0`，补丁 0001–0014，CUDA 13.0）：cu130 的 torch 配它，对 cu128 的 torch 配 `finesub0.6.0`。分离与 VAD
+  两边共用同一份产物（不然比的是 torch 构建的差别），关、开两种都是 `-raw.srt` 逐字节相同，`-aligned` / `-stable` / `-metadata`
+  的确定性字段 0 处差异；`test_fw_refine.py --run-heavy-resource` 全过；ASR 的 encode / decode 耗时在本机噪声内持平（RTX 5070 Ti，机器负载重，只能排除明显倒退）。
 
 ## Windows ROCm 导入准备
 
@@ -175,19 +179,19 @@ asr = [
 direct reference 优先级高于版本约束，解析器不会再去 PyPI 找。
 
 **`[asr]` 不用它，`[runtime]` 用。** 取舍的分界是平台自由度：direct reference 把
-URL 里的三元组（win_amd64 / cp312 / cu128）变成硬约束，任何其它平台连解析都过不去。
+URL 里的三元组（win_amd64 / cp312 / cu130）变成硬约束，任何其它平台连解析都过不去。
 
 - `[asr]` 面向命令行用户，将来要支持别的平台，所以保留 `ctranslate2==4.8.1` 加用户手动
-  覆盖一步（见 `manual/ct2-wheel.md`）。
+  覆盖一步（见 `manual/guide/source-install.md`）。
 - `[runtime]` 只喂给 `src/finesub_bootstrap/pylock.win-py312.toml`，而托管运行环境本来就**只有**
-  Windows / CPython 3.12 / cu128 这一个组合，钉死是零成本的。于是 lock 里直接锁到带
+  Windows / CPython 3.12 / cu130 这一个组合，钉死是零成本的。于是 lock 里直接锁到带
   sha256 的 wheel：
 
   ```toml
   [[packages]]
   name = "ctranslate2"
-  version = "4.8.1+finesub0.4.0.cu128"
-  archive = { url = "https://github.com/.../ctranslate2-4.8.1+finesub0.4.0.cu128-cp312-cp312-win_amd64.whl", hashes = { sha256 = "636d69f..." } }
+  version = "4.8.1+finesub0.8.0.cu130"
+  archive = { url = "https://github.com/.../ctranslate2-4.8.1+finesub0.8.0.cu130-cp312-cp312-win_amd64.whl", hashes = { sha256 = "aa1559a..." } }
   ```
 
   端用户安装（`RuntimeEnvironment.install`）是 `uv pip install --requirement <lock>`，所以
@@ -202,44 +206,55 @@ URL 里的三元组（win_amd64 / cp312 / cu128）变成硬约束，任何其它
 
 ## 约束与已定项
 
-- ~~**cuBLAS 把 wheel 锁在 CUDA 12**~~ **已定（2026-08-20）：钉在 CUDA 12 是目标，不是债。**
-  CUDA 13 是新 major，兼容面窄得多；本项目要的正是 CUDA 12.x 那份「SONAME 不变、内部前后
-  兼容」的预算。所以 `cublas64_13.dll` 不是「更新的版本」，是**不受支持的环境**。
-  下面的机制记录保留，因为它解释了这条钉子长什么样、以及为什么曾经是隐式的。
+- **cuBLAS 把 wheel 绑在一个 CUDA 主版本上，现在是 CUDA 13（owner 2026-12-04，推翻 2026-08-20 的「钉在 CUDA 12 是目标」）。**
+  2026-08-20 那条的理由是 CUDA 12.x「SONAME 不变、内部前后兼容」；13.x 内部同样如此（cu130 编的 CT2
+  在之后任何 13.x 的 cuBLAS 上都能加载），而 12.x 这条线对 RTX 50 系已经到头：Windows 上 torch 2.12
+  起只有 cu126 / cu130 / cu132，cu126 不支持 sm_120。所以 torch 用 2.11.0 的 cu130 构建、补丁 CT2 用 CUDA 13.0 编，
+  `cublas64_12.dll` 现在是**不受支持的环境**（一套没重建的 cu12x 旧环境）。代价是驱动下限 570 → 580、补丁 CT2 丢掉
+  Volta（sm_70）。下面的机制记录说明这条钉子长什么样、以及为什么曾经是隐式的。
 
-  拆 `ctranslate2.dll` 看到：CUDA runtime 是**静态链接**的（导入表里没有 cudart，二进制里也
+  拆 `ctranslate2.dll` 看到（2026-08-05，CUDA 12 构建）：CUDA runtime 是**静态链接**的（导入表里没有 cudart，二进制里也
   没有该字符串），但 cuBLAS 是**运行时 `LoadLibrary`** 的——二进制里有 `cublas64_12.dll`
-  字符串却不在导入表。这个 SONAME 属于 CUDA **12**，于是：
+  字符串却不在导入表。这个名字由编译时 toolkit 的主版本决定，CUDA 13 构建里是 `cublas64_13.dll`
+  （Linux 上 `libcublas.so.13`，CI 冒烟逐个变体查它），于是：
 
-  | torch 构建 | `torch/lib/` 里的 cuBLAS | cu128 的 CT2 wheel |
-  | --- | --- | --- |
-  | cu126 / cu128 | `cublas64_12.dll` | ✅ 可用 |
-  | cu130 | `cublas64_13.dll` | ❌ 找不到它要的 `_12` |
+  | torch 构建 | `torch/lib/` 里的 cuBLAS | CUDA 12 编的 CT2 | CUDA 13 编的 CT2 |
+  | --- | --- | --- | --- |
+  | cu126 / cu128 | `cublas64_12.dll` | ✅ 可用 | ❌ 找不到它要的 `_13` |
+  | cu130 | `cublas64_13.dll` | ❌ 找不到它要的 `_12` | ✅ 可用 |
 
-  CUDA 12.x 内部前后兼容（SONAME 不变），**跨到 CUDA 13 则不兼容**。torch 停在
-  2.11/cu128 与此一致——那是选定的组合，不是被卡住。
+  同一主版本内前后兼容（SONAME 不变），**跨主版本则不兼容**：torch 与 CT2 必须一起换。锁里两者的主版本由
+  `test_packaging.py` 的 `test_the_locked_torch_and_ct2_share_a_cuda_major` 钉着。
 
   **2026-08-20 修的是另一半：隐式的导入顺序依赖。**
 
   此前靠的是巧合（2026-08-05 剥 PATH 实测）：torch import 时会对 `torch/lib/` 做
-  `add_dll_directory`，那里就有 `cublas64_12.dll`；把 PATH 剥到只剩 `system32` 后，裸环境
+  `add_dll_directory`，那里就有 `cublas64_12.dll`（当时是 cu128）；把 PATH 剥到只剩 `system32` 后，裸环境
   `LoadLibrary("cublas64_12.dll")` 失败，`import torch` 之后成功。链条成立只因为 torch 是
   `[asr]` 硬依赖、且 VAD 阶段必然先于 ASR 跑——**顺序变了就断，而断了没有任何征兆**。
 
   现在由 `finesub/speech/runtime/cuda_libs.py` 主动找：用 `find_spec` 定位包目录（**不导入
   torch**——导入它就等于把刚去掉的顺序依赖换个地方写回来，还会提前建 CUDA context），依次看
-  `nvidia/cublas/bin` 与 `torch/lib`，第一个真的有这个 DLL 的目录进 `add_dll_directory`。
+  `nvidia-cublas` 包的 `nvidia/cu13/bin/x86_64` 与 `torch/lib`，第一个真的有这个 DLL 的目录进 `add_dll_directory`。
+  （CUDA 13 的 pip 包不再带 `-cu13` 后缀，解包到 `nvidia/cu13/` 下，不是 CUDA 12 那时的 `nvidia/cublas/`。）
+  Linux 上动态链接器的搜索路径在进程启动时就定了，改为按全路径、`RTLD_GLOBAL` 先加载
+  `nvidia/cu13/lib` 里的 `libcublasLt.so.13` 与 `libcublas.so.13`：Linux 的 cu130 torch 不把 cuBLAS 打进
+  `torch/lib`，而是依赖 `nvidia-cublas`。
   调用点在 `RefinedWhisperModel.__init__` 里、`super().__init__` **之前**，由
-  `test_cuda_libs.py` 的源码守卫钉住顺序。找不到不是致命错——装了系统级 CUDA Toolkit 的机器
-  照样能解析——所以只报一条 `cublas-not-found` 告警，并说清它到底找到了什么。
+  `test_cuda_libs.py` 的源码守卫钉住顺序。找不到不是致命错——装了系统级 CUDA 13 Toolkit 的机器
+  照样能解析（CUDA 13 把 DLL 装在 `bin\x64`，CT2 经 `CUDA_PATH` 找到它靠补丁 0014）——所以只报一条
+  `cublas-not-found` 告警，并说清它到底找到了什么。
 
-  ⚠️ 本机 cu130 下 CT2 也跑通过，但那是因为这台机器装了系统级 CUDA Toolkit 12.8/12.6 且
+  ⚠️ 本机在 cu130 的 torch 上跑通过 CUDA 12 编的 CT2，但那是因为这台机器装了系统级 CUDA Toolkit 12.8/12.6 且
   `bin` 在 PATH 上——**别把它读成跨代可用**。干净机器上没有这个巧合。
 
-  搜到的若是别的世代，告警会**点名**（`已安装的包里只有 cublas64_13.dll…`）而不是说「找不到」：
+  搜到的若是别的世代，告警会**点名**（`已安装的包里只有 cublas64_12.dll…`，CUDA 12 那个包的旧目录也看）而不是说「找不到」：
   文件就在那儿，只是这个 build 用不了它，而「找不到」会把人支去找一个并不缺的文件。
+  反过来的一种它看不见：源码安装把 torch 换成 cu130、CT2 还是 cu12x 的（`4.8.1+finesub0.6.0.cu128` 满足 `ctranslate2==4.8.1`，
+  重装 extra 不会换掉它），这时 `torch/lib` 里的 `cublas64_13.dll` 让搜索满意，wheel 却在第一次矩阵运算时找 `_12`。所以搜之前
+  先读已装 CT2 版本标签的末段（`cuXYZ`），主版本不是 13 就打 `ct2-cuda-generation`，让人换 wheel。
 
-  **为什么不声明 `nvidia-cublas-cu12`**：Windows 上 torch 是把 CUDA 库**打进 `torch/lib`**
+  **为什么 Windows 上不声明 `nvidia-cublas`**：Windows 上 torch 是把 CUDA 库**打进 `torch/lib`**
   而不是依赖那些 `nvidia-*` 包，所以加这个依赖等于在盘上放第二份约 400 MB 的同一个东西。
   搜索路径里仍然把它排在 torch 前面：装了它是某人的明确决定，torch 那份只是副产品。
 - ~~**CPU GEMM 后端**~~ **已修（2026-08-10），保留记录以免重犯。** 上一版
@@ -256,8 +271,8 @@ URL 里的三元组（win_amd64 / cp312 / cu128）变成硬约束，任何其它
   体积：DLL 61.2 → 79.3 MB，wheel 12.1 → 17.3 MB。oneDNN 已按 `DNNL_ENABLE_WORKLOAD=INFERENCE`
   + 四个原语 + 关掉 graph 组件裁过（未裁剪时是 94.6 / 21.6 MB，裁剪后反而快了约 8%）。**ISA 保持
   `ALL` 是有意的**——那正是 CPU 性能来源，为体积裁它会在部分 CPU 上变慢。
-- **内嵌 GPU 架构：sm_70–90 原生 SASS，外加 compute_90 PTX**（owner 2026-08-20 确认新架构可用）。
-  构建用 `CUDA_ARCH_LIST=7.0;7.5;8.0;8.6;8.9;9.0+PTX`，所以 sm_120（Blackwell）这类更新的卡上，CT2 自己的
+- **内嵌 GPU 架构：sm_75–90 原生 SASS，外加 compute_90 PTX**（owner 2026-08-20 确认新架构可用；CUDA 13 的 nvcc
+  不再编 compute_70，Volta 随之去掉）。构建用 `CUDA_ARCH_LIST=7.5;8.0;8.6;8.9;9.0+PTX`，所以 sm_120（Blackwell）这类更新的卡上，CT2 自己的
   kernel 走 compute_90 PTX 的驱动 JIT，ASR 实测在 GPU 上跑通。⚠ 核对时别只看 `cuobjdump --list-elf`：它按定义
   只列 ELF（SASS），不列 PTX，会让人误以为没有 PTX。换**目标架构**（改编译参数）时仍要在真机验证，
   `ct2-patches/README.md` 里那条 `cuobjdump` 检查就是为此存在的。
@@ -271,7 +286,7 @@ URL 里的三元组（win_amd64 / cp312 / cu128）变成硬约束，任何其它
 
 ## 锁的重建
 
-终端用户的 Windows / Python 3.12 / CUDA 12.8 运行环境锁在 `src/finesub_bootstrap/pylock.win-py312.toml`
+终端用户的 Windows / Python 3.12 / CUDA 13.0 运行环境锁在 `src/finesub_bootstrap/pylock.win-py312.toml`
 （2026-09-03 起住在包里，命令行与曾经的桌面端都读它）。更新 AI 依赖后，在仓库根目录重新生成：
 
 ```powershell
@@ -282,7 +297,7 @@ uv pip compile pyproject.toml `
   --extra cloud `
   --python-platform x86_64-pc-windows-msvc `
   --python-version 3.12 `
-  --torch-backend cu128 `
+  --torch-backend cu130 `
   --format pylock.toml `
   --output-file src/finesub_bootstrap/pylock.win-py312.toml
 ```
@@ -307,6 +322,25 @@ marker/文件名/摘要是否与 canonical 逐项一致，不一致就删产物�
 同一批文件、只差谁发货，按实际安装用的那份算会让跨地区被判成「依赖变了」而重建整个环境。
 
 外部工具（uv / ffmpeg / MinGit / yt-dlp / tokcount）**不进 lock**：它们在同目录的
-`runtime-manifest.json` 里（url + size + sha256 + required_files），由 `ResourceManager` 通用地
-下载/校验/版本化/原子切换。改 manifest 不碰运行时，改 lock 会触发整个 Python 环境重建——对
+`runtime-manifest.json` 里（url + size + sha256 + required_files；ffmpeg 例外，见 [`download-routes.md`「会动的上游」](download-routes.md#6-会动的上游ffmpeg-与-digest_from)），由 `ResourceManager` 通用地
+下载/校验/版本化/原子切换，切换后删掉旧版本。改 manifest 不碰运行时，改 lock 会触发整个 Python 环境重建——对
 yt-dlp 这种要跟版本的工具，差别是 3MB 对上数 GB。
+
+**附加包的锁**（`pylock.win-py312.<extra>.toml`，现在只有 `kb-phonetic`；做什么、何时装见
+`src/finesub_bootstrap/addons.py` 开头）：只列主锁里没有的包，因为它装在运行环境旁边的目录、排在 site-packages
+前面。改了主锁或那个 extra 都要重做，在 canonical lock 之后：
+
+```powershell
+Copy-Item src/finesub_bootstrap/pylock.win-py312.toml tmp/pylock.full.toml
+uv pip compile pyproject.toml --extra asr --extra harness --extra runtime --extra cloud --extra kb-phonetic `
+  --python-platform x86_64-pc-windows-msvc --python-version 3.12 --torch-backend cu130 `
+  --format pylock.toml --output-file tmp/pylock.full.toml
+python -m scripts.make_addon_lock tmp/pylock.full.toml --base src/finesub_bootstrap/pylock.win-py312.toml `
+  --extra kb-phonetic --output src/finesub_bootstrap/pylock.win-py312.kb-phonetic.toml
+python -m scripts.make_cn_lock src/finesub_bootstrap/pylock.win-py312.kb-phonetic.toml `
+  --output src/finesub_bootstrap/pylock.win-py312.kb-phonetic.cn.toml
+```
+
+临时文件名要以 `pylock.` 开头（uv 只按名字认 pylock）。`make_addon_lock` 在完整解析挪动了主锁里任何一个包的版本时拒绝
+写出：共用的依赖必须是运行环境里那一份。`test/bootstrap/test_addons.py` 钉着附加锁与主锁没有交集、extra 的包都在两份锁里、
+地区版与它逐项一致。附加锁变了，已装的附加包下次运行前按新锁重装，主运行环境不动。

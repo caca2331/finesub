@@ -378,8 +378,7 @@ def test_agy_names_the_task_files_as_holding_only_new_messages(tmp_path) -> None
 
     driver = _agy_driver(tmp_path)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
-    driver._grant_permissions = lambda *a, **k: None
+    driver._prepare_project = lambda _root, native=False: None
 
     def prompt(continuation_of: str) -> str:
         capsule = SimpleNamespace(

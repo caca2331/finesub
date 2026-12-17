@@ -34,10 +34,12 @@ from ..chunking import (
 )
 from ..output_protocol import (
     KIND_INSERT,
+    KIND_MEDIA,
     KIND_SUB,
     _parse_conf,
     split_annotated_row,
 )
+from ..side_tracks.tracks import NOTE_MARK
 from ..text_cells import decode_text_cell, encode_text_cell
 from .feedback import (
     FeedbackAggregate,
@@ -134,7 +136,8 @@ def _parse_annotated_rows(text: str) -> list[dict[str, Any]]:
         kind = fields.kind.strip().lower() or KIND_SUB
         source_ids: tuple[str, ...] = ()
         if kind != KIND_INSERT:
-            kind = KIND_SUB
+            # a `media` row stays one: the knowledge update reads its differences from raw as no mishearing
+            kind = kind if kind == KIND_MEDIA else KIND_SUB
             source_ids = tuple(
                 part.strip() for part in fields.position.split(",") if part.strip()
             )
@@ -151,19 +154,40 @@ def _parse_annotated_rows(text: str) -> list[dict[str, Any]]:
     return rows
 
 
-def build_final_rows(annotated_text: str, final_srt_text: str) -> list[FinalRow]:
-    """Overlay the final SRT onto annotated.csv rows by index (1:1)."""
+def build_final_rows(annotated_text: str, final_srt_text: str,
+                     lines: Sequence[SubtitleSegment] = ()) -> list[FinalRow]:
+    """Overlay the final SRT onto annotated.csv rows by index (1:1).
+
+    A task whose style hid the background media's lines (`side_tracks.tracks.media_lines_hidden`) wrote its `media`
+    rows into annotated.csv and not into the SRT. Whether it did is read off the two files (the counts), not the
+    style, which may have changed since: such a row stays a final row, timed from its source ``lines`` (its
+    first source's start to its last one's end)."""
 
     annotated = _parse_annotated_rows(annotated_text)
     srt_segments = parse_srt(final_srt_text)
+    shown = annotated
     if len(annotated) != len(srt_segments):
-        raise ValueError(
-            "annotated.csv and the final SRT disagree on row count "
-            f"({len(annotated)} vs {len(srt_segments)}); they must come from "
-            "the same correction run."
-        )
+        shown = [row for row in annotated if row["kind"] != KIND_MEDIA]
+        if len(shown) != len(srt_segments):
+            raise ValueError(
+                "annotated.csv and the final SRT disagree on row count "
+                f"({len(annotated)} vs {len(srt_segments)}); they must come from "
+                "the same correction run."
+            )
+    cues = iter(srt_segments)
+    by_id = {line.id: line for line in lines}
     rows: list[FinalRow] = []
-    for annotated_row, srt_segment in zip(annotated, srt_segments):
+    for annotated_row in annotated:
+        if len(shown) != len(annotated) and annotated_row["kind"] == KIND_MEDIA:
+            # a source missing from the stable means the products and the stable are from different runs; the
+            # row count check above already ties annotated to this SRT, so the hidden row's time is only shown
+            sources = [by_id[i] for i in annotated_row["source_ids"] if i in by_id]
+            rows.append(FinalRow(
+                kind=KIND_MEDIA, source_ids=annotated_row["source_ids"], corrected=annotated_row["corrected"],
+                translation=annotated_row["translation"], conf=annotated_row["conf"], note=annotated_row["note"],
+                start=sources[0].start if sources else 0.0, end=sources[-1].end if sources else 0.0))
+            continue
+        srt_segment = next(cues)
         rows.append(
             FinalRow(
                 kind=annotated_row["kind"],
@@ -485,6 +509,8 @@ class WindowMaterials:
     refined_csv: str = ""
     #: some source's raw text opens with ``HEARD_MARK``
     heard: bool = False
+    #: some final row is the background media's own line or follows a side track (`side_tracks.tracks.NOTE_MARK`)
+    side_track: bool = False
 
     @property
     def window_csv(self) -> str:
@@ -631,6 +657,7 @@ def build_knowledge_materials(
     final_rows = build_final_rows(
         Path(annotated_csv).expanduser().read_text(encoding="utf-8"),
         Path(final_srt).expanduser().read_text(encoding="utf-8"),
+        stable_segments,
     )
     windows = load_executed_windows(artifact_dirs)
     if not windows:
@@ -644,9 +671,7 @@ def build_knowledge_materials(
             "(was the task run with feedback collection enabled?)"
         )
     warnings.extend(feedback.warnings)
-    context_pack = _load_context_pack(research_context).with_source_order(
-        [segment.id for segment in stable_segments]
-    )
+    context_pack = _load_context_pack(research_context).with_source_order(layer.reading_order())
 
     groups = group_rows_by_window(final_rows, windows, stable_segments)
     refined_assignment: dict[str, list[SrtSegment]] = {}
@@ -670,6 +695,7 @@ def build_knowledge_materials(
             feedback_slice=feedback.feedback_slice_text(group.chunk_id),
             rows=window_rows(group, heard),
             heard=any(segment.id in heard for segment in group.raw_segments),
+            side_track=any(row.kind == KIND_MEDIA or NOTE_MARK in row.note for row in group.final_rows),
             refined_csv=(
                 render_refined_csv(refined_assignment[group.chunk_id])
                 if refined_assignment.get(group.chunk_id)

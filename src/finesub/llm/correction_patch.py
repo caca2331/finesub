@@ -23,6 +23,7 @@ from typing import Sequence
 from ..text import looks_escaped
 from .chunking import SubtitleWindow
 from .exchange_metadata import extract_top_level_tagged_blocks
+from .validation_codes import coded
 from .output_protocol import (
     KIND_DISCARD,
     KIND_SUB,
@@ -30,6 +31,7 @@ from .output_protocol import (
     LEAKED_THOUGHT_PREFIX,
     CsvValidationResult,
     correction_output_header,
+    row_ids,
     row_kind,
 )
 from .prompt_compose import load_prompt_template
@@ -77,15 +79,6 @@ class PatchMerge:
     replaced_units: int = 0
 
 
-def _row_ids(row: str) -> tuple[str, ...]:
-    """The source ids in a row's position column (the second one for both `sub` and `discard`)."""
-
-    parts = row.split("|")
-    if len(parts) < 2:
-        return ()
-    return tuple(part.strip() for part in parts[1].split(",") if part.strip())
-
-
 def repair_base(
     text: str,
     result: CsvValidationResult,
@@ -109,23 +102,21 @@ def repair_base(
     local = tuple(str(index) for index in range(1, len(window.source_ids) + 1))
     to_local = {source_id: str(index) for index, source_id in enumerate(window.source_ids, start=1)}
     shifted = {to_local[source_id] for source_id in result.shifted_sources if source_id in to_local}
+    # The validator's own set, so the missing-sources error below is counted exactly when it was reported.
+    failed = {to_local[source_id] for source_id in result.failed_sources if source_id in to_local}
     units: list[_Unit] = []
     comments: list[str] = []
-    failed: set[str] = set()
     for verdict in result.rows:
         if verdict.kind == "comment":
             comments.append(verdict.raw)
             continue
         if verdict.kind == "plan":
             continue
-        if verdict.kind in (KIND_SUB, KIND_DISCARD):
-            if verdict.ok:
-                units.append(_Unit((*comments, verdict.raw), _row_ids(verdict.raw)))
-            else:
-                failed.update(_row_ids(verdict.raw))
+        if verdict.kind in (KIND_SUB, KIND_DISCARD) and verdict.ok:
+            units.append(_Unit((*comments, verdict.raw), row_ids(verdict.raw)))
         comments = []
     covered = {source_id for unit in units for source_id in unit.ids}
-    uncovered = [source_id for source_id in local if source_id not in covered]
+    uncovered = [source_id for source_id in local if source_id not in covered and source_id not in failed]
     attributed = sum(len(verdict.errors) for verdict in result.rows) + (1 if uncovered else 0) + (1 if shifted else 0)
     if attributed != len(result.errors):
         return None
@@ -169,7 +160,7 @@ def rows_to_fix(base: RepairBase) -> str:
     pending = set(base.pending)
     return "\n".join(
         line for line in base.block.splitlines()
-        if not line.lstrip().startswith("#") and pending.intersection(_row_ids(line))
+        if not line.lstrip().startswith("#") and pending.intersection(row_ids(line))
     )
 
 
@@ -180,7 +171,7 @@ def apply_patch(base: RepairBase, reply: str) -> PatchMerge:
     rewrites = extract_top_level_tagged_blocks(reply or "", "translated")
     if patches and rewrites:
         return PatchMerge("invalid", errors=(
-            "The reply holds both a <patch> and a <translated> block; send only the <patch>.",
+            coded("patch_and_whole", "The reply holds both a <patch> and a <translated> block; send only the <patch>."),
         ))
     if rewrites:
         return PatchMerge("full", text=reply)
@@ -188,15 +179,16 @@ def apply_patch(base: RepairBase, reply: str) -> PatchMerge:
         # As on a whole answer (`validate_correction_window_output`): a leaked reasoning reply says why first.
         leaked = (LEAKED_THOUGHT_ERROR,) if (reply or "").lstrip().startswith(LEAKED_THOUGHT_PREFIX) else ()
         return PatchMerge("invalid", errors=(
-            *leaked, "The reply must hold exactly one top-level <patch>...</patch> block.",
+            *leaked, coded("answer_block_count", "The reply must hold exactly one top-level <patch>...</patch> block."),
         ))
     if looks_escaped(patches[0]):
         # Laid over a base with real non-ASCII text, the whole would no longer look escaped and the validator's
         # refusal (`output_protocol._refused_reply`) would let the literal escapes through into the subtitles.
-        return PatchMerge("invalid", errors=(
+        return PatchMerge("invalid", errors=(coded(
+            "escaped_reply",
             "The <patch> is pure ASCII but carries literal escapes decoding to non-ASCII text: a transport fault, "
             "not a content one. Send it again with the characters as they are.",
-        ))
+        ),))
 
     local = {str(index) for index in range(1, base.source_count + 1)}
     rows = [row.strip() for row in patches[0].splitlines() if row.strip()]
@@ -215,17 +207,18 @@ def apply_patch(base: RepairBase, reply: str) -> PatchMerge:
         if kind == "void":
             comments = []
             continue
-        ids = _row_ids(row)
+        ids = row_ids(row)
         outside = [source_id for source_id in ids if source_id not in local]
         if not ids:
-            errors.append(f"<patch> row {number} has no source ids.")
+            errors.append(coded("no_ids", f"<patch> row {number} has no source ids."))
         elif outside:
-            errors.append(f"<patch> row {number} names source ids outside this window: {', '.join(outside)}.")
+            errors.append(coded("unknown_id",
+                                f"<patch> row {number} names source ids outside this window: {', '.join(outside)}."))
         else:
             units.append(_Unit((*comments, row), ids))
         comments = []
     if not units and not errors:
-        errors.append("<patch> has no rows.")
+        errors.append(coded("no_rows", "<patch> has no rows."))
     if errors:
         return PatchMerge("invalid", errors=tuple(errors))
 

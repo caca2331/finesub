@@ -12,10 +12,11 @@ The research behind it is `docs/joint-asr.md`「设计取舍」: across parts, w
 matching re-requests one-to-one by voice and clustering windows with a same-window ban, since it also merges the
 labels one call split a person into.
 
-35t, MAI2 and Scribe are not merged: at no cosine were their merges right often enough (owner 2026-11-21,
-`docs/joint-asr.md`「设计取舍」); the speaker judge merges them, the close pairs shown as a hint (`voices`).
+MAI2 and Scribe are not merged: at no cosine were their merges right often enough (owner 2026-11-21,
+`docs/joint-asr.md`「设计取舍」); the speaker judge merges them, the close pairs shown as a hint (`voices`). Gemini
+Transcribe 1 merges its windows' labels from its own cosine (`gemini_transcribe.MERGE_THETA`, owner 2026-12-14).
 
-`Voices` serves the word-level backends' repairs (35t, MAI2, Scribe).
+`Voices` serves the word-level backends' repairs (Gemini, MAI2, Scribe).
 """
 
 from __future__ import annotations
@@ -102,16 +103,16 @@ class Voiceprints:
 
 
 def _wespeaker(device: str) -> Embed:
-    """On CUDA, as the default diarization embeds: TorchScript fusion and TF32 off (`diarizen_runtime`)."""
+    """On CUDA, as the default diarization embeds: TorchScript fusion and TF32 off (`ts_runtime`)."""
     import contextlib
 
     import numpy as np
     import torch
 
     from ..diarization.backend import artifact_candidates
-    from ..diarization.diarizen_cluster import load_plda
-    from ..diarization.diarizen_features import compute_fbank
-    from ..diarization.diarizen_runtime import jit_fusion_disabled, tf32_disabled
+    from ..diarization.vbx_cluster import load_plda
+    from ..diarization.speaker_fbank import compute_fbank
+    from ..diarization.ts_runtime import jit_fusion_disabled, tf32_disabled
     from ..diarization.nemotron3_backend import HOSTED_EMBEDDING, PLDA_FILES, embedding_file
     from ..runtime.native_paths import load_torchscript
 
@@ -326,7 +327,7 @@ def linked(parts: Sequence[tuple[float, float, list[dict]]], *, segments: bool, 
 
 
 class Voices:
-    """Speakers by voice for the repairs of a word-level transcript (35t, MAI2, Scribe; `repair.py`), against the labels of
+    """Speakers by voice for the repairs of a word-level transcript (Gemini, MAI2, Scribe; `repair.py`), against the labels of
     `known` -- blocks (`repair.blocks`) of the speech already heard. `nearest` is not one-to-one:
     each piece takes the closest label at THETA or above, so several pieces can go to one person. Without the model
     (or if comparing fails) nothing is matched, said once per transcript."""

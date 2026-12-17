@@ -1,7 +1,7 @@
 """How alike a cloud task's speaker labels sound: each `line_speaker` label's voiceprint, compared pairwise.
 
 The speaker judge shows the close pairs as a hint, in its backend's tiers (`TIERS`), and its file-wide merges pass
-a gate on them (`docs/llm_harness_behavior.md`「说话人裁判」). Made the first time the judge needs it, not by the joint stage: a run that
+a gate on them (`docs/llm_harness_behavior/speaker-judge-cloud.md`「云端整份合并」). Made the first time the judge needs it, not by the joint stage: a run that
 stops at the raw subtitles never reads it, and a task resumed from before it existed gets it too. Written beside the
 stable as `<stem>-joint-voices.json`, keyed on the rows and their labels (`identity`); made again only when gone,
 unreadable or made for other rows or another assignment of labels. It holds the tiers it was made with, so a
@@ -26,7 +26,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from . import GEMINI_35T, MAI2, MOSS_DIAR_ALIGNER, MOSS_LOCAL, MOSS_PRO, SCRIBE, relink
+from . import GEMINI_TRANSCRIBE, MAI2, MOSS_DIAR_ALIGNER, MOSS_LOCAL, MOSS_PRO, QWEN, SCRIBE, relink
 from .model import UNKNOWN_SPEAKER
 
 VOICES_SUFFIX = "-joint-voices.json"
@@ -36,10 +36,16 @@ DIGITS = 4
 #: The judge's tiers per backend, (高 from, 中 from or None: no 中): a pair at or above 高 is shown as 高, at or
 #: above 中 as 中; lower pairs are not shown. Set per backend by how often its labels' merges joined two people on
 #: real seams -- about 10% at most for 高, 35% for 中 (owner 2026-11-21, `docs/joint-asr.md`「设计取舍」). The MOSS
-#: backends merge 0.9 and above before the judge (`relink.MERGE_THETA`); MOSS Pro's and the forced decode's
-#: (`moss-diarization-aligner`, local MOSS's labels on another backend's lines) are set as local MOSS's, unmeasured.
-TIERS = {MOSS_LOCAL: (0.75, None), MOSS_PRO: (0.75, None), MOSS_DIAR_ALIGNER: (0.75, None), MAI2: (0.90, 0.75),
-         GEMINI_35T: (0.95, 0.75), SCRIBE: (0.80, None)}
+#: backends and Qwen merge 0.9 and above before the judge (`relink.MERGE_THETA`): what their 高 shows at 0.9 and
+#: above are the pairs that merge leaves (they talk over each other). MOSS Pro's are set as local MOSS's, unmeasured.
+#: The forced decode's (`moss-diarization-aligner`) and Qwen's were measured on their own seams
+#: (2026-12-05): the forced decode's merges were all right from 0.80 up (117), 0.70-0.80 joined two people 7 times
+#: in 16; Qwen's 0.75-0.9 joined two people 15 times in 50. Gemini Transcribe 1 merges its windows' labels from 0.92
+#: (`gemini_transcribe.MERGE_THETA`): its tiers were measured offline (2026-12-15) on the pairs a judge would be shown
+#: after that merge (`compare`, 540 s windows, two people judged by the reference's speakers): 0.85 and above 12% two
+#: people (49 pairs), 0.75 and above 28% (99), 0.70 and above 37%.
+TIERS = {MOSS_LOCAL: (0.75, None), MOSS_PRO: (0.75, None), MOSS_DIAR_ALIGNER: (0.80, None), MAI2: (0.90, 0.75),
+         GEMINI_TRANSCRIBE: (0.85, 0.75), SCRIBE: (0.80, None), QWEN: (0.90, 0.75)}
 #: Below this the merge gate refuses a pair whose labels both have a voiceprint (offline 2026-11-16: one person's
 #: labels compared 0.66-0.99, so the floor sits under that, where a short label's print is still believed).
 FLOOR = 0.5
@@ -189,7 +195,11 @@ def ensure(stable_json: str | Path, audio: str | Path | None, *, warn: Callable[
     stored = read(stable_json, segments)
     if stored is not None:
         return stored
-    high, mid = TIERS[recorded_backend(json.loads(Path(stable_json).read_text(encoding="utf-8")))]
+    backend = recorded_backend(json.loads(Path(stable_json).read_text(encoding="utf-8")))
+    if backend not in TIERS:  # a backend since removed (gemini-35t, 2026-12)
+        raise ValueError(f"{Path(stable_json).name} was made by the ASR backend {backend!r}, which no longer exists: "
+                         "its speakers cannot be judged; transcribe the source again")
+    high, mid = TIERS[backend]
     made = {"version": VERSION, "key": key, "tiers": {"high": high, "mid": mid}}
     embed = voiceprints.embed() if audio is not None else None
     why = "没有源音频" if audio is None else None if embed is not None else f"声纹模型拿不到（{voiceprints.error}）"

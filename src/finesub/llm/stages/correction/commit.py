@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Tuple
 
 from finesub import jsonl
-from ...chunking import render_window_preceding_as_csv, render_window_segments_as_csv
+from ...chunking import render_window_preceding_as_csv, render_window_segments_as_csv, render_window_side_tracks
 # Defined beside the task's mode record, so the speech pipeline can tell a started task without this stack.
 from ...correction_mode import WINDOW_CACHE_FILENAME, WINDOW_PLAN_FILENAME  # noqa: F401
 from ...chunking import SubtitleWindow
@@ -106,8 +106,8 @@ WINDOW_INVALIDATION_INPUTS = (
 #                         file half in one voice and half in another — a
 #                         difference the user CAN see, and owner 2026-09-02
 #                         judged it acceptable rather than pay for discarding
-#                         every finished window. (`docs/llm_harness_behavior.md`,
-#                         「纠错窗口中途 resume」 records the decision.)
+#                         every finished window. (`docs/llm_harness_behavior/resume-and-invalidation.md`
+#                         「失效键白名单与故意排除项」 records the decision.)
 #
 #   execution_identity     model, preset, model group, thinking, policy, agent
 #                          driver/effort/timeout. docs/llm_local_agent.md §11.
@@ -187,7 +187,11 @@ def _window_input_hash(window: SubtitleWindow, entry_details_sig: str = "") -> s
     reply was validated against follow it, so a window at another ratio is
     another input, never replayed as this one. A capableC-tracked window's
     rows carry their track cells (`SubtitleWindow.speakers`), so they are
-    hashed too."""
+    hashed too.
+
+    And the window's side tracks as rendered (`side_tracks`: the items in its clip range, each track's header
+    with whether the recording carries its sound) when the task uses them -- an empty slice too, which is still
+    a window shown the side-track rules. A task without them hashes as before."""
 
     from ...prompt_constants import Thresholds
 
@@ -196,10 +200,11 @@ def _window_input_hash(window: SubtitleWindow, entry_details_sig: str = "") -> s
     text = render_window_segments_as_csv(window)
     preceding = render_window_preceding_as_csv(window)
     grouped = "\x1fgrouped" if window.grouped else ""
+    side = f"\x1fside={render_window_side_tracks(window)}" if window.side_tracks is not None else ""
     return (
         "sha256:"
         + hashlib.sha256(
-            f"{preceding}\x1f{text}\x1f{entry_details_sig}{grouped}\x1fscale={scale!r}".encode("utf-8")
+            f"{preceding}\x1f{text}\x1f{entry_details_sig}{grouped}\x1fscale={scale!r}{side}".encode("utf-8")
         ).hexdigest()[:16]
     )
 
@@ -251,7 +256,7 @@ def _load_parallel_entry_set(
 
 
 # Serializes the window-cache append: the JSONL semantics are append-only and
-# concurrency-safe, the bare write was not (docs/llm_harness_behavior.md).
+# concurrency-safe, the bare write was not (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」).
 _WINDOW_CACHE_LOCK = threading.Lock()
 
 

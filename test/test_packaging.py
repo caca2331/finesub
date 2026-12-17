@@ -433,7 +433,7 @@ def test_windows_ai_runtime_lock_matches_the_pipeline_extras() -> None:
         )
         if not requirement.specifier:
             continue
-        # Locked versions carry local labels ("2.11.0+cu128") that the extras'
+        # Locked versions carry local labels ("2.11.0+cu130") that the extras'
         # specifiers do not spell out; PEP 440 matches those, so compare whole.
         assert Version(packages[name]) in requirement.specifier, (
             f"{name}: [{extra}] asks for {requirement.specifier} but the "
@@ -469,6 +469,28 @@ def test_the_runtime_direct_reference_carries_the_locks_hash() -> None:
         "[runtime]'s ctranslate2 URL must end in #sha256=<the lock's hash>; after rebuilding the wheel, "
         "update both (docs/ct2-distribution.md)"
     )
+
+
+def test_the_locked_torch_and_ct2_share_a_cuda_major() -> None:
+    """The patched CT2 loads cuBLAS by the major version it was built with, and in
+    the managed runtime the only copy is the one torch bundles (`cuda_libs`)."""
+
+    lock = tomllib.loads(
+        (REPOSITORY_ROOT / "src" / "finesub_bootstrap" / "pylock.win-py312.toml").read_text(encoding="utf-8")
+    )
+    versions = {package["name"]: package["version"] for package in lock["packages"]}
+
+    def cuda_major(version: str) -> str:
+        # "2.11.0+cu130" and "4.8.1+finesub0.8.0.cu130": the last label part, minor digit dropped.
+        tag = re.split(r"[+.]", version)[-1]
+        assert re.fullmatch(r"cu[0-9]{3}", tag), version
+        return tag[2:-1]
+
+    assert cuda_major(versions["torch"]) == cuda_major(versions["ctranslate2"])
+    # And the generation cuda_libs searches for (it imports nothing heavy).
+    from finesub.speech.runtime import cuda_libs
+
+    assert cuda_major(versions["torch"]) == str(cuda_libs.CUDA_MAJOR)
 
 
 def test_the_ci_installs_pin_what_the_extras_pin() -> None:

@@ -107,8 +107,8 @@ def measure(path: Path) -> "tuple[float, int]":
     import soundfile
     import torch
 
-    from finesub.speech.diarization import diarizen_cluster as clusterer
-    from finesub.speech.diarization import diarizen_embed as embedder
+    from finesub.speech.diarization import vbx_cluster as clusterer
+    from finesub.speech.diarization import speaker_embed as embedder
     from finesub.speech.diarization import diarizen_runner as runner
 
     signal, rate = soundfile.read(path, dtype="float32", always_2d=True)

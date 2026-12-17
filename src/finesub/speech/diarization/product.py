@@ -1,6 +1,6 @@
 """The lines the correction and everything after it read: the judge's rows with what pass 1 heard applied.
 
-Rows live in two layers (`docs/llm_harness_behavior.md`「说话人裁判」):
+Rows live in two layers (`docs/llm_harness_behavior/speaker-judge.md`「编排位置与双层行模型」):
 
 * the judge's layer -- `subtitles.stable_rows.read_rows`: `-stable.json` with `-diar-rows.json` (acoustic row
   splitting's halves when the task chose them). The judge reads it, and its sidecar's `rows_hash` and every row
@@ -10,6 +10,13 @@ Rows live in two layers (`docs/llm_harness_behavior.md`「说话人裁判」):
   the text heard whole and its grown time; a line it heard missing follows its row as `<id>i`, where it has room
   (a deferred one is not a line yet: subtitles do not overlap). Every line carries its id explicitly
   (`judgments.segment_ids` would number by position, and `stable_rows.halves` drops the id).
+
+A cloud task's pass 1 also does the merge step (`judgments` module docstring): a rule cue it cut back is its parts,
+the first keeping the row's id and the next `<id>b`, `<id>b2`... (`cut_id`), each part as the line the rule joined
+(`stable_rows.cue_parts`: its pieces' own times, its text from its words); a line it merged across an interjection
+runs from its start to the last merged line's end, its text the lines' texts joined, as `fill` gives a row its whole
+text, and the lines it took leave the product (`Product.absorbed`); the rows between stay as they are, shown with it
+as with a cue the rule made.
 
 The correction's lines (pass 2's input, `-annotated.csv`, the knowledge harvest's ASR side), the `spk` column and
 the per-speaker export read the product layer; the judge and the sidecar's checks read the judge's. The same
@@ -24,9 +31,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from ...subtitles.stable_rows import halves, read_rows
-from .judgments import Judgments, decided, read_judgments, segment_ids
-from .labels import UNLABELLED, SegmentSpeaker, speaker_of
+from ...subtitles.line_groups import LANE_FIELD, merged_lane
+from ...subtitles.stable_rows import CUE_PIECES, cue_parts, cue_pieces, halves, read_rows
+from .judgments import CAT_MEDIA, Judgments, decided, read_judgments, segment_ids
+from .labels import UNLABELLED, SegmentSpeaker, cell_name, cell_tracks, speaker_of
 
 #: What a product line is of its judge-layer row.
 WHOLE, FIRST, SECOND, INSERTED = "whole", "first", "second", "inserted"
@@ -60,6 +68,31 @@ class Product:
     judged: Mapping[str, SegmentSpeaker] = field(default_factory=dict)
     source_rows: tuple[Mapping[str, Any], ...] = ()
     deferred: Mapping[str, SegmentSpeaker] = field(default_factory=dict)
+    #: each line's category by id (`judgments.CATS`), where the judge read the side tracks: a whole row and a first
+    #: half keep their row's, a second half and an inserted line have their own
+    cats: Mapping[str, str] = field(default_factory=dict)
+    #: track -> the candidate the cloud judge identified it as (`judgments.Judgments.names`)
+    names: Mapping[int, str] = field(default_factory=dict)
+    #: row id -> the row whose line it was merged into (`judgments.Judgments.line_merges`): it has no line of its own
+    absorbed: Mapping[str, str] = field(default_factory=dict)
+
+    def track_labels(self) -> dict[int, str]:
+        """How each track reads to the user (the `spk` column, the per-speaker files): numbered from `s1` in order
+        of first appearance, the tracks the lines end on first (verdicts applied, `<`'s left), then those only the
+        acoustic layer had (`<`'s right: a track merged away, a line moved off), with `-<name>` where the judge
+        named the track (owner 2026-12-14: the raw numbers -- labels, cut pieces, the judge's new tracks past the
+        transcription's -- run large and gappy). The prompts keep the raw numbers; this is the product's reading."""
+        order: dict[int, None] = {}
+        for line in self.lines:
+            order.update(dict.fromkeys(cell_tracks(self.judged.get(line.id) or own_speaker(line.row))))
+        for line in self.lines:
+            order.update(dict.fromkeys(cell_tracks(own_speaker(line.row))))
+        return {track: f"s{number}" + (f"-{cell_name(self.names[track])}" if track in self.names else "")
+                for number, track in enumerate(order, start=1)}
+
+    def media_lines(self) -> frozenset[str]:
+        """The lines the judge called the played media's own (`judgments.CAT_MEDIA`)."""
+        return frozenset(key for key, cat in self.cats.items() if cat == CAT_MEDIA)
 
     def rows(self) -> list[Mapping[str, Any]]:
         return [line.row for line in self.lines]
@@ -67,21 +100,94 @@ class Product:
     def speakers(self) -> dict[str, SegmentSpeaker] | None:
         """Each line's speaker, verdicts applied, by id; None when no line has an acoustic track (nothing to tell
         the correction). A malformed acoustic label counts as unlabelled (and then no verdict was applied)."""
-        acoustic = acoustic_speakers(self.lines)
+        acoustic = {line.id: own_speaker(line.row) for line in self.lines}
         if not any(speaker.track is not None for speaker in acoustic.values()):
             return None
         return {key: self.judged.get(key, speaker) for key, speaker in acoustic.items()}
 
+    def reading_order(self) -> list[str]:
+        """Every id a context may be bound to, in reading order (`ContextPack.with_source_order`): each judge-layer
+        row's own id -- a row merged into another line too -- then the lines made of it past its own (a second half,
+        a rule cue's later parts, an inserted line). The research's chunks and window notes end on the judge layer's
+        ids, the correction's windows hold the product's."""
+        made: dict[str, list[str]] = {}
+        for line in self.lines:
+            made.setdefault(line.source, []).append(line.id)
+        out: list[str] = []
+        for key in segment_ids(self.source_rows):
+            out += [key, *(line for line in made.get(key, ()) if line != key)]
+        return out
 
-def acoustic_speakers(lines: Sequence[Line]) -> dict[str, SegmentSpeaker]:
-    """Each line's own acoustic speaker by id (an inserted line has none; a malformed label counts as none)."""
-    out = {}
-    for line in lines:
-        try:
-            out[line.id] = speaker_of(line.row)
-        except (TypeError, ValueError, KeyError):  # SpeakerLabelError is a ValueError
-            out[line.id] = UNLABELLED
+    def row_speakers(self) -> dict[str, SegmentSpeaker] | None:
+        """`speakers` for the judge layer's rows (`source_rows`): as the lines', and a row merged into another line
+        (`absorbed`) with its own speaker, verdicts applied -- it has no line, but the judge layer still reads it."""
+        speakers = self.speakers()
+        if speakers is None or not self.absorbed:
+            return speakers
+        rows = dict(zip(segment_ids(self.source_rows), self.source_rows))
+        return {**speakers, **{key: self.judged.get(key) or own_speaker(rows[key]) for key in self.absorbed}}
+
+
+def own_speaker(row: Mapping[str, Any]) -> SegmentSpeaker:
+    """The speaker a row carries itself -- the speech side's own analysis, acoustic or a joint backend's label,
+    before any verdict; a malformed label counts as none."""
+    try:
+        return speaker_of(row)
+    except (TypeError, ValueError, KeyError):  # SpeakerLabelError is a ValueError
+        return UNLABELLED
+
+
+def cut_id(key: str, part: int) -> str:
+    """The id of part `part` (from 1, the first part after a cut) of a rule cue cut back: `<id>b`, then `<id>b2`..."""
+    return key + SECOND_SUFFIX + (str(part) if part > 1 else "")
+
+
+def _chains(ids: Sequence[str], judgments: Judgments) -> dict[str, list[str]]:
+    """Each merged line's rows, by its first: the line merges, chained (`x|y`, `y|z`), each row in one chain. A chain
+    touching a row cut or filled, or one whose rows are not in order, is not made (the judge never writes one)."""
+    position = {key: index for index, key in enumerate(ids)}
+    after = {x: y for x, y in judgments.line_merges if x in position and y in position and position[x] < position[y]}
+    edited = {*judgments.halves, *judgments.fills, *judgments.cue_splits}
+    out: dict[str, list[str]] = {}
+    for head in sorted(set(after) - set(after.values()), key=position.__getitem__):
+        chain = [head]
+        while chain[-1] in after and after[chain[-1]] not in chain:
+            chain.append(after[chain[-1]])
+        if not edited.intersection(chain):
+            out[head] = chain
     return out
+
+
+def merged_text(texts: Sequence[str]) -> str:
+    """The texts of a merged line's rows joined: a space between two Latin words, as the overlap-cue rule joins
+    (`merge_step` checks a merge's length on this)."""
+    from ..joint.lines import spaced
+
+    text = str(texts[0]).strip() if texts else ""
+    for more in texts[1:]:
+        more = str(more).strip()
+        text += (" " if spaced(text, more) else "") + more
+    return text
+
+
+def _merged(rows: Sequence[Mapping[str, Any]], key: str) -> dict[str, Any]:
+    """One line of `rows` (a merge chain's, in order): the first's fields, the texts joined (`merged_text`), the
+    words when every row has them, to the last row's end; on an overlap lane of its own (`line_groups.merged_lane`):
+    it is shown over the rows between, which may share its `line_speaker` (the judge moved one off it), and lines
+    of one group key are kept apart in time."""
+    from ..joint.lines import spaced
+
+    text = merged_text([str(row.get("text", "")) for row in rows])
+    line = {name: value for name, value in rows[0].items() if name not in ("words", CUE_PIECES)}
+    if all(isinstance(row.get("words"), list) and row["words"] for row in rows):
+        words = [dict(word) for word in rows[0]["words"]]
+        for row in rows[1:]:
+            more = [dict(word) for word in row["words"]]
+            more[0]["space_before"] = spaced(str(words[-1].get("word", "")), str(more[0].get("word", "")))
+            words += more
+        line["words"] = words
+    return {**line, "id": key, "text": text, "end": max(float(row["end"]) for row in rows),
+            LANE_FIELD: merged_lane(key)}
 
 
 def product(segments: Sequence[Mapping[str, Any]], judgments: Judgments | None) -> Product:
@@ -92,15 +198,38 @@ def product(segments: Sequence[Mapping[str, Any]], judgments: Judgments | None) 
     deferred = {insert.after: decided(insert.track, UNLABELLED) for insert in judgments.inserts if insert.shown is None}
     lines: list[Line] = []
     judged: dict[str, SegmentSpeaker] = {}
-    for key, segment in zip(segment_ids(segments), segments):
-        own = _own_speaker(segment)
+    cats: dict[str, str] = dict(judgments.cats)
+    ids = segment_ids(segments)
+    chains = _chains(ids, judgments)
+    by_id = dict(zip(ids, segments))
+    absorbed = {row: head for head, chain in chains.items() for row in chain[1:]}
+    for key, segment in zip(ids, segments):
+        own = own_speaker(segment)
         if key in judgments.moved:
             judged[key] = decided(judgments.moved[key], own)
         cut, fill = judgments.halves.get(key), judgments.fills.get(key)
-        if cut is not None:
+        seams = judgments.cue_splits.get(key)
+        if key in absorbed:
+            pass  # its text is on the line it was merged into; a line heard after it still follows it
+        elif seams and cue_pieces(segment) is not None:
+            parts = cue_parts(segment, [seam for seam, _ in seams])
+            lines.append(Line({**parts[0], "id": key}, key, FIRST))
+            for number, (part, (_, track)) in enumerate(zip(parts[1:], seams), start=1):
+                lines.append(Line({**part, "id": cut_id(key, number)}, key, SECOND))
+                if track is not None:
+                    judged[cut_id(key, number)] = decided(track, own)
+                elif key in judged:  # `keep`: the part is the row's own speaker, as the judge left it
+                    judged[cut_id(key, number)] = judged[key]
+                if key in judgments.cats:
+                    cats[cut_id(key, number)] = judgments.cats[key]
+        elif key in chains:
+            lines.append(Line(_merged([by_id[row] for row in chains[key]], key), key, WHOLE))
+        elif cut is not None:
             first, second = halves(segment, cut[0])
             lines += [Line({**first, "id": key}, key, FIRST), Line({**second, "id": key + SECOND_SUFFIX}, key, SECOND)]
             judged[key + SECOND_SUFFIX] = decided(cut[1], own)
+            if key in judgments.half_cats:
+                cats[key + SECOND_SUFFIX] = judgments.half_cats[key]
         elif fill is not None:
             # its words no longer spell its text: no reader may rebuild the text from them
             row = {name: value for name, value in segment.items() if name != "words"}
@@ -114,21 +243,16 @@ def product(segments: Sequence[Mapping[str, Any]], judgments: Judgments | None) 
             lines.append(Line({"id": key + INSERTED_SUFFIX, "start": start, "end": end, "text": insert.text},
                               key, INSERTED, heard=True))
             judged[key + INSERTED_SUFFIX] = decided(insert.track, UNLABELLED)
+            if insert.cat is not None:
+                cats[key + INSERTED_SUFFIX] = insert.cat
     if judgments.merged:  # every line on a merged track, moved or not, reads as the track it merged into
-        for line in lines:
-            speaker = judged.get(line.id) or _own_speaker(line.row)
+        for key, row in [(line.id, line.row) for line in lines] + [(key, by_id[key]) for key in absorbed]:
+            speaker = judged.get(key) or own_speaker(row)
             if speaker.track in judgments.merged:
-                judged[line.id] = decided(judgments.merged[speaker.track], speaker)
+                judged[key] = decided(judgments.merged[speaker.track], speaker)
         deferred = {key: decided(judgments.merged.get(speaker.track, speaker.track), speaker)
                     for key, speaker in deferred.items()}
-    return Product(tuple(lines), judged, tuple(segments), deferred)
-
-
-def _own_speaker(segment: Mapping[str, Any]) -> SegmentSpeaker:
-    try:
-        return speaker_of(segment)
-    except (TypeError, ValueError, KeyError):
-        return UNLABELLED
+    return Product(tuple(lines), judged, tuple(segments), deferred, cats, judgments.names, absorbed)
 
 
 def _warn(message: str) -> None:

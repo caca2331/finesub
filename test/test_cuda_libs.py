@@ -1,6 +1,6 @@
 """Finding cuBLAS on purpose instead of by accident of import order.
 
-CTranslate2 loads `cublas64_12.dll` by name from C++. Nothing in our wheel
+CTranslate2 loads `cublas64_13.dll` by name from C++. Nothing in our wheel
 ships it; it was found only because torch had already been imported and had
 put its own bundled copy's directory on the search path. These tests are about
 the deliberate search that replaced that accident -- none of them touch CUDA.
@@ -28,7 +28,7 @@ from finesub.speech.runtime import cuda_libs
         ("win32", "7.15", None, None, True, "", ""),
         ("linux", "7.15", None, None, True, None, None),
         ("darwin", "7.15", None, None, True, None, None),
-        ("win32", None, "12.8", None, False, None, None),
+        ("win32", None, "13.0", None, False, None, None),
         ("win32", None, None, None, False, None, None),
         ("win32", None, None, "2026.0", False, None, None),
     ],
@@ -103,6 +103,7 @@ def windows(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(cuda_libs, "_HANDLES", [])
     monkeypatch.setattr(cuda_libs.os, "name", "nt")
     monkeypatch.setattr(cuda_libs, "_ct2_is_hip_build", lambda: False)
+    monkeypatch.setattr(cuda_libs, "_ct2_version", lambda: "4.8.1+finesub0.8.0.cu130")
     added: list[str] = []
     monkeypatch.setattr(
         os, "add_dll_directory", lambda path: added.append(path), raising=False
@@ -110,8 +111,16 @@ def windows(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return added
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, roots: dict[str, Path]) -> None:
-    monkeypatch.setattr(cuda_libs, "_package_directory", roots.get)
+def _install(monkeypatch: pytest.MonkeyPatch, roots: dict[str, Path | list[Path]]) -> None:
+    """Map package names to their root, or to several for a namespace package."""
+
+    def lookup(name: str) -> tuple[Path, ...]:
+        found = roots.get(name)
+        if found is None:
+            return ()
+        return tuple(found) if isinstance(found, list) else (found,)
+
+    monkeypatch.setattr(cuda_libs, "_package_roots", lookup)
 
 
 def _with_cublas(root: Path, subdirectory: str) -> Path:
@@ -134,33 +143,38 @@ def test_torchs_bundled_copy_is_found(
 def test_a_deliberate_install_wins_over_torch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: list[str]
 ) -> None:
-    """`nvidia-cublas-cu12` is somebody's decision; torch's copy is a by-product."""
+    """`nvidia-cublas` is somebody's decision; torch's copy is a by-product.
 
-    nvidia = _with_cublas(tmp_path / "nvidia" / "cublas", "bin")
+    CUDA 13's wheel keeps the DLL in `nvidia/cu13/bin/x86_64`, not in the
+    `nvidia/cublas/bin` of the CUDA 12 one.
+    """
+
+    nvidia = _with_cublas(tmp_path / "nvidia" / "cu13", "bin/x86_64")
     _with_cublas(tmp_path / "torch", "lib")
     _install(
         monkeypatch,
         {
-            "nvidia.cublas": tmp_path / "nvidia" / "cublas",
+            "nvidia.cu13": tmp_path / "nvidia" / "cu13",
             "torch": tmp_path / "torch",
         },
     )
 
     assert cuda_libs.ensure_cublas_available() == str(nvidia)
+    assert nvidia.parts[-4:] == ("nvidia", "cu13", "bin", "x86_64")
 
 
 def test_a_package_without_the_dll_is_skipped_not_trusted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: list[str]
 ) -> None:
-    """A cu13x torch has a `lib` directory and the wrong SONAME inside it."""
+    """A cu12x torch has a `lib` directory and the wrong SONAME inside it."""
 
     (tmp_path / "torch" / "lib").mkdir(parents=True)
-    (tmp_path / "torch" / "lib" / "cublas64_13.dll").write_bytes(b"")
-    nvidia = _with_cublas(tmp_path / "nvidia" / "cublas", "bin")
+    (tmp_path / "torch" / "lib" / "cublas64_12.dll").write_bytes(b"")
+    nvidia = _with_cublas(tmp_path / "nvidia" / "cu13", "bin/x86_64")
     _install(
         monkeypatch,
         {
-            "nvidia.cublas": tmp_path / "nvidia" / "cublas",
+            "nvidia.cu13": tmp_path / "nvidia" / "cu13",
             "torch": tmp_path / "torch",
         },
     )
@@ -177,28 +191,96 @@ def test_finding_nothing_warns_and_lets_the_model_build(
 
     assert cuda_libs.ensure_cublas_available() == ""
     assert reported.codes() == ["cublas-not-found"]
-    assert "cu12x" in reported.warnings[0].action
+    assert "cu130" in reported.warnings[0].action
+    assert "nvidia-cublas" in reported.warnings[0].action
 
 
 def test_the_wrong_cuda_generation_is_named_rather_than_called_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: list[str], reported
 ) -> None:
-    """A cu13x torch is the likely way here, and the file is not missing.
+    """A cu12x torch left over from an older install is the likely way here.
 
-    Pinning CUDA 12 is the intent -- CUDA 13 buys far less compatibility --
-    so `cublas64_13.dll` is the wrong environment rather than a newer one.
+    The build loads cuBLAS by the major version it was compiled with, so
+    `cublas64_12.dll` is the wrong environment rather than an older one.
     Saying "not found" would send the reader hunting for a file sitting right
     there under a name this build cannot use.
     """
 
     lib = tmp_path / "torch" / "lib"
     lib.mkdir(parents=True)
-    (lib / "cublas64_13.dll").write_bytes(b"")
+    (lib / "cublas64_12.dll").write_bytes(b"")
     _install(monkeypatch, {"torch": tmp_path / "torch"})
 
     assert cuda_libs.ensure_cublas_available() == ""
-    assert "cublas64_13.dll" in reported.warnings[0].text
-    assert "CUDA 12" in reported.warnings[0].action
+    assert "cublas64_12.dll" in reported.warnings[0].text
+    assert "CUDA 13" in reported.warnings[0].action
+    assert "CTranslate2" in reported.warnings[0].action
+
+
+@pytest.mark.parametrize(
+    ("version", "major"),
+    [
+        ("4.8.1+finesub0.8.0.cu130", 13),
+        ("4.8.1+finesub0.6.0.cu128", 12),
+        ("4.8.1+finesub0.8.0.rocm7.2", None),
+        ("4.8.1+finesub0.8.0.cpu", None),
+        ("4.8.1", None),
+        ("", None),
+    ],
+)
+def test_the_wheels_cuda_major_comes_from_its_label(
+    monkeypatch: pytest.MonkeyPatch, version: str, major: int | None
+) -> None:
+    monkeypatch.setattr(cuda_libs, "_ct2_version", lambda: version)
+
+    assert cuda_libs._ct2_cuda_major() == major
+
+
+def test_a_ct2_of_another_generation_is_named_even_when_cublas_is_found(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: list[str], reported
+) -> None:
+    """The half-migrated source install: cu130 torch, cu128 CTranslate2 kept.
+
+    Torch's `cublas64_13.dll` satisfies the search, so only the wheel's own
+    label can tell that it will ask for `cublas64_12.dll` at the first GEMM.
+    """
+
+    monkeypatch.setattr(cuda_libs, "_ct2_version", lambda: "4.8.1+finesub0.6.0.cu128")
+    directory = _with_cublas(tmp_path / "torch", "lib")
+    _install(monkeypatch, {"torch": tmp_path / "torch"})
+
+    assert cuda_libs.ensure_cublas_available() == str(directory)
+    assert reported.codes() == ["ct2-cuda-generation"]
+    assert "cu128" in reported.warnings[0].text
+    assert "cu130" in reported.warnings[0].action
+
+
+def test_every_root_of_a_namespace_package_is_searched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: list[str]
+) -> None:
+    """Every CUDA 13 `nvidia-*` wheel shares `nvidia/cu13`; split across site
+    directories, the one holding cuBLAS need not come first."""
+
+    (tmp_path / "venv" / "nvidia" / "cu13" / "bin" / "x86_64").mkdir(parents=True)
+    directory = _with_cublas(tmp_path / "system" / "nvidia" / "cu13", "bin/x86_64")
+    _install(
+        monkeypatch,
+        {"nvidia.cu13": [tmp_path / "venv" / "nvidia" / "cu13", tmp_path / "system" / "nvidia" / "cu13"]},
+    )
+
+    assert cuda_libs.ensure_cublas_available() == str(directory)
+
+
+def test_cuda_12_wheel_alone_on_windows_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: list[str], reported
+) -> None:
+    bin_dir = tmp_path / "nvidia" / "cublas" / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "cublas64_12.dll").write_bytes(b"")
+    _install(monkeypatch, {"nvidia.cublas": tmp_path / "nvidia" / "cublas"})
+
+    assert cuda_libs.ensure_cublas_available() == ""
+    assert "cublas64_12.dll" in reported.warnings[0].text
 
 
 def test_the_search_runs_once(
@@ -218,6 +300,7 @@ def test_macos_has_nothing_to_add(monkeypatch: pytest.MonkeyPatch, reported) -> 
     monkeypatch.setattr(cuda_libs, "_RESOLVED", None)
     monkeypatch.setattr(cuda_libs.os, "name", "posix")
     monkeypatch.setattr(cuda_libs.sys, "platform", "darwin")
+    monkeypatch.setattr(cuda_libs, "_ct2_version", lambda: "4.8.1+finesub0.8.0.cpu")
 
     assert cuda_libs.ensure_cublas_available() == ""
     assert reported.warnings == []
@@ -232,6 +315,7 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     monkeypatch.setattr(cuda_libs.os, "name", "posix")
     monkeypatch.setattr(cuda_libs.sys, "platform", "linux")
     monkeypatch.setattr(cuda_libs, "_ct2_is_hip_build", lambda: False)
+    monkeypatch.setattr(cuda_libs, "_ct2_version", lambda: "4.8.1+finesub0.8.0.cu130")
     loaded: list[tuple[str, int]] = []
     monkeypatch.setattr(
         cuda_libs.ctypes, "RTLD_GLOBAL", getattr(cuda_libs.ctypes, "RTLD_GLOBAL", 256), raising=False
@@ -245,11 +329,11 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
 def test_linux_preloads_the_wheel_copy_globally_lt_first(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linux, reported
 ) -> None:
-    directory = tmp_path / "nvidia" / "cublas" / "lib"
+    directory = tmp_path / "nvidia" / "cu13" / "lib"
     directory.mkdir(parents=True)
     for soname in cuda_libs.CUBLAS_SONAMES:
         (directory / soname).write_bytes(b"")
-    _install(monkeypatch, {"nvidia.cublas": tmp_path / "nvidia" / "cublas"})
+    _install(monkeypatch, {"nvidia.cu13": tmp_path / "nvidia" / "cu13"})
 
     assert cuda_libs.ensure_cublas_available() == str(directory)
     # Split by hand: with os.name patched, pathlib on a Windows host misreads "\\".
@@ -265,7 +349,29 @@ def test_linux_without_cublas_warns_with_the_soname(
     _install(monkeypatch, {})
 
     assert cuda_libs.ensure_cublas_available() == ""
-    assert "libcublas.so.12" in reported.joined()
+    assert "libcublas.so.13" in reported.joined()
+
+
+def test_linux_names_the_cuda_12_wheel_and_leaves_it_unloaded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, linux, reported
+) -> None:
+    """`nvidia-cublas-cu12` (a cu12x torch's dependency) is the wrong generation.
+
+    Its `nvidia/cublas/lib` is no candidate any more, but it is what a stale
+    environment has, so the warning names it instead of saying "not found".
+    """
+
+    old = tmp_path / "nvidia" / "cublas" / "lib"
+    old.mkdir(parents=True)
+    for soname in ("libcublasLt.so.12", "libcublas.so.12"):
+        (old / soname).write_bytes(b"")
+    _install(monkeypatch, {"nvidia.cublas": tmp_path / "nvidia" / "cublas"})
+
+    assert cuda_libs.ensure_cublas_available() == ""
+    assert linux == []
+    assert "libcublas.so.12" in reported.warnings[0].text
+    assert "libcublas.so.13" in reported.warnings[0].text
+    assert "CUDA 13" in reported.warnings[0].action
 
 
 def test_a_half_loaded_directory_ends_the_search(
@@ -278,7 +384,7 @@ def test_a_half_loaded_directory_ends_the_search(
     """
 
     first = tmp_path / "torch" / "lib"
-    second = tmp_path / "nvidia" / "cublas" / "lib"
+    second = tmp_path / "nvidia" / "cu13" / "lib"
     for directory in (first, second):
         directory.mkdir(parents=True)
         for soname in cuda_libs.CUBLAS_SONAMES:
@@ -293,13 +399,15 @@ def test_a_half_loaded_directory_ends_the_search(
     monkeypatch.setattr(cuda_libs.ctypes, "CDLL", refuse_the_second)
     _install(
         monkeypatch,
-        {"torch": tmp_path / "torch", "nvidia.cublas": tmp_path / "nvidia" / "cublas"},
+        {"torch": tmp_path / "torch", "nvidia.cu13": tmp_path / "nvidia" / "cu13"},
     )
 
     assert cuda_libs.ensure_cublas_available() == ""
     # One directory attempted, not two: Lt then the refusal, and nothing after.
     assert len(linux) == len(cuda_libs.CUBLAS_SONAMES)
     assert reported.warnings  # the user is told cuBLAS is not usable
+    # Present but refused is not "only some other generation is installed".
+    assert "只有" not in reported.warnings[0].text
 
 
 def test_the_amd_build_needs_no_cublas(monkeypatch: pytest.MonkeyPatch, linux, reported) -> None:
@@ -414,7 +522,7 @@ def test_the_windows_amd_build_says_so_when_the_sdk_is_absent(
     assert cuda_libs.ensure_cublas_available() == ""
     assert windows == []
     said = reported.joined()
-    assert "rocm_sdk" in said and "repo-install.md" in said
+    assert "rocm_sdk" in said and "source-install.md" in said
 
 
 def test_a_failed_ct2_import_names_the_rocm_runtime(
@@ -429,7 +537,7 @@ def test_a_failed_ct2_import_names_the_rocm_runtime(
         ImportError("DLL load failed while importing _ext")
     )
 
-    assert "ROCm" in said and "rocm_sdk" in said and "ct2-wheel.md" in said
+    assert "ROCm" in said and "rocm_sdk" in said and "source-install.md" in said
     assert "DLL load failed" in said  # the original stays in the sentence
 
 
@@ -485,7 +593,7 @@ def test_the_model_constructor_still_asks_before_it_builds() -> None:
 
     `faster_whisper` is not installed in the light suite, so the constructor
     cannot be exercised. It is also the wrong thing to exercise: a refactor
-    that drops this call breaks nothing on a cu12x machine, and shows up only
+    that drops this call breaks nothing on a cu130 machine, and shows up only
     on the hardware nobody runs the tests on. Read the source instead.
     """
 

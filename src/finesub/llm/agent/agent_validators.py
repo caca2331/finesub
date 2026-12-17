@@ -28,6 +28,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Callable, Mapping
 
+from ..validation_codes import coded, from_exception
 from .agent_task_runtime import PROOFREAD_PARAM, PatchOutcome, ProofreadStep, ValidationResult, Validator
 
 ValidatorBuilder = Callable[[Mapping[str, Any]], Validator]
@@ -38,12 +39,14 @@ Merge = Callable[[str, str, Mapping[str, Any]], PatchOutcome]
 
 def serialize_window(window: Any) -> dict[str, Any]:
     """A ``SubtitleWindow`` as JSON, enough to validate a candidate against it."""
+    from ..side_tracks.tracks import to_payload
 
     def segments(items: Any) -> list[dict[str, Any]]:
         return [
             {"id": str(seg.id), "start": float(seg.start), "end": float(seg.end), "text": str(seg.text),
              "seam": None if seg.seam is None else seg.seam.value,
-             **({"group_key": seg.group_key} if seg.group_key is not None else {})}
+             **({"group_key": seg.group_key} if seg.group_key is not None else {}),
+             **({"media": True} if seg.media else {})}
             for seg in items
         ]
 
@@ -58,6 +61,9 @@ def serialize_window(window: Any) -> dict[str, Any]:
         "clip_end": float(window.clip_end),
         **({"grouped": True} if window.grouped else {}),
         "length_scale": window.length_scale,
+        # only the items the window's clip range shows: what it renders and validates against
+        **({"side_tracks": to_payload(window.side_tracks.clipped(window.clip_start, window.clip_end))}
+           if window.side_tracks is not None else {}),
         # capableC-tracked: the validator checks each row's `spk` against the window's tracks
         **({"speakers": window.speakers.to_dict()} if window.speakers is not None else {}),
         "budget": {
@@ -65,12 +71,14 @@ def serialize_window(window: Any) -> dict[str, Any]:
             "subtitle_input_tokens": int(budget.subtitle_input_tokens),
             "estimated_output_tokens": int(budget.estimated_output_tokens),
             "token_counter_source": str(budget.token_counter_source),
+            "side_track_tokens": int(budget.side_track_tokens),
         },
     }
 
 
 def deserialize_window(payload: Mapping[str, Any]) -> Any:
     from ..chunking import CorrectionBudget, Seam, SubtitleSegment, SubtitleWindow
+    from ..side_tracks.tracks import parse
 
     def segments(items: Any) -> list[SubtitleSegment]:
         return [
@@ -81,6 +89,7 @@ def deserialize_window(payload: Mapping[str, Any]) -> Any:
                 text=str(item["text"]),
                 seam=None if item.get("seam") is None else Seam(item["seam"]),
                 group_key=item.get("group_key"),
+                media=bool(item.get("media")),
             )
             for item in items or []
         ]
@@ -96,12 +105,14 @@ def deserialize_window(payload: Mapping[str, Any]) -> Any:
             subtitle_input_tokens=int(budget.get("subtitle_input_tokens", 0)),
             estimated_output_tokens=int(budget.get("estimated_output_tokens", 0)),
             token_counter_source=str(budget.get("token_counter_source") or ""),
+            side_track_tokens=int(budget.get("side_track_tokens", 0)),
         ),
         clip_start=float(payload.get("clip_start", 0.0)),
         clip_end=float(payload.get("clip_end", 0.0)),
         preceding_segments=segments(payload.get("preceding_segments")),
         grouped=bool(payload.get("grouped", False)),
         length_scale=None if payload.get("length_scale") is None else float(payload["length_scale"]),
+        side_tracks=None if payload.get("side_tracks") is None else parse(payload["side_tracks"]),
         speakers=_speakers(payload.get("speakers")),
     )
 
@@ -157,7 +168,7 @@ def judge_style_pick(
     try:
         choice = catalog.choose(find_top_level_tag_blocks(text or "", STYLE_SELECTION_TAG))
     except StyleContractError as exc:
-        return None, [str(exc)], False
+        return None, [from_exception("style_pick", exc)], False
     if not choice.key:
         return choice, [], False
     rows = [
@@ -172,10 +183,11 @@ def judge_style_pick(
     partial = "（只读了部分章节）" if rows else ""
     return (
         None,
-        [
+        [coded(
+            "style_not_read",
             f"<style_selection> 选了 {choice.key!r}，但本任务没有用 kb_read 完整读过 "
-            f"style/{choice.key}{partial}：先不带 sections 读全文、按它翻译，再交付"
-        ],
+            f"style/{choice.key}{partial}：先不带 sections 读全文、按它翻译，再交付",
+        )],
         True,
     )
 
@@ -220,9 +232,10 @@ def _correction_window(manifest: Mapping[str, Any]) -> Validator:
             metadata = {
                 **({"observed_dependent": True} if read_missing else {}),
                 **({"repair_instruction": patch_instruction(base, result.repair_messages()),
-                    "rows_to_fix": rows_to_fix(base)} if base is not None else {}),
+                    "rows_to_fix": rows_to_fix(base), "patch_repair": True} if base is not None else {}),
             }
-            # The reply shows the errors beside the patch instruction, which already holds the split guidance.
+            # With a patch instruction the session is shown the instruction alone (`agent_mcp_server`): it lists
+            # the errors and holds the split guidance, so the list here is the task's record without it.
             return ValidationResult.repairable(*result.repair_messages(guidance=base is None), metadata=metadata)
         return ValidationResult.accepted(submitted)
 
@@ -258,13 +271,14 @@ def _lay_patch(candidate: str, draft: str, *, answer_tags: tuple[str, ...], base
     text = strip_leaked_thought(draft, answer_tags) or draft
     base = base_of(text) if text else None
     if base is None:
-        return PatchOutcome(errors=(
+        return PatchOutcome(errors=(coded(
+            "patch_without_draft",
             "A <patch> goes over a mostly right earlier answer in this session, and there is none; "
             "submit the whole answer.",
-        ), spends_repair=False)
+        ),), spends_repair=False)
     merge = apply(base, patch)
     if merge.mode != "patch":
-        return PatchOutcome(errors=merge.errors or ("Send only the <patch> block.",))
+        return PatchOutcome(errors=merge.errors or (coded("patch_mode", "Send only the <patch> block."),))
     return PatchOutcome(text=merge.text)
 
 
@@ -343,7 +357,7 @@ def _proofread_window(manifest: Mapping[str, Any]) -> Validator:
         try:
             parse_changes(answer_of(str(candidate)), count)
         except AnswerError as error:
-            return ValidationResult.repairable(str(error))
+            return ValidationResult.repairable(from_exception("proofread_answer", error))
         return ValidationResult.accepted(str(candidate))
 
     return validate
@@ -386,15 +400,20 @@ def _speaker_judge(manifest: Mapping[str, Any]) -> Validator:
         base = repair_base(text, ids, tracks)
         # the rows are shown as the model wrote them, pN as pN
         metadata = {"repair_instruction": patch_instruction(base, errors, people=with_table),
-                    "rows_to_fix": unswap_people(rows_to_fix(base), set(swapped))} if base is not None else {}
+                    "rows_to_fix": unswap_people(rows_to_fix(base), set(swapped)),
+                    "patch_repair": True} if base is not None else {}
         return ValidationResult.repairable(*errors, metadata=metadata)
 
     return validate
 
 
 def _merge_judge_patch(candidate: str, draft: str, manifest: Mapping[str, Any]) -> PatchOutcome:
-    """A `<patch>` laid over the session's last rejected `<judge>` answer (`stages/speaker_judge/patch.py`)."""
+    """A `<patch>` laid over the session's last rejected `<judge>` answer (`stages/speaker_judge/patch.py`). A whole
+    answer sent after a rejected one keeps that one's `<merges>` and `<splits>` (`merge_step.pinned`): a repair
+    rewrites `<judge>` only, as on the harness's own repair round (`merge_step.source`)."""
 
+    from ..output_protocol import strip_leaked_thought
+    from ..stages.speaker_judge.merge_step import pinned
     from ..stages.speaker_judge.patch import apply_patch, repair_base
 
     from ..stages.speaker_judge.people_io import swap_people
@@ -402,9 +421,14 @@ def _merge_judge_patch(candidate: str, draft: str, manifest: Mapping[str, Any]) 
     ids, tracks = _judge_params(manifest)
     people = {int(number) for number in dict(dict(manifest.get("metadata") or {}).get("validator") or {})
               .get("people") or ()}
-    return _lay_patch(candidate, draft, answer_tags=("judge",),
-                      base_of=lambda text: repair_base(swap_people(text, people)[0] if people else text, ids, tracks),
-                      apply=apply_patch)
+    outcome = _lay_patch(candidate, draft, answer_tags=("judge",),
+                         base_of=lambda text: repair_base(swap_people(text, people)[0] if people else text, ids, tracks),
+                         apply=apply_patch)
+    if outcome.errors or not draft:
+        return outcome
+    whole = candidate if outcome.text is None else outcome.text
+    kept = pinned(whole, strip_leaked_thought(draft, ("judge",)) or draft)
+    return outcome if kept == whole else PatchOutcome(text=kept)
 
 
 VALIDATOR_BUILDERS: dict[str, ValidatorBuilder] = {

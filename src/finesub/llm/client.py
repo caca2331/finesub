@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import Enum
+import itertools
 import json
 from pathlib import Path
 import re
@@ -45,11 +46,14 @@ from .routing.config import (
 )
 from .routing.capabilities import endpoint_supports
 from .routing.execution_policy import agent_reasoning_effort, normalized_tier
-from .routing.model_catalog import dispatched_thinking
-from .routing.model_routes import CONVERSATIONAL_BACKEND
+from .routing.model_catalog import DECISION_GEMINI_KIND, dispatched_thinking
+from .routing.model_routes import (
+    CHAT_CONDENSE_DECISIONS, CHAT_CONDENSE_LLM, CONVERSATIONAL_BACKEND, DECISIONS_BACKEND,
+)
 from .routing.profiles import VIDEO_SAMPLE_FPS
 from .prompt_variants import correct_only_name
 from .exchange_metadata import AGENT_SESSION_USAGE_FILENAME
+from .validation_codes import coded, error_codes
 from .media_upload import UploadedFileRef, upload_gemini_file
 from .rate_limit import ModelRateLimiter, estimate_call_input_tokens, shared_rate_limiter
 from .agent import agent_quota
@@ -153,8 +157,8 @@ def _proofread_left(proofread: Mapping[str, Any], last_candidate: Any) -> Mappin
 
     if proofread.get("state") != "owed" or not (isinstance(last_candidate, str) and last_candidate):
         return None
-    return {"status": "fallback", "errors": ["the session ended before its proofread answer was accepted"],
-            "flagged": [], "changes": []}
+    errors = [coded("session_ended", "the session ended before its proofread answer was accepted")]
+    return {"status": "fallback", "errors": errors, "error_codes": error_codes(errors), "flagged": [], "changes": []}
 
 
 def _session_proofread(agent_result: Any, transport: str, validator_spec: Mapping[str, Any] | None
@@ -411,7 +415,7 @@ def _agent_knowledge_binding(call_kwargs: Mapping[str, Any]) -> Dict[str, Any] |
 #: Usage sources whose ``input_tokens`` leaves the cache out, so the prompt is
 #: input + cache read (+ cache write). Claude Code follows Anthropic's split
 #: (a cold call reported 3.6k input beside 11-17k cache read,
-#: docs/llm_local_agent_experiments.md §3); agy reports its cache read beside
+#: docs/experiments/llm_local_agent_experiments.md §3); agy reports its cache read beside
 #: an input that excludes it (its own per-request ledger, §3.8). Everyone else
 #: counts the cache inside ``input_tokens``: Codex (OpenAI's shape) and
 #: CodeBuddy, whose input is exactly cache write + cache read (§3.8). The
@@ -543,9 +547,11 @@ def _harness_request_id(session_id: str, operation: str) -> str:
 
 
 def _reset_agent_context(
-    runtime: Any, assignment_id: str, record: Mapping[str, Any], *, session_id: str, reason: str
+    runtime: Any, assignment_id: str, record: Mapping[str, Any], *, session_id: str, reason: str,
+    keep_draft: bool = False,
 ) -> None:
-    """A first premature stop: same lease, new context (docs §0-3)."""
+    """A first premature stop: same lease, new context (docs §0-3). ``keep_draft``: the new context is shown the
+    rejected answer its patch lays over (a session text taken as one, docs §4)."""
 
     from .agent.agent_task_runtime import StaleLeaseError
 
@@ -559,6 +565,7 @@ def _reset_agent_context(
             lease_generation=int(record["lease_generation"]),
             request_id=_harness_request_id(session_id, "reset"),
             reason=reason,
+            keep_draft=keep_draft,
         )
     except StaleLeaseError:
         # The lease went away underneath (TTL): the next claim starts fresh anyway.
@@ -617,10 +624,12 @@ def _accept_session_text(
 
     For a session that never submitted and still holds its lease; ``None``
     when there is nothing to judge (no text, or the lease is gone). The
-    runtime accepts only a pass and otherwise changes nothing; the verdict
-    says under ``passed`` whether it delivered (accepted, or owing its
-    proofread turn), and either way the run gets an `agent-session-text`
-    warning.
+    runtime accepts a pass; a text whose rejection asks for a patch over it it
+    takes as a rejected answer, and the verdict is that rejected submit's reply
+    (``session_text_rejected``, with its ``repair_instruction``); anything else
+    changes nothing. The verdict says
+    under ``passed`` whether it delivered (accepted, or owing its proofread
+    turn), and either way the run gets an `agent-session-text` warning.
     """
 
     from .agent.agent_task_runtime import StaleLeaseError
@@ -645,13 +654,50 @@ def _accept_session_text(
     passed = now["status"] == "accepted" or _proofread_left(
         dict(now.get("proofread") or {}), now.get("last_candidate")
     ) is not None
+    failed = '; '.join(verdict.get('validation_errors') or []) or verdict.get('status')
     current_reporter().warning(
         "agent-session-text",
         f"agent session {session_id} left its answer as text, not a submit; "
         + ("it passed validation and is taken as the answer" if passed else
-           f"it did not pass: {'; '.join(verdict.get('validation_errors') or []) or verdict.get('status')}"),
+           f"it is taken as a rejected answer, its repair round asks for a patch: {failed}"
+           if verdict.get("session_text_rejected") else f"it did not pass: {failed}"),
     )
     return {**verdict, "passed": passed}
+
+
+def _ask_again(
+    runtime: Any, assignment_id: str, record: Mapping[str, Any], result: Any, *, session_id: str, resumable: bool,
+    text_repair: bool,
+) -> tuple[str, Mapping[str, Any], list[dict[str, Any]]]:
+    """Ready the next turn of a single-task session that ended without a submit (docs §0-3, §4); returns the
+    conversation handle it resumes ("" for a new session), the task record as it then stands, and the ended
+    session's starts for the call's attempts (`no_submit_starts`).
+
+    The session keeps its lease and generation (a transport fault, not a replacement). Resumed, the conversation
+    and its pull ledger stay; otherwise the conversation is reset with the lease held, clearing the ledger -- but
+    keeping the draft when the session text was taken as a rejected answer (``text_repair``), which the new
+    session is shown -- and the fresh CLI is handed its blocks again."""
+
+    from .agent.agent_session_host import no_submit_starts
+
+    handle = str(getattr(result, "conversation_handle", "") or "") if resumable else ""
+    if not handle:
+        _reset_agent_context(
+            runtime, assignment_id, record, session_id=session_id,
+            reason="session text taken as a rejected answer" if text_repair else "premature stop",
+            keep_draft=text_repair,
+        )
+        record = runtime.task_record(assignment_id=assignment_id, task_id=str(record["task_id"]))
+    starts = no_submit_starts(result)
+    if text_repair:
+        starts[-1]["session_text_rejected"] = True
+    current_reporter().warning(
+        "agent-premature-stop",
+        f"agent session {session_id} ended without a submit; "
+        + ("its text was taken as a rejected answer, asking for the patch " if text_repair else "asking once more ")
+        + ("in the same conversation" if handle else "in a new session"),
+    )
+    return handle, record, starts
 
 
 def _resumes_tool_session(driver: Any) -> bool:
@@ -669,23 +715,29 @@ def _resumes_tool_session(driver: Any) -> bool:
 def _session_followup(
     text: str, verdict: Mapping[str, Any] | None, *, resumed: bool, opening: str, limits: Any
 ) -> str:
-    """The turn after a premature stop (docs §4): resumed, it asks again in the
-    session's own conversation; otherwise it follows ``opening`` (the fresh
-    session's) and carries the last chat text, which is left out when the two
-    together would pass the driver's opening limit."""
+    """The turn after a session that stopped without a submit (docs §4): resumed, it asks again in the
+    session's own conversation; otherwise it follows ``opening`` (the fresh session's) and carries the last chat
+    text, which is left out when the two together would pass the driver's opening limit. A verdict that took
+    the text as a rejected answer (``session_text_rejected``) has the turn hand over its ``repair_instruction``,
+    otherwise the turn names the errors the text failed."""
+
+    from functools import partial
 
     from .agent.channels import text_units
     from .prompts import agent_tool_session_followup
 
-    errors = list((verdict or {}).get("validation_errors") or [])
+    verdict = verdict or {}
+    instruction = str(verdict.get("repair_instruction") or "") if verdict.get("session_text_rejected") else ""
+    ask = partial(agent_tool_session_followup, repair_instruction=instruction,
+                  errors=() if instruction else list(verdict.get("validation_errors") or []))
     if resumed:
-        return agent_tool_session_followup(resumed=True, errors=errors)
-    followup = agent_tool_session_followup(resumed=False, chat_text=text, errors=errors)
+        return ask(resumed=True)
+    followup = ask(resumed=False, chat_text=text)
     if limits.opening_max_chars and text_units(
         json.dumps([{"role": "user", "content": f"{opening}\n\n{followup}"}], ensure_ascii=False),
         limits.opening_unit,
     ) > limits.opening_max_chars:
-        followup = agent_tool_session_followup(resumed=False, errors=errors)
+        followup = ask(resumed=False)
     return f"{opening}\n\n{followup}"
 
 
@@ -972,6 +1024,8 @@ def _book_opening(
         claimed = {
             **claimed,
             "task": {**claimed["task"], "lease_generation": int(record["lease_generation"])},
+            # a session text taken as a rejected answer was booked as a rejection since the claim
+            "manifest": {**claimed["manifest"], "repair_rounds_remaining": record["repair_rounds_remaining"]},
         }
     else:
         claimed = _claim_for_opening(
@@ -1137,6 +1191,9 @@ def classify_quota_error(exc: BaseException) -> QuotaKind:
 
 
 def is_likely_ip_risk_error(exc: BaseException | str) -> bool:
+    if isinstance(exc, ModelRefusedError):
+        # Its category says what happened; the provider's explanation it quotes may well say "abuse".
+        return False
     text = str(exc).lower()
     # Avoid bare "proxy"/"risk"/"blocked": many unrelated errors contain
     # those words.
@@ -1165,8 +1222,8 @@ def is_likely_ip_risk_error(exc: BaseException | str) -> bool:
 def is_retryable_provider_error(exc: BaseException) -> bool:
     """Whether re-sending the identical request could plausibly work.
 
-    Status-driven, which is what `docs/llm_harness_behavior.md` already
-    describes ("参数/鉴权等不可重试 4xx 立即上抛"). A 4xx other than 429 is the
+    Status-driven, which is what `docs/llm_harness_routing.md` already
+    describes ("其余 4xx 立即上抛"). A 4xx other than 429 is the
     provider rejecting *this request*: retrying sends the same bytes to the
     same endpoint for the same answer, then the chain tries the next endpoint
     and does it again. With five endpoints and three sticky retries that was up
@@ -1201,6 +1258,29 @@ def is_retryable_provider_error(exc: BaseException) -> bool:
         "timed out",
     ]
     return any(marker in text for marker in markers)
+
+
+def _answer_content(plain: Any, *, model: str, api_attempts: Sequence[Any]) -> str | None:
+    """The reply's text -- or, for a reply refused in a `MODEL_DECLINED_CATEGORIES` category (empty, or cut off
+    partway), `ModelRefusedError` after saying so (category and the provider's explanation): retrying the prompt
+    with fewer injected blocks, as the content-filter ladder would, cannot change the answer."""
+
+    from . import llm_runtime
+
+    content = llm_runtime.extract_message_content(plain)
+    category, explanation = refusal_details(plain)
+    if category not in MODEL_DECLINED_CATEGORIES:
+        return content
+    said = f"{category}: {explanation}" if explanation else category
+    current_reporter().warning(
+        "model-refused",
+        f"{model} declined the request ({said}); trying the next model in the group",
+        impact="这一次调用改用组里的下一个模型；组里都拒答时这次调用失败",
+    )
+    error = ModelRefusedError(f"{model} declined the request ({said})", model=model, category=category,
+                              explanation=explanation)
+    error._harness_api_attempts = list(api_attempts)  # type: ignore[attr-defined]
+    raise error
 
 
 def _append_chain_summary(exc: BaseException, route_decision: Mapping[str, Any]) -> None:
@@ -2114,7 +2194,7 @@ class RoleClient:
         Codex and Claude accept that; agy declines it and retried blind.
         Keeping the handle for the length of one window's attempt chain makes
         the repair a follow-up turn instead, for every backend
-        (docs/llm_harness_behavior.md「重试与拼接」, 会话内修复).
+        (docs/llm_harness_behavior/validation-retry-and-merge.md「修复轮与补丁修复」).
 
         This is the narrow path: what is left to it since the transport
         became a function of the session tier is `api`, `resume` and every
@@ -2624,14 +2704,17 @@ class RoleClient:
         when the process is gone read the runtime -- `accepted` is the only
         completion. An agent that never submitted but left a final assistant
         text is offered that text as its answer (`_accept_session_text`): it
-        delivers only if it passes as a submit would. Any other agent that
+        delivers if it passes as a submit would, and with errors a patch can
+        fix it is a rejected answer whose patch round the session is asked
+        next, once, outside the premature-stop budget. Any other agent that
         leaves without ever submitting is a premature stop, asked once more
         before the call fails to the route chain (the lease is renewed, not
         re-claimed): on a driver that `resumes_tool_sessions`, in the same
         conversation (the session runs at assignment scope, so the CLI keeps
         it), with the read ledger kept; otherwise in a fresh CLI whose opening
-        also carries the last chat text. Either way the turn says the answer
-        counts only as a `submit` and what that text failed.
+        also carries the last chat text (`_ask_again`). Either way the turn
+        says the answer counts only as a `submit`, and what that text failed
+        or the patch instruction its rejection carries.
 
         With ``opening`` (`mcp_opening`) the harness claims the task first and
         the opening carries it; the CLI goes straight to reading and
@@ -2652,9 +2735,7 @@ class RoleClient:
             write_audit_bundle,
         )
         from .agent.agent_transports import AgentRuntimeCallError
-        from .agent.local_agent import (
-            LocalAgentError,
-        )
+        from .agent.local_agent import LocalAgentError
         from .agent.channels import channel_limits
 
         worker_id = "worker-1"
@@ -2680,8 +2761,11 @@ class RoleClient:
         attempts: List[Mapping[str, Any]] = []
         result: Any = None
         record: Mapping[str, Any] = {}
-        handle, left_text, verdict = "", "", None  # after a premature stop: what the next turn resumes / quotes
-        for attempt in range(1 + AGENT_PREMATURE_STOP_RETRIES):
+        handle, left_text, verdict = "", "", None  # after a stop without submit: what the next turn resumes / quotes
+        # Premature stops asked again so far, and whether the session text was taken as a rejected answer (once:
+        # from then on it is the draft, and a session that leaves again has left its repair).
+        stops, text_repaired = 0, False
+        for attempt in itertools.count():
             session_id = uuid.uuid4().hex
             mcp_server = _tool_session_server(
                 driver, root, assignment_id=assignment_id, worker_id=worker_id, session_id=session_id,
@@ -2785,7 +2869,8 @@ class RoleClient:
             if not submitted and record.get("lease_owner"):
                 # A session that never submitted but left its answer as chat
                 # text (docs §4): judged as a submit would be, under the lease
-                # it left; a pass delivers, anything else is the premature stop.
+                # it left; a pass delivers, small errors make it a rejected
+                # answer, anything else is the premature stop.
                 verdict = _accept_session_text(
                     runtime, assignment_id, record, input_hash=input_hash, session_id=session_id,
                     text=str(getattr(result, "content", "") or ""),
@@ -2793,26 +2878,20 @@ class RoleClient:
                 if verdict is not None and verdict["passed"]:
                     record = runtime.task_record(assignment_id=assignment_id, task_id="call")
                     break
-            if submitted or attempt == AGENT_PREMATURE_STOP_RETRIES:
+            # The text taken as a rejected answer: the session is asked its patch round, the reply a rejected
+            # submit gets, in the same conversation or a new one shown the text. A repair round, so it spends no
+            # premature-stop retry.
+            text_repair = bool(verdict and verdict.get("session_text_rejected")) and not text_repaired
+            if text_repair:
+                text_repaired = True
+            elif submitted or stops == AGENT_PREMATURE_STOP_RETRIES:
                 break
-            # Premature stop, first time (docs §0-3): the session keeps its lease
-            # and generation (a transport fault, not a replacement). Resumed, the
-            # conversation and its pull ledger stay; otherwise the conversation is
-            # reset with the lease held (clearing the ledger) and the fresh CLI is
-            # handed its blocks again.
+            else:
+                stops += 1
             left_text = str(getattr(result, "content", "") or "")
-            handle = str(getattr(result, "conversation_handle", "") or "") if resumable else ""
-            if not handle:
-                _reset_agent_context(
-                    runtime, assignment_id, record, session_id=session_id, reason="premature stop"
-                )
-                record = runtime.task_record(assignment_id=assignment_id, task_id="call")
-            attempts.extend(no_submit_starts(result))
-            current_reporter().warning(
-                "agent-premature-stop",
-                f"agent session {session_id} ended without a submit; asking once more "
-                + ("in the same conversation" if handle else "in a new session"),
-            )
+            handle, record, starts = _ask_again(runtime, assignment_id, record, result, session_id=session_id,
+                                                resumable=resumable, text_repair=text_repair)
+            attempts.extend(starts)
         assert result is not None
         # Read before the retire below: it starts the submit ledger over (an owed proofread turn included).
         repairs_used, proofread = max_repairs - int(record["repair_rounds_remaining"]), dict(record.get("proofread") or {})
@@ -3106,23 +3185,21 @@ class RoleClient:
             )
             if required
         ) or "requested call"
-        refused = "; ".join(
-            f"{candidate.target_id}: {detail}"
-            for candidate in plan.candidates
-            for detail in (
-                self._agent_readiness_detail.get(
-                    (
-                        normalized_tier(candidate.endpoint.provider_tier),
-                        candidate.endpoint.api_model_id,
-                    )
-                ),
-            )
-            if detail
-        )
         raise RuntimeError(
             f"No eligible target for {plan.task_group_id}/{plan.difficulty} "
             f"before auxiliary work (requires {wanted})"
-            + (f" [agent CLIs refused: {refused}]" if refused else "")
+            + _agent_refusals(
+                (
+                    candidate.target_id,
+                    self._agent_readiness_detail.get(
+                        (
+                            normalized_tier(candidate.endpoint.provider_tier),
+                            candidate.endpoint.api_model_id,
+                        )
+                    ),
+                )
+                for candidate in plan.candidates
+            )
         )
 
     def complete(
@@ -3155,8 +3232,8 @@ class RoleClient:
         # repair can resume the conversation that produced the output it is
         # repairing. Empty keeps the full-replay behaviour.
         repair_session_key: str = "",
-        # Tier 2 of the two-tier retry budget (docs/llm_harness_behavior.md
-        # 「重试与拼接」): the caller declares this call a *replacement* -- the
+        # Tier 2 of the two-tier retry budget (docs/llm_harness_behavior/validation-retry-and-merge.md
+        # 「两档重试与单层拆窗」): the caller declares this call a *replacement* -- the
         # previous session chain is presumed degenerate, so every cached
         # conversation for this call's key is retired before routing, whichever
         # candidate holds it.
@@ -3185,6 +3262,7 @@ class RoleClient:
         correct_only: bool = False,
         # `api_model_id`s blocked to exhaustion earlier in the session, skipped on every tier (`content_filter`).
         avoid_models: Collection[str] = (),
+        model_group: str = "",  # walk this model group instead (`_walked`)
     ) -> LLMCallResult:
         """Call the role's routed endpoint chain.
 
@@ -3222,7 +3300,7 @@ class RoleClient:
         from .agent.agent_transports import agent_transport_for, session_scope_for_mode
         from .prompt_compose import compose_repair_turns
 
-        config = self._config_for(role, task_group, difficulty)
+        router, config = self._walked(role, task_group, difficulty, model_group)
         if config.agent_session_mode:
             # Validate the cell's agent session mode eagerly, before routing:
             # inside the candidate loop an unknown mode would read as one
@@ -3307,11 +3385,7 @@ class RoleClient:
             provider_enabled,
         )
 
-        plan = self.router.plan(
-            config,
-            test_profile=self.test_profile,
-            native_search=native_search_requested,
-        )
+        plan = router.plan(config, test_profile=self.test_profile, native_search=native_search_requested)
         route_decision = plan.decision_trace()
         if config.agent_session_mode == "pseudo-conversational" and file_ref is None:
             # The tier was set to get one run-long session; a chain that
@@ -3825,9 +3899,9 @@ class RoleClient:
                     key_id=answering_key_id,
                     ticket=rate_ticket,
                 )
-                content = llm_runtime.extract_message_content(plain)
                 api_key_label = str(plain.pop("_harness_api_key_label", "") or "")
                 api_attempts = list(plain.pop("_harness_api_attempts", []) or [])
+                content = _answer_content(plain, model=endpoint.api_model_id, api_attempts=api_attempts)
                 all_api_attempts = [*accumulated_api_attempts, *api_attempts]
                 all_execution_attempts = [
                     *accumulated_execution_attempts,
@@ -3959,23 +4033,287 @@ class RoleClient:
             )
             _append_chain_summary(last_exc, route_decision)
             raise last_exc
-        reason_counts: Dict[str, int] = {}
-        for item in route_decision["candidates"]:
-            reason = str(item.get("reason") or item.get("failure_kind") or "unknown")
-            reason_counts[reason] = reason_counts.get(reason, 0) + 1
-        # `reason x count`, not `reason=count`: these are candidate counts, and
-        # "input_limit=2" was read as "the input limit is 2" by its own author
-        # while diagnosing a real run.
-        summary = ", ".join(
-            f"{reason}x{count}" for reason, count in sorted(reason_counts.items())
+        raise _no_eligible_target(f"role {role.value}", route_decision, accumulated_execution_attempts)
+
+    def decision_targets(self, task_group: str = CHAT_CONDENSE_DECISIONS, *, group: str = "") -> List[Any]:
+        """The Decisions targets a call could use now, in order: bound for ``task_group`` by the active preset (or
+        pinned by name; ``group``: that model group instead), let through by the policy, enabled, with a key not
+        locked for the day. Empty when the preset binds none (`model_routes.DECISION_TASK_GROUPS`) or ``group``
+        is gone from the routes."""
+
+        from . import llm_runtime
+        from .routing.model_router import provider_enabled
+
+        plan = self._bound_plan(task_group, group)
+        if plan is None:
+            return []
+        env_map = llm_runtime._read_dotenv()
+        return [
+            candidate for candidate in plan.candidates
+            if candidate.endpoint.backend == DECISIONS_BACKEND
+            and provider_enabled(candidate)
+            and not self._decision_row_closed(candidate, env_map)
+        ]
+
+    def condense_targets(self, task_group: str = CHAT_CONDENSE_LLM, *, group: str = "") -> List[Any]:
+        """The targets a chat condensation's general LLM call (`complete` on ``task_group``) could use now, in
+        order: bound by the active preset (or pinned by name; ``group``: that model group instead), let through
+        by the policy, the agent's CLI ready and its allowance not spent, an API row with a key not locked for the
+        day; under the test profile, its target. Each carries the model group walked (not the plan's ``"test"``
+        under the test profile): the task records it, and a resume asks it again. Empty when the preset binds none
+        (`model_routes.CONDENSE_TASK_GROUPS`) or ``group`` is gone."""
+
+        from . import llm_runtime
+        from .routing.model_router import provider_enabled
+
+        bound = self._bound(task_group, group)
+        if bound is None:
+            return []
+        plan = bound[0].plan(bound[1], test_profile=self.test_profile)  # as `complete` walks it
+        env_map = llm_runtime._read_dotenv()
+        usable = []
+        for candidate in plan.candidates:
+            if candidate.endpoint.backend in (DECISIONS_BACKEND, CONVERSATIONAL_BACKEND):
+                continue
+            if not provider_enabled(candidate, agent_ready=self._local_agent_ready):
+                continue
+            if candidate.endpoint.backend != "local_agent":
+                entries = llm_runtime._get_key_entries(self._api_key_source(candidate.endpoint), env_map)
+                if not entries or all(self.rate_limiter.is_daily_exhausted(candidate.endpoint, key_id=entry.key_id)
+                                      for entry in entries):
+                    continue
+            usable.append(replace(candidate, group_id=bound[1].model_group_id))
+        return usable
+
+    def condense_ends_in_literal(self, task_group: str, *, group: str = "") -> bool:
+        """Whether the model group ``task_group``'s cell binds (or ``group``) ends in the literal match
+        (`model_routes.LITERAL_MEMBER`): a chat condensation bucket its models cannot answer takes it."""
+
+        bound = self._bound(task_group, group)
+        model_group = None if bound is None else self.router.routes.model_groups.get(bound[1].model_group_id)
+        return model_group is not None and model_group.ends_in_literal
+
+    def _api_key_source(self, endpoint: ModelEndpoint) -> str:
+        """Where an API row's keys are: a declared provider's ``key_env``, else its tier's pool (as `chat_complete`
+        reads them)."""
+
+        provider = self.router.routes.providers.get(endpoint.provider_tier)
+        if provider is not None and provider.kind in ("openai_compat", "anthropic"):
+            return provider.key_env
+        return endpoint.provider_tier
+
+    def _walked(self, role: LLMRole, task_group: str, difficulty: str, model_group: str) -> tuple[Any, RoleModelConfig]:
+        """The router and cell config a `complete` call walks: the call's cell, or the model group ``model_group``
+        instead of the one ``task_group``'s cell binds now (a resumed chat condensation asks the group it recorded,
+        `side_tracks.condense.run`)."""
+
+        if not model_group:
+            return self.router, self._config_for(role, task_group, difficulty)
+        pinned = self._bound(task_group, model_group)
+        if pinned is None:
+            raise NoEligibleTargetError(f"No model group {model_group!r} in the routes.")
+        return pinned
+
+    def _bound_plan(self, task_group: str, group: str) -> Any:
+        """The candidates of ``task_group``'s cell, or of the model group ``group`` when given; None when there are
+        none to plan (unbound, or ``group`` gone)."""
+
+        bound = self._bound(task_group, group)
+        return None if bound is None else bound[0].plan(bound[1])
+
+    def _bound(self, task_group: str, group: str) -> tuple[Any, RoleModelConfig] | None:
+        """The router and cell config a call on ``task_group`` walks: its cell in the active preset, or the model
+        group ``group`` when given; None when there is nothing to walk (unbound, or ``group`` gone)."""
+
+        from types import MappingProxyType
+
+        from .routing.model_router import ModelRouter
+        from .routing.model_routes import SINGLE_TARGET_GROUP_PREFIX, ModelGroup
+
+        routes = self.router.routes
+        router = self.router
+        if group:
+            if group not in routes.model_groups:
+                # A single model named on the command line (`--llm-model chat-condense-decisions=<model>`) is
+                # wrapped in a group of its own for that run only; a resume without the option wraps it again.
+                target = group.removeprefix(SINGLE_TARGET_GROUP_PREFIX)
+                if target == group or target not in routes.targets:
+                    return None
+                router = ModelRouter(replace(routes, model_groups=MappingProxyType(
+                    {**routes.model_groups, group: ModelGroup(group, (target,))})), policy_id=self.router.policy_id)
+            # The cell's other settings from the active preset, which need not bind the task group (a task
+            # recorded under another preset, or with --llm-model naming the group).
+            return router, role_config_for(task_group, "quality", role=LLMRole.GENERAL_CAPABLE,
+                                           routes=router.routes, model_group=group)
+        if not routes.binds(routes.active_preset_id, task_group):
+            return None
+        return self.router, self._config_for(LLMRole.GENERAL_CAPABLE, task_group, "quality")
+
+    def _decision_row_closed(self, candidate: Any, env_map: Mapping[str, str]) -> str:
+        """Why a Decisions row cannot be asked now ("" when it can): no key, or every key locked for the day (the
+        locks are per key, `rate_limit.RateLimiter.note_daily_quota_hit`)."""
+
+        from . import llm_runtime
+
+        entries = llm_runtime._get_key_entries(_decision_key_source(candidate.fact), env_map)
+        if not entries:
+            return "no_key"
+        if all(self.rate_limiter.is_daily_exhausted(candidate.endpoint, key_id=entry.key_id) for entry in entries):
+            return "daily_exhausted"
+        return ""
+
+    def decide(
+        self, call: Any, *, task_group: str = CHAT_CONDENSE_DECISIONS, group: str = "",
+        estimated_input_tokens: int = 0,
+    ) -> "DecisionResult":
+        """One Decisions request (`provider_transports.DecisionCall`) down ``task_group``'s bound group (or the
+        model group ``group``), as `complete` is for text: the candidate walk (enabled, with a key not locked for
+        the day, host not found unreachable), and under it `llm_runtime.decide_call`'s keys, rate limits, retries
+        and host breaker. Only a day's quota walks on to the next row (free tier, paid tier, another provider);
+        any other failure is raised for the caller to fall the bucket back. Never the test profile's target: that
+        pins a generative model. The caller splits a request to the row's limits."""
+
+        from . import llm_runtime
+        from .routing.model_router import FailureKind, classify_failure, provider_enabled
+
+        plan = self._bound_plan(task_group, group)
+        if plan is None:
+            routes = self.router.routes
+            raise NoEligibleTargetError(f"No model group {group!r} in the routes." if group else
+                                        f"No model is bound for {task_group} in preset {routes.active_preset_id!r}.")
+        route_decision = plan.decision_trace()
+        unconnected = _UnconnectedHosts()
+        attempts: List[Mapping[str, Any]] = []
+        last_exc: BaseException | None = None
+        env_map = llm_runtime._read_dotenv()
+        for idx, candidate in enumerate(plan.candidates):
+            endpoint, fact = candidate.endpoint, candidate.fact
+            decision: Dict[str, Any] = route_decision["candidates"][idx]
+            url = (llm_runtime.gemini_api_base(env_map) if fact.provider_kind == DECISION_GEMINI_KIND
+                   else fact.base_url)
+            host = urlsplit(url).hostname or ""
+            if endpoint.backend != DECISIONS_BACKEND:
+                decision.update(decision="skipped", reason="backend_unavailable")
+            elif not provider_enabled(candidate):
+                decision.update(decision="skipped", reason="provider_disabled")
+            elif closed := self._decision_row_closed(candidate, env_map):
+                decision.update(decision="skipped", reason=closed)
+            elif unconnected.holds(host):
+                decision.update(decision="skipped", reason="host_unreachable")
+            else:
+                decision.update(decision="accepted", estimated_input_tokens=estimated_input_tokens)
+                try:
+                    response = llm_runtime.decide_call(
+                        call, kind=fact.provider_kind, provider_tier=endpoint.provider_tier,
+                        model=endpoint.api_model_id, url=fact.base_url, key_env=_decision_key_source(fact),
+                        auth_header=fact.auth_header, retries=self.max_retries, rate_limiter=self.rate_limiter,
+                        estimated_input_tokens=estimated_input_tokens)
+                except Exception as exc:  # pragma: no cover - network/provider behavior
+                    last_exc = exc
+                    unconnected.note(host, exc)
+                    attempts.extend(_api_rows_as_execution_attempts(
+                        list(getattr(exc, "_harness_api_attempts", []) or []), target_id=candidate.target_id,
+                        backend=endpoint.backend, model=endpoint.api_model_id))
+                    failure = classify_failure(exc)
+                    decision.update(outcome="failed", failure_kind=failure.value)
+                    setattr(exc, "_harness_route_decision", route_decision)
+                    setattr(exc, "_harness_execution_attempts", list(attempts))
+                    if failure is FailureKind.QUOTA:
+                        continue
+                    raise
+                answers = response["decision"]
+                self.rate_limiter.settle(
+                    endpoint, actual_input_tokens=answers.input_tokens or estimated_input_tokens,
+                    estimated_input_tokens=estimated_input_tokens,
+                    key_id=str(response.get("_harness_key_id", "") or ""),
+                    ticket=response.get("_harness_rate_ticket"))
+                attempts.extend(_api_rows_as_execution_attempts(
+                    list(response.get("_harness_api_attempts", []) or []), target_id=candidate.target_id,
+                    backend=endpoint.backend, model=endpoint.api_model_id))
+                decision.update(outcome="success")
+                for pending in route_decision["candidates"][idx + 1:]:
+                    pending.update(decision="skipped", reason="not_reached_after_success")
+                return DecisionResult(
+                    probabilities=dict(answers.probabilities), input_tokens=answers.input_tokens,
+                    model=endpoint.api_model_id, fact_id=endpoint.fact_id, target_id=candidate.target_id,
+                    provider_kind=fact.provider_kind, route_decision=route_decision, execution_attempts=attempts)
+        if last_exc is not None:
+            _append_chain_summary(last_exc, route_decision)
+            raise last_exc
+        raise _no_eligible_target(task_group, route_decision, attempts)
+
+
+def _decision_key_source(fact: Any) -> str:
+    """Where a Decisions row's keys are: its tier's pool for Gemini, else its ``key_env``."""
+
+    from .routing.model_routes import default_key_env
+
+    if fact.provider_kind == DECISION_GEMINI_KIND:
+        return fact.provider_tier
+    return fact.key_env or default_key_env(fact.provider_tier)
+
+
+@dataclass(frozen=True)
+class DecisionResult:
+    """A Decisions call's answers: the probability of yes per answered question (a refused or missing one is
+    absent), the input tokens billed, which row answered, and the route trace the token books read
+    (`token_books.call_trace`)."""
+
+    probabilities: Dict[str, float]
+    input_tokens: int
+    model: str
+    fact_id: str
+    target_id: str
+    provider_kind: str
+    route_decision: Mapping[str, Any]
+    execution_attempts: List[Mapping[str, Any]]
+
+
+def _agent_refusals(pairs: Iterable[tuple[str, Any]]) -> str:
+    """`` [agent CLIs refused: t1, t2: why; t3: why]`` for the no-target errors,
+    or "" when no agent was refused.
+
+    Why an agent CLI was passed over goes into the message itself: front ends
+    show only the message, and "provider_disabledx1" alone sent a user digging
+    through events.jsonl for a hook-check failure (finesub#23). Targets that
+    share one CLI share its detail, so each detail is listed once."""
+
+    refusals: Dict[str, List[str]] = {}
+    for target, detail in pairs:
+        if detail:
+            refusals.setdefault(str(detail), []).append(target)
+    if not refusals:
+        return ""
+    refused = "; ".join(f"{', '.join(targets)}: {detail}" for detail, targets in refusals.items())
+    return f" [agent CLIs refused: {refused}]"
+
+
+def _no_eligible_target(
+    what: str, route_decision: Mapping[str, Any], attempts: Sequence[Mapping[str, Any]]
+) -> "NoEligibleTargetError":
+    """The error for a chain where no candidate could be tried, with why each was passed over."""
+
+    reason_counts: Dict[str, int] = {}
+    for item in route_decision["candidates"]:
+        reason = str(item.get("reason") or item.get("failure_kind") or "unknown")
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
+    # `reason x count`, not `reason=count`: these are candidate counts, and
+    # "input_limit=2" was read as "the input limit is 2" by its own author
+    # while diagnosing a real run.
+    summary = ", ".join(
+        f"{reason}x{count}" for reason, count in sorted(reason_counts.items())
+    )
+    error = NoEligibleTargetError(
+        f"No eligible target for {what}"
+        + (f" ({summary})." if summary else ".")
+        + _agent_refusals(
+            (str(item.get("target_id") or "?"), item.get("detail"))
+            for item in route_decision["candidates"]
         )
-        error = NoEligibleTargetError(
-            f"No eligible target for role {role.value}"
-            + (f" ({summary})." if summary else ".")
-        )
-        setattr(error, "_harness_route_decision", route_decision)
-        setattr(error, "_harness_execution_attempts", list(accumulated_execution_attempts))
-        raise error
+    )
+    setattr(error, "_harness_route_decision", route_decision)
+    setattr(error, "_harness_execution_attempts", list(attempts))
+    return error
 
 
 def _to_plain_response(response: Any) -> Mapping[str, Any]:
@@ -4291,7 +4629,7 @@ def is_likely_output_limited(
     agy both report it that way), not this turn's output — comparing it
     against a per-turn cap flags healthy calls as truncated and triggers a
     needless split-in-half rerun (observed 61,446/65,536 on a run where no
-    turn was cut, 2026-08-28; docs/llm_harness_behavior.md 重试与拼接). Truncation on that path is
+    turn was cut, 2026-08-28; docs/llm_harness_behavior/validation-retry-and-merge.md「两档重试与单层拆窗」). Truncation on that path is
     detected by explicit signals (error results, output validation), never by
     this proximity heuristic.
     """
@@ -4363,6 +4701,42 @@ class GeminiPromptBlockedError(RuntimeError):
         self.model = model
 
 
+#: Anthropic refusal categories (`stop_details.category` of a `refusal` stop) that answer the request, not the
+#: prompt's content: the model will not take it however the injected blocks are trimmed, so the call walks on to
+#: the group's next model instead of the content-filter ladder (`ModelRefusedError`).
+MODEL_DECLINED_CATEGORIES = frozenset({"reasoning_extraction"})
+
+
+class ModelRefusedError(RuntimeError):
+    """The model declined this kind of request (a refusal in `MODEL_DECLINED_CATEGORIES`): this call fails on it
+    and the chain walks on, as for an unavailable model; the last one raises to the caller. Never read as an IP
+    risk (`is_likely_ip_risk_error`), whatever its explanation says."""
+
+    route_failure_kind = "unavailable"
+
+    def __init__(self, message: str, *, model: str = "", category: str = "", explanation: str = "") -> None:
+        super().__init__(message)
+        self.model = model
+        self.category = category
+        self.explanation = explanation
+
+
+def refusal_details(raw_response: Any) -> tuple[str, str]:
+    """``(category, explanation)`` of an Anthropic refusal (`stop_details` of the provider's own reply, which the
+    normalized response keeps as ``provider_raw``); empty strings for any other reply."""
+
+    if not isinstance(raw_response, Mapping):
+        return "", ""
+    provider_raw = raw_response.get("provider_raw")
+    source = provider_raw if isinstance(provider_raw, Mapping) else raw_response
+    if str(source.get("stop_reason") or "") != "refusal":
+        return "", ""
+    details = source.get("stop_details")
+    if not isinstance(details, Mapping):
+        return "", ""
+    return str(details.get("category") or ""), str(details.get("explanation") or "")
+
+
 def extract_finish_reason(raw_response: Any) -> str:
     """Why the reply ended; for a Gemini prompt blocked before any candidate,
     its ``promptFeedback.blockReason``, so artifacts and errors still say why."""
@@ -4379,7 +4753,8 @@ def extract_finish_reason(raw_response: Any) -> str:
 
 
 def is_prompt_blocked(content: str | None, raw_response: Any) -> bool:
-    """True when a call returned nothing because the prompt was filter-blocked."""
+    """True when a call returned nothing because the prompt was filter-blocked. A refusal of the request itself
+    (`MODEL_DECLINED_CATEGORIES`) never reaches the callers: `LLMClient.complete` raises `ModelRefusedError`."""
 
     if (content or "").strip():
         return False

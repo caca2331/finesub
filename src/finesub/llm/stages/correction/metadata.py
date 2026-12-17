@@ -183,7 +183,7 @@ def _output_budget_row(
     that prediction was next to what actually came back, so a truncation or a
     split-retry can be read against the budget that allowed it. On agent paths
     ``observed_coefficient`` is not usable: those CLIs report session-cumulative
-    output tokens (docs/llm_design_notes.md, 「输出预算公式的推导」).
+    output tokens (docs/ledgers/llm_design_notes.md, 「输出预算公式的推导」).
     """
 
     csv_tokens = max(0, int(budget.subtitle_input_tokens))
@@ -209,7 +209,7 @@ def _output_limit_check(
 
     Agent-transport responses never trip this check: their usage is the CLI
     result event's session-cumulative total, a different quantity from a
-    single turn's output (2026-08-28, docs/llm_harness_behavior.md 重试与拼接 — a healthy run came
+    single turn's output (2026-08-28, docs/llm_harness_behavior/validation-retry-and-merge.md「两档重试与单层拆窗」 — a healthy run came
     within 4,090 tokens of a needless split-in-half). The artifact still
     records the numbers, with the basis saying why they were not compared."""
 

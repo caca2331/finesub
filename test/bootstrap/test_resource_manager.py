@@ -3,12 +3,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 
 from finesub_bootstrap.models import DownloadAsset, ResolvableAsset, ResourceSpec
+from finesub_bootstrap.archive import UnexpectedArchiveLayout
 from finesub_bootstrap.paths import AppPaths
 from finesub_bootstrap.downloader import DigestMismatch
 from finesub_bootstrap import resources
@@ -114,6 +116,98 @@ def test_resource_install_becomes_ready_only_after_required_files_exist(
         (paths.runtime / "ffmpeg" / "current.json").read_text("utf-8")
     )
     assert pointer == {"current": "7.1"}
+
+
+def test_a_wrapped_archive_is_unwrapped_when_the_spec_says_so(
+    serve_asset,
+    tmp_path: Path,
+) -> None:
+    # BtbN wraps everything in a folder named after the build. Unwrapped, the
+    # installed paths stay the same whichever build arrived.
+    body = _zip_bytes(
+        tmp_path / "ffmpeg.zip",
+        {
+            "ffmpeg-n9.2-latest-win64-gpl-9.2/bin/ffmpeg.exe": b"ffmpeg",
+            "ffmpeg-n9.2-latest-win64-gpl-9.2/bin/ffprobe.exe": b"ffprobe",
+            "ffmpeg-n9.2-latest-win64-gpl-9.2/LICENSE.txt": b"gpl",
+        },
+    )
+    server = serve_asset(body)
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    spec = _spec(server.url, body).model_copy(update={"strip_top_directory": True})
+    manager = ResourceManager(paths, [spec])
+
+    status = manager.install("ffmpeg", lambda event: None)
+
+    assert status.state == "ready"
+    installed = paths.runtime / "ffmpeg" / "7.1"
+    assert sorted(entry.name for entry in installed.iterdir()) == ["LICENSE.txt", "bin"]
+    assert manager.active_file("ffmpeg", "ffprobe.exe") == installed / "bin" / "ffprobe.exe"
+
+
+def test_a_07x_ffmpeg_install_reads_as_missing_and_is_replaced(
+    serve_asset,
+    tmp_path: Path,
+) -> None:
+    # 0.7.x installed under the build-named label with the wrapper directory
+    # kept. Against the new spec that copy cannot be found, so it is "missing"
+    # rather than "outdated" (nothing to offer as a usable fallback), and the
+    # next provisioning puts the unwrapped build under the new label.
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    old = paths.runtime / "ffmpeg" / "n9.1-latest" / "ffmpeg-n9.1-latest-win64-gpl-9.1" / "bin"
+    old.mkdir(parents=True)
+    (old / "ffmpeg.exe").write_bytes(b"old")
+    (old / "ffprobe.exe").write_bytes(b"old")
+    (paths.runtime / "ffmpeg" / "current.json").write_text(
+        '{"current":"n9.1-latest"}', encoding="utf-8"
+    )
+    body = _zip_bytes(
+        tmp_path / "ffmpeg.zip",
+        {
+            "ffmpeg-n9.2-latest-win64-gpl-9.2/bin/ffmpeg.exe": b"new",
+            "ffmpeg-n9.2-latest-win64-gpl-9.2/bin/ffprobe.exe": b"new",
+        },
+    )
+    server = serve_asset(body)
+    spec = _spec(server.url, body).model_copy(
+        update={"version": "n9-latest", "strip_top_directory": True}
+    )
+    manager = ResourceManager(paths, [spec])
+
+    assert manager.status("ffmpeg").state == "missing"
+    assert manager.active_file("ffmpeg", "ffmpeg.exe") is None
+
+    assert manager.install("ffmpeg", lambda event: None).state == "ready"
+    assert manager.active_version("ffmpeg") == "n9-latest"
+    assert manager.active_file("ffmpeg", "ffmpeg.exe") == (
+        paths.runtime / "ffmpeg" / "n9-latest" / "bin" / "ffmpeg.exe"
+    )
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        {"bin/ffmpeg.exe": b"ffmpeg", "bin/ffprobe.exe": b"ffprobe", "README": b"x"},
+        {"ffmpeg.exe": b"ffmpeg"},
+    ],
+    ids=["two-top-level-entries", "a-file-on-top"],
+)
+def test_an_archive_that_is_not_one_wrapped_directory_is_not_activated(
+    serve_asset,
+    tmp_path: Path,
+    members: dict[str, bytes],
+) -> None:
+    # Guessing which entry to lift would install whatever happened to be first.
+    body = _zip_bytes(tmp_path / "ffmpeg.zip", members)
+    server = serve_asset(body)
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    spec = _spec(server.url, body).model_copy(update={"strip_top_directory": True})
+    manager = ResourceManager(paths, [spec])
+
+    with pytest.raises(UnexpectedArchiveLayout, match="one top-level directory"):
+        manager.install("ffmpeg", lambda event: None)
+
+    assert manager.active_version("ffmpeg") is None
 
 
 def test_failed_install_leaves_previous_version_active(
@@ -241,11 +335,33 @@ def test_runtime_manifest_pins_every_asset_it_can() -> None:
             # release API at install time and the download is checked against it.
             assert resource.asset.digest_from == "github-release-api"
             continue
+        # Only a resolvable asset may unwrap its archive: its build name moves,
+        # a pinned one's does not, and stripping it there would hide nothing.
+        assert not resource.strip_top_directory
         assert "/latest/" not in resource.asset.url
         assert resource.asset.size > 0
         assert resource.asset.sha256 != "0" * 64
 
     by_id = {resource.id: resource for resource in resources}
+    # The minor floats, the major and the variant do not: n10 is a manifest
+    # edit, and gpl is what carries libx264 (docs/download-routes.md, 6.1). The
+    # build name must stay out of the installed paths, or every new minor would
+    # read as missing.
+    ffmpeg = by_id["ffmpeg"]
+    assert isinstance(ffmpeg.asset, ResolvableAsset)
+    pattern = re.compile(ffmpeg.asset.name_pattern)
+    assert pattern.fullmatch("ffmpeg-n9.1-latest-win64-gpl-9.1.zip")
+    assert pattern.fullmatch("ffmpeg-n9.12-latest-win64-gpl-9.12.zip")
+    for other in (
+        "ffmpeg-n10.0-latest-win64-gpl-10.0.zip",
+        "ffmpeg-n9.1-latest-win64-lgpl-9.1.zip",
+        "ffmpeg-n9.1-latest-win64-gpl-shared-9.1.zip",
+        "ffmpeg-n9.1-latest-linux64-gpl-9.1.tar.xz",
+        "ffmpeg-master-latest-win64-gpl.zip",
+    ):
+        assert not pattern.fullmatch(other), other
+    assert ffmpeg.strip_top_directory
+    assert ffmpeg.required_files == ["bin/ffmpeg.exe", "bin/ffprobe.exe"]
     # The required file is what proves an extraction produced the tool. yt-dlp
     # ships as a wheel, which is a zip of the importable package, so the marker
     # is a module rather than an executable.
@@ -325,6 +441,111 @@ def test_installing_over_an_outdated_copy_upgrades_it(
 
     assert status.state == "ready"
     assert manager.active_version("ffmpeg") == "7.1"
+
+
+def test_an_upgrade_clears_the_old_version_and_its_downloads(
+    serve_asset,
+    tmp_path: Path,
+) -> None:
+    # Without this every version bump leaves the old copy for good: for ffmpeg
+    # about 0.6 GB per upgrade, the unpacked tree plus its archive.
+    body = _zip_bytes(
+        tmp_path / "ffmpeg.zip",
+        {"bin/ffmpeg.exe": b"new", "bin/ffprobe.exe": b"new"},
+    )
+    server = serve_asset(body)
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    _install_version(paths, "7.0")
+    (paths.runtime / "ffmpeg" / "6.1.staging").mkdir()
+    downloads = paths.cache / "downloads"
+    downloads.mkdir(parents=True)
+    for name in ("ffmpeg-7.0.zip", "ffmpeg-6.1.zip.part", "ffmpeg-6.1.zip.part.expect"):
+        (downloads / name).write_bytes(b"old")
+    # Another resource's download, and one whose id merely starts like this one's.
+    (downloads / "uv-0.11.32.zip").write_bytes(b"uv")
+    (downloads / "ffmpeg-extra-1.0.zip").write_bytes(b"other")
+    spec = _spec(server.url, body)
+    other = spec.model_copy(update={"id": "ffmpeg-extra", "directory": "ffmpeg-extra"})
+    manager = ResourceManager(paths, [spec, other])
+
+    manager.install("ffmpeg", lambda event: None)
+
+    assert sorted(entry.name for entry in (paths.runtime / "ffmpeg").iterdir()) == [
+        "7.1",
+        "current.json",
+    ]
+    # The current archive stays, with its download lock.
+    assert sorted(entry.name for entry in downloads.iterdir()) == [
+        "ffmpeg-7.1.zip",
+        "ffmpeg-7.1.zip.lock",
+        "ffmpeg-extra-1.0.zip",
+        "uv-0.11.32.zip",
+    ]
+
+
+def test_an_old_version_that_cannot_be_removed_is_left_for_next_time(
+    serve_asset,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    # Another front end may still be running the old ffmpeg.exe, and Windows
+    # refuses to delete it. The upgrade itself has succeeded by then.
+    body = _zip_bytes(
+        tmp_path / "ffmpeg.zip",
+        {"bin/ffmpeg.exe": b"new", "bin/ffprobe.exe": b"new"},
+    )
+    server = serve_asset(body)
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    _install_version(paths, "7.0")
+    manager = ResourceManager(paths, [_spec(server.url, body)])
+    real_remove_tree = resources.remove_tree
+
+    def remove_tree(path: Path) -> None:
+        if path.name == "7.0":
+            raise PermissionError(5, "Access is denied")
+        real_remove_tree(path)
+
+    monkeypatch.setattr(resources, "remove_tree", remove_tree)
+
+    status = manager.install("ffmpeg", lambda event: None)
+
+    assert status.state == "ready"
+    assert manager.active_version("ffmpeg") == "7.1"
+    assert (paths.runtime / "ffmpeg" / "7.0").is_dir()
+
+    # A later run finds the tool ready and takes the copy then, not at the
+    # next version bump.
+    monkeypatch.setattr(resources, "remove_tree", real_remove_tree)
+    manager.install("ffmpeg", lambda event: None)
+    assert not (paths.runtime / "ffmpeg" / "7.0").exists()
+
+
+def test_pruning_waits_until_the_pointer_names_the_new_version(tmp_path: Path) -> None:
+    # The old copy is still the usable one until its replacement is in.
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    _install_version(paths, "7.0")
+    manager = ResourceManager(
+        paths, [_spec("https://invalid.example/ffmpeg.zip", b"unused")]
+    )
+
+    manager.prune_other_versions("ffmpeg")
+
+    assert (paths.runtime / "ffmpeg" / "7.0").is_dir()
+
+
+def test_recovering_a_complete_version_also_clears_the_old_one(tmp_path: Path) -> None:
+    paths = AppPaths.for_root(tmp_path / "app-root")
+    _install_version(paths, "7.0")
+    version = paths.runtime / "ffmpeg" / "7.1" / "bin"
+    version.mkdir(parents=True)
+    (version / "ffmpeg.exe").write_bytes(b"ffmpeg")
+    (version / "ffprobe.exe").write_bytes(b"ffprobe")
+    manager = ResourceManager(
+        paths, [_spec("https://invalid.example/ffmpeg.zip", b"unused")]
+    )
+
+    assert manager.install("ffmpeg", lambda event: None).state == "ready"
+    assert not (paths.runtime / "ffmpeg" / "7.0").exists()
 
 
 def test_a_denied_activation_says_what_is_holding_the_directory(

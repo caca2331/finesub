@@ -4,7 +4,7 @@
 继续改进段首启发式，而是让 faster-whisper（FW）在相同 decoded tokens 上复现 WT 的
 word alignment、边界修复与 confidence 语义，并保留 CT2 的单位计算效率。
 
-从零接手本研究时先读 `docs/wt-refine-handoff.md`；本文继续作为算法与 checkpoint 的详细契约。
+从零接手本研究时先读 `docs/experiments/wt-refine-handoff.md`；本文继续作为算法与 checkpoint 的详细契约。
 
 ## 2026-08 checkpoint
 
@@ -291,7 +291,7 @@ timestamp/EOT 可以作为受约束动作；任何强制动作都必须保留 ra
 `forced_collapse_boundary`、清除坏尾 prompt，并交给 interval isolation 复核。
 
 第一轮 13-group 异常倾向验证、path/attention 信号开销、greedy isolation 与 1-pass beam=5 对照见
-`docs/wt-refine-validation.md`。生产 ASR 现已收集并透传 checkpoint 信号，但尚不依据这些新事件路由；
+`docs/experiments/wt-refine-validation.md`。生产 ASR 现已收集并透传 checkpoint 信号，但尚不依据这些新事件路由；
 FineSub 也未解析。研究 runner 继续负责策略验证。
 
 ## 性能记账
@@ -465,7 +465,7 @@ encoder **完全不吃批**——每窗 145–148 ms，B=1 到 B=16 恒定（两
   编码窗口（实测 29 个分组里 5 个）。driver 自 2026-09-02 起接受超过一窗的音频（只批第一窗，
   余下的窗在回放里顺序补完），**但调用方 `DecodePrefetch` 不把它们送进批**：批出来的第一窗
   少一个 token 就会挪动 seek，整组后面的窗全变成另一段音频（一组 97 s 换了 24 条片段，
-  `bench-baselines.md` 22.1）。
+  `experiments/bench-baselines.md` 22.1）。
 - **特征必须在特征域补齐**（`pad_or_trim(features)`），不能把音频零填充到 30s 再算 mel：
   数字静音的 log-mel 是个很大的负常数而非 0，encoder 看到的填充区完全不同。实现时踩过这个坑，
   文本一致率从 5/24 跳到 22/24。
@@ -474,7 +474,7 @@ encoder **完全不吃批**——每窗 145–148 ms，B=1 到 B=16 恒定（两
 
 `transcribe.DecodePrefetch` 实现了下面「可选待办」的第 1、2、4、5、6 条：循环前按顺序取 B 个
 group 的第一窗一次批解码、结果按音频字节缓存、循环里命中即用、未命中照旧；长组（第 3 条）
-留给顺序路径——批第一窗会让 seek 级联改写整组（`bench-baselines.md` 22.1）。12 份产物扫描：
+留给顺序路径——批第一窗会让 seek 级联改写整组（`experiments/bench-baselines.md` 22.1）。12 份产物扫描：
 质量在 B=4/8 过第十节门槛，**端到端只有 1.06×，不到 1.15× 的下限**，所以档位表保持 1，
 `--asr-decode-batch` 是显式 opt-in（选 4 即可，8/16 无额外收益、16 质量不过）。driver 自 2026-09-02
 起接受 `language=None`（逐窗检测）与超过一窗的音频（只批第一窗）。
@@ -541,7 +541,7 @@ split-encode 已经是最优形态。
 方向可信、幅度不可直读为「复读发生率降低 17%」。
 
 结合成本（beam=5 最优 0.75 vs greedy 最优 0.31 min/小时素材，2.4×），**不应为抑制幻觉或提升质量
-而切到 beam**。这与 [`wt-refine-validation.md`](wt-refine-validation.md) 记录的「5 个 hard group 上
+而切到 beam**。这与 [`experiments/wt-refine-validation.md`](experiments/wt-refine-validation.md) 记录的「5 个 hard group 上
 4/5 与 greedy 文本等价、无 beam 独有胜例」一致；beam 作为 coverage rescue 的第二候选仍保留，但那是
 「换一条搜索路径再试」的价值，不是「beam 更少幻觉」。
 
@@ -701,7 +701,7 @@ aligned metadata 只记配置语言（auto=None）不记实际检测语言，**�
 | --- | --- | --- |
 | 峰值内存 | 3.77 GB | **2.23 GB** |
 | 峰值显存（w=1） | 3.57 GB | 3.47 GB |
-| GPU 架构 | sm_70–sm_120（torch 自带） | **取决于构建** |
+| GPU 架构 | sm_75–sm_120（torch 自带） | **取决于构建** |
 | CPU 回退 | 可用（慢） | **取决于构建** |
 
 内存差距来自模型加载：torch 要先在主机内存物化 checkpoint（+1.68 GB），CT2 直接加载到显存

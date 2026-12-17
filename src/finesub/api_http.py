@@ -142,7 +142,7 @@ def is_retryable_http_error(exc: BaseException) -> bool:
 
 
 def websocket_kwargs(host: str) -> dict[str, Any]:
-    """The same three states as `client_kwargs`, as `websocket-client`'s connection options (35t Live): it reads
+    """The same three states as `client_kwargs`, as `websocket-client`'s connection options (Transcribe Live): it reads
     `HTTPS_PROXY` itself when given no proxy, and a host on its no-proxy list goes direct."""
 
     from urllib.parse import unquote, urlsplit

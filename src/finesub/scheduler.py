@@ -27,7 +27,7 @@ plan W2), so nothing below this flag forbids >1. The default is 2 with windows
 at 1 (owner 2026-08-30): a preference, not a calibrated constant -- agents
 tolerate parallel traffic fine, but too-high settings burn the 5h subscription
 quota mid-session and trade token efficiency for diminishing wall-clock gains;
-the user picks per their quota pool (docs/manual/agent.md). Scheduling above 1:
+the user picks per their quota pool (docs/manual/reference/agent-and-runtime.md). Scheduling above 1:
 items sharing a ``group`` run strictly in submission order (same-video
 segments, same-corpus batches); between groups the longest ready item starts
 first (LPT, keyed on the stable json's segment count). The actual order is
@@ -149,7 +149,14 @@ class ItemResult:
     status: str = "pending"  # pending -> done | failed | skipped
     failed_stage: str = ""
     error: str = ""
+    #: The failure's exception class and its module, kept apart from `error`
+    #: (which carries the message) for usage telemetry, which sends the class only.
+    error_type: str = ""
+    error_module: str = ""
     payload: Any = None
+    #: The item's manifest row (`BatchItem.row`), for usage telemetry: an item added while the batch runs
+    #: is in no list the front end kept.
+    row: Mapping[str, Any] | None = None
     #: The bin currently executing this item, "" between bins and at rest.
     #: `status` alone cannot answer "is this under way": it stays `pending`
     #: from admission until the item is terminal, so a view built from it
@@ -174,6 +181,16 @@ class ItemResult:
         if self.status != "pending":
             return self.status
         return "running" if self.stage else "queued"
+
+    def fail(self, bin_name: str, exc: BaseException) -> None:
+        """Mark the item failed in ``bin_name`` by ``exc``."""
+
+        self.status = "failed"
+        self.stage = ""
+        self.failed_stage = bin_name
+        self.error = f"{type(exc).__name__}: {exc}"
+        self.error_type = type(exc).__name__
+        self.error_module = type(exc).__module__
 
 
 class _StatusLog:
@@ -354,6 +371,7 @@ class _KnowledgeStatusTee(NullReporter):
         self._stage = stage
 
     def warning(self, code: str, message: str, *, impact: str = "", action: str = "") -> None:
+        # Not tallied: it only mirrors a warning the item's own reporter shows.
         if code in KNOWLEDGE_STATUS_CODES:
             self._status.emit(
                 item=self._index,
@@ -426,7 +444,7 @@ def run_batch(
             raise ValueError(f"workers[{name!r}] must be >= 1")
 
     items = list(items)
-    results = [ItemResult(label=item.label, payload=item.payload) for item in items]
+    results = [ItemResult(label=item.label, payload=item.payload, row=item.row) for item in items]
     status = _StatusLog(Path(status_path) if status_path else None)
     stop = stop_event or threading.Event()
 
@@ -551,10 +569,7 @@ def run_batch(
                     )
                     if not stop.wait(RETRY_BACKOFF_SECONDS):  # Ctrl-C meanwhile: no retry
                         continue
-                result.status = "failed"
-                result.stage = ""
-                result.failed_stage = bin_name
-                result.error = f"{type(exc).__name__}: {exc}"
+                result.fail(bin_name, exc)
                 emit(
                     item=index,
                     label=item.label,
@@ -739,7 +754,7 @@ def run_batch(
             with forward_lock:
                 index = len(items)
                 items.append(item)
-                results.append(ItemResult(label=item.label, payload=item.payload))
+                results.append(ItemResult(label=item.label, payload=item.payload, row=item.row))
             scheduler.add(item.group, item.priority)
             emit(
                 item=index,

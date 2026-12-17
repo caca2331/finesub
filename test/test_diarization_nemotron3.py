@@ -9,6 +9,7 @@ lets a chunk see past its look-ahead, and that vbx's windows land where the asse
 from __future__ import annotations
 
 import json
+import math
 from functools import partial
 
 import numpy as np
@@ -151,13 +152,13 @@ def test_the_windows_are_put_back_exactly_where_they_were_cut():
     One speaker: after cutting into 16 s / 1.6 s windows and assembling with every window assigned
     to one cluster, the 20 ms map must come back unchanged.
     """
-    from finesub.speech.diarization import diarizen_assemble
+    from finesub.speech.diarization import chunk_assemble
 
     grid = np.zeros((2500, 1), dtype=np.float32)  # 50 s
     grid[300:900, 0] = 1.0
     grid[1700:2450, 0] = 1.0
     local = backend.windows(grid)
-    rebuilt = diarizen_assemble.assemble(local, np.zeros(local.shape[::2], dtype=np.int8))
+    rebuilt = chunk_assemble.assemble(local, np.zeros(local.shape[::2], dtype=np.int8))
     assert len(rebuilt) >= len(grid)
     assert np.array_equal(rebuilt[:len(grid), 0], grid[:, 0])
 
@@ -173,8 +174,8 @@ def test_the_rasterised_activity_spans_the_audio_on_the_20ms_grid():
 
 def test_activity_hands_over_the_grid_it_declares(monkeypatch):
     """The declared 20 ms and the returned array must agree, or every boundary is mis-timed."""
-    from finesub.speech.diarization import diarizen_cluster, diarizen_embed
-    from finesub.speech.diarization.diarizen_cluster import ClusterResult
+    from finesub.speech.diarization import vbx_cluster, speaker_embed
+    from finesub.speech.diarization.vbx_cluster import ClusterResult
 
     probabilities = np.zeros((1601, 8), dtype=np.float32)
     probabilities[:800, 0] = 0.9
@@ -185,8 +186,8 @@ def test_activity_hands_over_the_grid_it_declares(monkeypatch):
         asked.update(kwargs)
         return np.zeros((local.shape[0], local.shape[2], 4))
 
-    monkeypatch.setattr(diarizen_embed, "embed", embed)
-    monkeypatch.setattr(diarizen_cluster, "cluster", lambda embeddings, local, *a, **k: ClusterResult(
+    monkeypatch.setattr(speaker_embed, "embed", embed)
+    monkeypatch.setattr(vbx_cluster, "cluster", lambda embeddings, local, *a, **k: ClusterResult(
         hard=np.zeros(local.shape[::2], dtype=np.int8), soft=np.ones((local.shape[0], local.shape[2], 1)),
         centroids=np.zeros((1, 4)), centroid_of_track=np.zeros(1, dtype=np.int16),
         single_speaker_log_bayes=0.0, log_bayes_embeddings=0, centroid_weights=np.ones(1)))
@@ -204,7 +205,7 @@ def test_only_active_embeds_the_speaking_pairs_in_the_same_batches(monkeypatch):
     measured one: batches are formed from the active pairs, in chunk-then-track order."""
     from contextlib import contextmanager
 
-    from finesub.speech.diarization import diarizen_embed
+    from finesub.speech.diarization import speaker_embed
 
     batches = []
 
@@ -216,21 +217,21 @@ def test_only_active_embeds_the_speaking_pairs_in_the_same_batches(monkeypatch):
     def loaded(path, device):
         yield fake
 
-    monkeypatch.setattr(diarizen_embed, "loaded_model", loaded)
+    monkeypatch.setattr(speaker_embed, "loaded_model", loaded)
     local = np.zeros((3, 800, 4), dtype=np.float32)
     local[0, :100, 0] = 1.0
     local[1, :100, 2] = 1.0
     local[2, :2, 3] = 1.0        # two frames: not more than the minimum, so skipped
     waveform = torch.zeros(1, 16000 * 20)
 
-    out = diarizen_embed.embed("unused", waveform, local, device="cpu", only_active=True)
+    out = speaker_embed.embed("unused", waveform, local, device="cpu", only_active=True)
     assert out.shape == (3, 4, 256)
     assert batches == [2], "the two speaking pairs share one batch"
     assert np.isfinite(out[0, 0]).all() and np.isfinite(out[1, 2]).all()
     assert np.isnan(out[2, 3]).all() and np.isnan(out[0, 1]).all()
 
     batches.clear()
-    diarizen_embed.embed("unused", waveform, local, device="cpu")
+    speaker_embed.embed("unused", waveform, local, device="cpu")
     assert batches == [2] * 6, "without it every (chunk, track) pair is embedded, as DiariZen does"
 
 
@@ -363,3 +364,17 @@ def test_the_manifest_fetches_only_the_two_files_the_port_opens():
     entry = entry_for(backend.HOSTED_MODEL)
     assert entry.repo == backend.MODEL_NAME and entry.listed_only
     assert {file.name for file in entry.files} == set(backend.MODEL_FILES)
+
+
+def test_resample_is_the_overlap_weighted_mean():
+    rng = np.random.default_rng(0)
+    probs = rng.random((101, 3)).astype(np.float32)
+    frames = 52  # runs past the end of the input
+    expected = np.zeros((frames, 3), dtype=np.float32)
+    for t in range(frames):
+        lo, hi = t * 2.0, (t + 1) * 2.0
+        idx = np.arange(int(math.floor(lo)), min(int(math.ceil(hi)), len(probs)))
+        if len(idx):
+            w = np.minimum(idx + 1, hi) - np.maximum(idx, lo)
+            expected[t] = (probs[idx] * w[:, None]).sum(axis=0) / w.sum()
+    assert np.array_equal(backend.resample(probs, 0.01, frames), expected)

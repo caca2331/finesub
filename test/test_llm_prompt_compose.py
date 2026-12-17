@@ -21,6 +21,7 @@ from finesub.llm.prompt_compose import (
     compose_repair_turns,
     load_prompt_template,
     mode_texts,
+    search_date_note,
 )
 
 
@@ -346,7 +347,8 @@ def test_text_med_and_high_swap_effort_and_native_search() -> None:
     # not arrive -- see docs/llm_prompts.md.)
     assert "harness 代为检索，结果放在" not in med
     assert "harness 代为检索，结果放在" not in high
-    native_block = load_prompt_template("fragment_native_search_v1.md", **mode_texts(None)).strip()
+    native_block = load_prompt_template("fragment_native_search_v1.md", **mode_texts(None),
+                                        search_date=search_date_note()).strip()
     assert native_block in high
     assert native_block not in med
 

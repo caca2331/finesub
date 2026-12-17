@@ -90,6 +90,7 @@ def test_a_merged_row_past_the_absolute_threshold_goes_back_for_repair() -> None
     assert not result.ok
     [bad] = [verdict for verdict in result.rows if not verdict.ok]
     assert any("absolute limit" in error and "7.2s" in error for error in bad.errors)
+    assert bad.errors[0].startswith("The row with position 1,2 merges sources")  # its sources, not "Row 1"
 
     short = [SubtitleSegment("1", 0.0, 1.0, "あ"), SubtitleSegment("2", 1.1, 2.0, "い")]
     wordy = "啊" * 37  # 37 weighted chars, computed here from the translation

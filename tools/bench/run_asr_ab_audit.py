@@ -8,9 +8,10 @@ does instead: a controlled project whose `.agents/hooks.json` runs a
 deny-by-default `PreToolUse` guard, entitling exactly one tool -- `read_file`
 on absolute paths inside the project root (`AGY_GUARD_SCRIPT`).
 
-Nothing here writes the user's global agy settings; the project lives in the
-audit directory and agy registers it itself (docs/llm_local_agent_agy.md §4,
-and `llm_agent_tool_protocol.md`'s standing rule about global settings).
+Nothing here writes the user's global agy settings or registers a project:
+the project is the audit directory, and agy loads its hook from the cwd
+(agy 1.5.20 and later; `llm_agent_tool_protocol.md`'s standing rule about
+global settings).
 
     PYTHONPATH="$(pwd)/src:$(pwd)" python -m tools.bench.run_asr_ab_audit \\
         --dir tmp/bench/ja-ab/audit --model gemini-3.8-flash --effort medium
@@ -35,7 +36,6 @@ from finesub.llm.agent.local_agent import (  # noqa: E402
     AGY_GUARD_FILENAME,
     AGY_GUARD_SCRIPT,
     AGY_HOOKS_DOCUMENT,
-    _AGY_PROJECT_ID_RE,
 )
 
 #: One conversation for the whole audit, so the judge keeps its calibration
@@ -57,17 +57,15 @@ def write_project(root: Path) -> None:
             path.write_text(content, encoding="utf-8")
 
 
-def create_project(root: Path, agy: str) -> str:
-    """Register the project with agy and return its id.
+def check_hooks(root: Path, agy: str) -> None:
+    """Confirm agy loads the deny-by-default hook from ``root``.
 
-    `/hooks` is a zero-token query; running it with `--new-project` is how the
-    production driver both creates the project and confirms the hook actually
-    loaded, which is the point -- a project whose hook did not load has no
-    boundary at all.
+    `/hooks` is a zero-token query, run from the cwd the batches run from --
+    a project whose hook did not load has no boundary at all.
     """
 
     result = subprocess.run(
-        [agy, "--print", "/hooks", "--output-format", "text", "--new-project"],
+        [agy, "--print", "/hooks", "--output-format", "text"],
         cwd=root,
         capture_output=True,
         text=True,
@@ -77,59 +75,25 @@ def create_project(root: Path, agy: str) -> str:
     )
     blob = f"{result.stdout}\n{result.stderr}"
     if "finesub-view-boundary" not in blob:
-        # Not a warning: without a project the hook list comes back EMPTY
-        # (verified on agy 1.1.24), which is no boundary at all.
+        # Not a warning: an agy that does not read the cwd's `.agents/` (any
+        # before 1.5.20 did not, unbound) has no boundary at all.
         raise SystemExit(
             "the deny-by-default hook did not load; refusing to run without a "
             f"boundary:\n{blob[-2000:]}"
         )
-    match = _AGY_PROJECT_ID_RE.search(blob)
-    if match:
-        return match.group(1)
-    return newest_project_for(root)
-
-
-def newest_project_for(root: Path) -> str:
-    """Read the id back from the record agy just wrote.
-
-    agy 1.1.24 does not announce a new project id on stdout. Matching on the
-    resource folder rather than on mtime alone keeps a concurrent, unrelated
-    `--new-project` from being adopted as ours.
-    """
-
-    from finesub_bootstrap.agy_records import agy_project_records_dir
-
-    wanted = root.resolve().as_posix().lower().rstrip("/")
-    best: tuple[float, str] | None = None
-    for record_path in agy_project_records_dir().glob("*.json"):
-        try:
-            record = json.loads(record_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        resources = (record.get("projectResources") or {}).get("resources") or []
-        for resource in resources:
-            uri = str(resource.get("folderUri") or "")
-            if uri.removeprefix("file://").lower().rstrip("/") == wanted:
-                stamp = record_path.stat().st_mtime
-                if best is None or stamp > best[0]:
-                    best = (stamp, str(record.get("id") or record_path.stem))
-    if best is None:
-        raise SystemExit(f"agy registered no project for {root}")
-    return best[1]
 
 
 def run_batch(
     *,
     agy: str,
     root: Path,
-    project_id: str,
     model: str,
     effort: str,
     prompt: str,
     conversation: str | None,
     timeout: int,
 ) -> tuple[str, str]:
-    argv = [agy, "--model", model, "--project", project_id, "--agent", AGY_AGENT_NAME]
+    argv = [agy, "--model", model, "--agent", AGY_AGENT_NAME]
     if model.lower().startswith("gemini-"):
         argv.extend(("--effort", effort))
     if conversation:
@@ -230,11 +194,10 @@ def main(argv: list[str] | None = None) -> int:
         if state_path.is_file()
         else {}
     )
-    project_id = state.get("project_id") or create_project(root, args.agy)
-    state["project_id"] = project_id
+    check_hooks(root, args.agy)
     conversation = state.get("conversation") or ""
     answers = state.setdefault("answers", {})
-    print(f"project {project_id}  ({len(batches)} batches)")
+    print(f"{root}  ({len(batches)} batches)")
 
     for path in batches:
         if answers.get(path.name, {}).get("rows"):
@@ -251,7 +214,6 @@ def main(argv: list[str] | None = None) -> int:
             reply, conversation = run_batch(
                 agy=args.agy,
                 root=root,
-                project_id=project_id,
                 model=args.model,
                 effort=args.effort,
                 prompt=prompt,

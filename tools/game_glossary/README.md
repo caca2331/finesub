@@ -88,7 +88,7 @@
    它按文件里的事实标签重写 `risk:` / `evidence:` / `override:` 与标记，打印各层挪动的条数；新进常驻池的名字要补探针、走完整构建。
    `fold` 例外，它要本机的词典重判平假名是不是普通词：本机读音库与上次判它的那套（`provenance.fold_readers`，retag 写进去；没有时是构建的 `readers`）不同时告警，
    `fold+` / `fold-` 是由此变了的条数。
-   改了 `build.py` 的规则先跑这里的测试：`python -m pytest tools/game_glossary -n 0`（不进默认套件）。改短名字与普通词同形那条规则要另一个 agent 同意才生效（2026-11-20 定它时就是这样做的，见 [`llm_followups.md`](../../docs/llm_followups.md)「游戏专名列表的余项」）。
+   改了 `build.py` 的规则先跑这里的测试：`python -m pytest tools/game_glossary -n 0`（不进默认套件）。改短名字与普通词同形那条规则要另一个 agent 同意才生效（2026-11-20 定它时就是这样做的，见 [`docs/ledgers/llm_followups.md`](../../docs/ledgers/llm_followups.md)「游戏专名列表的余项」）。
    retag 只管 `tiers`、`risk_rule` 与 `risk_tags` 用到的常量：`kinds`、`story_lines`、`story_mentions`、`ordinary`、`drop`、`fixes`
    改的是构建时算好的事实标签，要重新构建（retag 会把新的 `story_lines` 只用到 `evidence:lines` 上，文件就前后不一致）。
    按那一节的判法核实之后，修正写进 `GAMES` 里这款游戏的 `fixes`（改 `ja` / `zh` / `en` / 标签）、`drop`（标 `skip`，写上理由）、

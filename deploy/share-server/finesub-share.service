@@ -12,7 +12,7 @@ User=finesub
 Group=finesub
 Environment=PYTHONUNBUFFERED=1
 LoadCredential=maintainer-token:/etc/finesub-share/maintainer-token
-# 签快照（可选，见 docs/manual/share-server.md「签名密钥」）：取消下面一行和 ExecStart 里对应参数的注释
+# 签快照（可选，见 docs/manual/guide/share-server.md「签名密钥」）：取消下面一行和 ExecStart 里对应参数的注释
 # LoadCredential=signing-key:/etc/finesub-share/signing.key
 ExecStart=/usr/bin/python3 -m finesub.llm.knowledge.share.server \
     --root /var/lib/finesub-share --port 8787 \

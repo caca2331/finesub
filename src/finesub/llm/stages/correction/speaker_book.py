@@ -148,7 +148,7 @@ class SpeakerBook:
         return {"route": SINGLE_PASS, "windows": len(status), "judged": status.count("success"),
                 "failed": status.count("failed"), "pending": status.count("pending"), "cut": cut,
                 "moved": len(judged.moved) if judged else 0, "abstained": len(judged.abstained) if judged else 0,
-                "new_tracks": new_tracks_of(judged), "spk_unchecked": unchecked}
+                "new_tracks": new_tracks_of(judged, self.segments), "spk_unchecked": unchecked}
 
     def _write(self) -> None:
         payload = {"version": sidecar.SIDECAR_VERSION, "route": SINGLE_PASS,

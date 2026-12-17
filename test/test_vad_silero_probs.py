@@ -7,6 +7,8 @@ the probabilities is covered model-free in test_vad_silero_ghost.py.
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
@@ -273,6 +275,16 @@ def test_building_a_cuda_stream_leaves_the_cached_model_on_cpu():
     silero_ghost.SileroProbStream(device="cuda")
     assert next(silero_ghost.silero_model()._model.parameters()).device.type == "cpu"
     assert np.array_equal(silero_ghost.frame_probs(wav, device="cpu"), ref)
+
+
+def test_building_a_stream_with_autograd_on_prints_no_torch_warning():
+    """The local MOSS backends build one outside any no_grad; a deepcopy under
+    autograd left the LSTM cell's parameters non-leaf and .to() warned about
+    reading their .grad."""
+    assert torch.is_grad_enabled()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        silero_ghost.SileroProbStream(device="cpu")
 
 
 def test_loading_the_model_restores_torch_thread_count():

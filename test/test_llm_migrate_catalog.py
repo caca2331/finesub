@@ -234,14 +234,17 @@ def test_a_patched_free_gemini_row_keeps_its_no_search(tmp_path: Path) -> None:
 
 
 def test_the_manual_catalog_examples_load(tmp_path: Path) -> None:
-    """Every TOML block in the custom-models manual that declares models loads."""
+    """Every TOML block in the custom-models manual and reference that declares models loads."""
 
-    manual = (Path(__file__).resolve().parents[1] / "docs" / "manual" / "custom-models.md").read_text(
-        encoding="utf-8"
+    repo = Path(__file__).resolve().parents[1]
+    docs = (
+        repo / "docs" / "manual" / "guide" / "custom-models.md",
+        repo / "docs" / "manual" / "reference" / "routing-and-custom-models.md",
     )
     blocks = [
         block.split("\n", 1)[1]
-        for block in manual.split("```")
+        for doc in docs
+        for block in doc.read_text(encoding="utf-8").split("```")
         if block.startswith("toml") and "[models." in block
     ]
     assert len(blocks) >= 3

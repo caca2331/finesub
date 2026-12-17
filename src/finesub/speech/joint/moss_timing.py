@@ -5,8 +5,9 @@ are shared out by weighted character count, so a pause Silero hears becomes a ga
 it, and the punctuation mark nearest a pause is moved onto it. Segment edges are trimmed to Silero's speech, a
 start by at most TRIM_MAX_START and an end by at most TRIM_MAX_END, and a last run shorter than EDGE_BLIP after a
 pause is not speech: Silero misses quiet onsets, tails and lines under music, and an unbounded trim cut them
-off. Silero only decides times; every unit comes from MOSS Pro, whatever Silero hears. A segment Silero hears
-less than MIN_VOICED of falls back to plain interpolation.
+off. Silero's off edges lag the speech end and are moved back by OFF_LAG, except at a segment end Silero hears
+speech right up to: there the segment's own end stays. Silero only decides times; every unit comes from MOSS
+Pro, whatever Silero hears. A segment Silero hears less than MIN_VOICED of falls back to plain interpolation.
 
 S6b (`--asr-aligner`): the same, but a segment over the splitter's ok limits takes its unit times from the
 forced aligner (`aligner.py`) where the aligner gives them.
@@ -37,7 +38,9 @@ SNAP_SHARE = 0.15
 #: A trimmed segment edge goes to Silero's speech edge plus these pads (its off edge already lags the speech).
 TRIM_PAD_START = 0.1
 TRIM_PAD_END = 0.0
-#: How far every Silero off edge is moved back (its lag behind the speech end).
+#: How far a Silero off edge is moved back (its lag behind the speech end): a run end at a pause inside the
+#: segment, and the segment end when Silero's speech stops before it. Not the segment end when Silero hears
+#: speech right up to it: that end was already on time (`docs/joint-asr.md`, the S5b edges row).
 OFF_LAG = 0.1
 #: Bounds on the trim, asymmetric because the edges fail differently: MOSS Pro's starts are already on time,
 #: its ends run late (the readout and the reasons: `docs/joint-asr.md`).
@@ -115,7 +118,8 @@ def warp(segment: dict, spans: Sequence[tuple[float, float]]) -> list[dict]:
         inside = [(x, y) for x, y in inside if y <= runs[-2][1]]
         runs.pop()
     na = min(max(a, inside[0][0] - TRIM_PAD_START), a + TRIM_MAX_START)
-    nb = max(min(b, inside[-1][1] + TRIM_PAD_END - OFF_LAG), b - TRIM_MAX_END)
+    heard_to_end = inside[-1][1] >= b  # `_clip` caps a run that goes on past the segment at `b`
+    nb = b if heard_to_end else max(min(b, inside[-1][1] + TRIM_PAD_END - OFF_LAG), b - TRIM_MAX_END)
     a, b = na, nb  # a bound only widens [na, nb], so Silero's first run still starts in it
     for r in runs[:-1]:  # an end inside the segment is Silero's off edge, which lags the speech
         r[1] = max(r[0] + 0.01, r[1] - OFF_LAG)

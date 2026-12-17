@@ -25,6 +25,8 @@ from typing import Any, Callable, Mapping, Sequence
 from finesub_bootstrap.fsops import is_directory_link, write_atomic
 from finesub_bootstrap.locks import holding_lock
 
+from ..validation_codes import coded, error_codes, keep_text, restore
+
 
 AGENT_TASK_SCHEMA_VERSION = 4
 # v4 (docs/llm_agent_tool_protocol.md §3, §4): required-block pull ledger
@@ -172,6 +174,14 @@ def _fp(**fields: Any) -> str:
     return _sha256_text(_stable_json(_json_copy(fields)))
 
 
+def _content_fingerprint(task_id: str, lease_generation: int, input_hash: str, candidate: Any) -> str:
+    """A whole answer's key in the task's content cache (docs §7 「内容幂等」): the same answer judged again in
+    the same lease gets its first verdict back."""
+
+    return _sha256_text(_stable_json({"task": task_id, "lease": int(lease_generation), "input_hash": input_hash,
+                                      "candidate": _json_copy(candidate)}))
+
+
 def _safe_component(value: str, *, label: str) -> str:
     cleaned = (value or "").strip()
     if not cleaned or Path(cleaned).name != cleaned or cleaned in {".", ".."}:
@@ -183,6 +193,27 @@ def _safe_component(value: str, *, label: str) -> str:
 
 def _json_copy(value: Any) -> Any:
     return json.loads(_stable_json(value))
+
+
+def _set_validation_errors(task: dict[str, Any], errors: Sequence[Any]) -> None:
+    """A task row's ``validation_errors`` and, beside them, their codes (`validation_codes`): the row is JSON on
+    disk, where a message keeps no code of its own."""
+
+    task["validation_errors"] = list(errors)
+    task["validation_error_codes"] = error_codes(errors)
+
+
+def _validation_errors(task: Mapping[str, Any]) -> list[Any]:
+    """A task row's (or a cached response's) ``validation_errors`` with their codes back on them."""
+
+    return restore(task.get("validation_errors"), task.get("validation_error_codes"))
+
+
+def _errors_fields(errors: Sequence[Any]) -> dict[str, list[Any]]:
+    """A verdict's ``validation_errors`` and their codes, for a response the harness reads (a submit's is cached
+    as JSON and replayed). The MCP server picks what it shows the session, never the codes."""
+
+    return {"validation_errors": list(errors), "validation_error_codes": error_codes(errors)}
 
 
 def _normalized_retrieval_budget(value: Mapping[str, Any]) -> dict[str, int | float]:
@@ -340,12 +371,12 @@ class ValidationResult:
         cls, *errors: str, metadata: Mapping[str, Any] | None = None
     ) -> "ValidationResult":
         return cls(
-            "repairable", None, tuple(str(item) for item in errors if item), dict(metadata or {})
+            "repairable", None, tuple(keep_text(item) for item in errors if item), dict(metadata or {})
         )
 
     @classmethod
     def blocked(cls, *errors: str) -> "ValidationResult":
-        return cls("blocked", None, tuple(str(item) for item in errors if item))
+        return cls("blocked", None, tuple(keep_text(item) for item in errors if item))
 
     def normalized(self) -> "ValidationResult":
         if self.status not in {"accepted", "repairable", "blocked"}:
@@ -353,7 +384,7 @@ class ValidationResult:
         return ValidationResult(
             status=self.status,
             artifact=_json_copy(self.artifact),
-            errors=tuple(str(item) for item in self.errors),
+            errors=tuple(keep_text(item) for item in self.errors),
             metadata=_json_copy(dict(self.metadata)),
         )
 
@@ -362,6 +393,9 @@ class ValidationResult:
 #: what this runtime saw the task do (`AgentTaskRuntime.validator_view`). A
 #: result whose verdict depends on ``observed`` carries
 #: ``metadata.observed_dependent`` and is not cached against the candidate.
+#: A rejection that asks for a patch over the rejected answer (it has rows worth
+#: keeping) carries ``metadata.patch_repair``; a session text rejected that way
+#: is taken as a submitted answer (`AgentTaskRuntime.accept_session_text`).
 Validator = Callable[[Any, Mapping[str, Any]], ValidationResult]
 
 
@@ -655,6 +689,7 @@ class AgentTaskRuntime:
             "lease_generation": 0,
             "lease": None,
             "validation_errors": [],
+            "validation_error_codes": [],
             "blocked_requeues": 0,
             "progress": None,
             "accepted_artifact_ref": "",
@@ -1212,7 +1247,10 @@ class AgentTaskRuntime:
             )
         if row.get("response") is None:
             return None
-        return deepcopy(row["response"])
+        response = deepcopy(row["response"])
+        if isinstance(response, dict) and "validation_errors" in response:  # stored as JSON: the codes back on
+            response["validation_errors"] = _validation_errors(response)
+        return response
 
     @staticmethod
     def _record_request(
@@ -1346,7 +1384,7 @@ class AgentTaskRuntime:
             ):
                 task["status"] = "queued"
                 task["lease"] = None
-                task["validation_errors"] = []
+                _set_validation_errors(task, [])
                 changed = True
         # A parked worker holds no lease, so nothing above notices it dying.
         # What it does hold is a registration slot, and with the slot gone
@@ -1569,6 +1607,8 @@ class AgentTaskRuntime:
         """The verdict this context already had for the same whole answer, with today's budget."""
 
         response = deepcopy(dict(replay))
+        if "validation_errors" in response:  # cached as JSON: the codes back on the messages
+            response["validation_errors"] = _validation_errors(response)
         response.update(self._submit_budget(task))
         response["replayed"] = True
         if response.get("status") == "repairable":
@@ -1618,7 +1658,8 @@ class AgentTaskRuntime:
                 "lease_expires_at": (
                     0.0 if task["lease"] is None else float(task["lease"]["expires_at"])
                 ),
-                "validation_errors": list(task.get("validation_errors") or []),
+                "validation_errors": _validation_errors(task),
+                "validation_error_codes": error_codes(_validation_errors(task)),
                 "accepted_artifact_ref": str(task.get("accepted_artifact_ref") or ""),
                 "last_candidate": task.get("last_candidate"),
                 # A proofread turn (`ProofreadStep`): `owed` while its answer is out (the draft is then
@@ -1753,10 +1794,10 @@ class AgentTaskRuntime:
         spent = task["retirements"] >= MAX_RETIREMENTS_PER_TASK
         task["status"] = "failed" if spent else "queued"
         if spent:
-            task["validation_errors"] = [
-                *(task.get("validation_errors") or []),
-                f"retired {task['retirements']} times; the last was: {reason}",
-            ]
+            _set_validation_errors(task, [
+                *_validation_errors(task),
+                coded("retired", f"retired {task['retirements']} times; the last was: {reason}"),
+            ])
         return {
             "status": "failed" if spent else "retired",
             "control_generation": int(state["control_generation"]) + 1,
@@ -2010,6 +2051,7 @@ class AgentTaskRuntime:
         lease_generation: int,
         request_id: str,
         reason: str,
+        keep_draft: bool = False,
     ) -> dict[str, Any]:
         """Retire a provider conversation and open the next lineage epoch.
 
@@ -2017,6 +2059,12 @@ class AgentTaskRuntime:
         the provider, or finding a resume land in a different conversation must
         not strand the assignment. The next turn replays the full logical
         context into a new conversation under the same control namespace.
+
+        ``keep_draft``: the new conversation is shown the rejected answer a
+        patch lays over (a session text taken as a rejected answer, docs §4),
+        so that draft goes on being this context's -- and so do the ``kb_read``
+        rows it was judged with, which the patch is judged with again (the
+        `--style auto` read-check, `kb_read_events`).
         """
 
         reason = reason.strip()
@@ -2026,7 +2074,7 @@ class AgentTaskRuntime:
             state = self._load_state_locked()
             self._assert_assignment(state, assignment_id)
             duplicate = self._deduplicated(
-                state, request_id=request_id, operation="reset_conversation", fingerprint=_fp(task=task_id, worker=worker_id, lease=int(lease_generation), reason=reason)
+                state, request_id=request_id, operation="reset_conversation", fingerprint=_fp(task=task_id, worker=worker_id, lease=int(lease_generation), reason=reason, keep_draft=bool(keep_draft))
             )
             if duplicate is not None:
                 return duplicate
@@ -2037,15 +2085,19 @@ class AgentTaskRuntime:
                 lease_generation=lease_generation,
             )
             self._renew_lease_locked(task)
+            current = dict(state.get("conversations") or {}).get(worker_id) or {}
+            ledger = self._ledger_locked(state, task, worker_id=worker_id)
+            drafts = dict(ledger.get("drafts") or {})
+            kb_reads = [dict(row) for row in ledger.get("kb_reads") or ()] if keep_draft else []
             if state.get("session_scope") != "assignment":
                 # Task scope keeps its pull ledger on the task row (docs
                 # §2.4): a reset is a new context there too, same lease.
                 task["pulled"] = []
                 task["pull_sources"] = {}
-                task["kb_reads"] = []
+                task["kb_reads"] = kb_reads
                 task["protocol_repairs"] = 0
-                task["drafts"] = {}  # the draft a patch would lay over was in the old conversation
-            current = dict(state.get("conversations") or {}).get(worker_id) or {}
+                # the draft a patch would lay over was in the old conversation, unless the new one is shown it
+                task["drafts"] = drafts if keep_draft else {}
             epoch = int(current.get("conversation_epoch", 0)) + 1
             resets = list(current.get("resets") or [])
             resets.append(
@@ -2066,6 +2118,8 @@ class AgentTaskRuntime:
                 "harness_ack_digest": "",
                 "updated_at": 0.0,
                 "resets": resets,
+                **({"drafts": drafts, "kb_reads": kb_reads}
+                   if keep_draft and state.get("session_scope") == "assignment" else {}),
             }
             response = {
                 "status": "conversation_reset",
@@ -2075,7 +2129,7 @@ class AgentTaskRuntime:
             self._record_request(
                 state,
                 request_id=request_id,
-                operation="reset_conversation", fingerprint=_fp(task=task_id, worker=worker_id, lease=int(lease_generation), reason=reason),
+                operation="reset_conversation", fingerprint=_fp(task=task_id, worker=worker_id, lease=int(lease_generation), reason=reason, keep_draft=bool(keep_draft)),
                 response=response,
                 task_id=task_id,
             )
@@ -2873,7 +2927,7 @@ class AgentTaskRuntime:
             )
             task["status"] = "queued"
             task["lease"] = None
-            task["validation_errors"] = [reason] if reason else []
+            _set_validation_errors(task, [coded("released", reason)] if reason else [])
             response = {
                 "status": "released",
                 "control_generation": int(state["control_generation"]) + 1,
@@ -2998,7 +3052,7 @@ class AgentTaskRuntime:
                 "status": "lint",
                 "validator_id": validator_id,
                 "verdict": result.status,
-                "validation_errors": list(result.errors),
+                **_errors_fields(result.errors),
                 "owed_blocks": owed,
             }
 
@@ -3063,10 +3117,7 @@ class AgentTaskRuntime:
                 state, task, task_id=task_id, worker_id=worker_id, candidate=candidate
             )
             merged = {"patch_merged": True} if candidate != submitted else {}
-            content_fingerprint = _sha256_text(
-                _stable_json({"task": task_id, "lease": int(lease_generation), "input_hash": input_hash,
-                              "candidate": _json_copy(candidate)})
-            )
+            content_fingerprint = _content_fingerprint(task_id, lease_generation, input_hash, candidate)
             # Content idempotence (docs §7): the request id above only catches
             # a transport replay on one live connection. A new id carrying an
             # answer this context already had judged is the same answer again
@@ -3078,15 +3129,16 @@ class AgentTaskRuntime:
             if task["submit_count"] > self._submit_budget(task)["max_submits"]:
                 if isinstance(candidate, str) and patch_rejection is None:
                     task["last_candidate"] = candidate
-                errors = [
+                errors = [coded(
+                    "submit_cap",
                     f"submit cap reached ({self._submit_budget(task)['max_submits']} "
-                    "calls in this context) without an accepted answer"
-                ]
-                task["validation_errors"] = errors
+                    "calls in this context) without an accepted answer",
+                )]
+                _set_validation_errors(task, errors)
                 response = self._retire_task_locked(
                     state, task, worker_id=worker_id, reason="submit cap exceeded"
                 )
-                response["validation_errors"] = errors
+                response.update(_errors_fields(errors))
                 response["protocol_violation"] = "submit_cap"
                 self._record_request(
                     state,
@@ -3128,9 +3180,10 @@ class AgentTaskRuntime:
                 result = patch_rejection
             elif owed:
                 errors = [
-                    f"required block {block['kind']} ({block['digest']}) was never "
-                    f"read in this context: call {block['tool']}"
-                    + (f" ref={block['ref']}" if block.get("ref") else "")
+                    coded("missing_required_block",
+                          f"required block {block['kind']} ({block['digest']}) was never "
+                          f"read in this context: call {block['tool']}"
+                          + (f" ref={block['ref']}" if block.get("ref") else ""))
                     for block in owed
                 ]
                 repairs = int(ledger.get("protocol_repairs") or 0)
@@ -3139,13 +3192,13 @@ class AgentTaskRuntime:
                     # following the protocol. Retire it (docs §0-9 / §5.3) --
                     # conversation reset, lease revoked, task re-queued,
                     # counted as a replacement -- in this same write.
-                    task["validation_errors"] = list(errors)
+                    _set_validation_errors(task, errors)
                     if isinstance(candidate, str):
                         task["last_candidate"] = candidate
                     response = self._retire_task_locked(
                         state, task, worker_id=worker_id, reason="missing required blocks twice"
                     )
-                    response["validation_errors"] = list(errors)
+                    response.update(_errors_fields(errors))
                     response["protocol_violation"] = "missing_required_blocks"
                     response["owed_blocks"] = owed
                     self._record_request(
@@ -3181,89 +3234,103 @@ class AgentTaskRuntime:
                             fingerprint=fingerprint, draft=result.artifact, instruction=instruction,
                         )
             if result.status != "accepted":
-                task["validation_errors"] = list(result.errors)
-                response = {
-                    "status": result.status,
-                    "control_generation": int(state["control_generation"]) + 1,
-                    "validation_errors": list(result.errors),
-                }
-                if result.metadata.get("protocol_violation"):
-                    response["protocol_violation"] = result.metadata["protocol_violation"]
-                    response["owed_blocks"] = owed
-                if result.metadata.get("repair_instruction"):
-                    response["repair_instruction"] = str(result.metadata["repair_instruction"])
-                if result.status == "repairable":
-                    # Cheap loop: same lease, same conversation, errors fed
-                    # back. Renewing keeps a long repair round from losing the
-                    # task it is in the middle of fixing.
-                    task["status"] = "repairing"
-                    self._renew_lease_locked(task)
-                    patch_rejected = bool(result.metadata.get("patch_rejected"))
-                    if not result.metadata.get("protocol_violation") and result.metadata.get("spends_repair", True):
-                        # A distinct rejected answer spends one repair; a
-                        # missing-block rejection is the ledger's business
-                        # and is neither budgeted nor cached -- its verdict
-                        # depends on what has been read since, not on the
-                        # candidate. A patch with no draft to go over spends
-                        # nothing either: it is told to send the whole answer.
-                        task["repair_attempts"] = int(task.get("repair_attempts", 0)) + 1
-                        if not (result.metadata.get("observed_dependent") or patch_rejected):
-                            # Same reason, for a verdict the validator drew
-                            # from `observed`: the identical answer may pass
-                            # once the read it lacked has happened. A patch
-                            # that could not be laid is judged against the
-                            # draft, not on its own.
-                            task.setdefault("submissions", {})[content_fingerprint] = _json_copy(
-                                response
-                            )
-                    # The harness reads this back when a tool-protocol session
-                    # ends without an accepted submit: the last rejected
-                    # output is what a replacement round reports. It is also
-                    # the draft the next patch lays over; a patch that could
-                    # not be laid leaves the one before it.
-                    if not patch_rejected:
-                        self._keep_draft(task, ledger, task_id=task_id, candidate=candidate)
-                    # After the content cache, which keeps no answer text (`forget_drafts`). A replay shows no
-                    # rows: the session can rebuild that whole from its draft and patch.
-                    response.update(merged)
-                    if merged and result.metadata.get("rows_to_fix"):
-                        response["rows_to_fix"] = str(result.metadata["rows_to_fix"])
-                else:
-                    # Expensive loop: the validator says repair will not help,
-                    # so the session is thrown away and the task re-queued for
-                    # a fresh full attempt. Bounded, because an unchanged input
-                    # would otherwise block forever at the same wall -- and a
-                    # blocked task with no exit parks every dependent worker.
-                    used = int(task.get("blocked_requeues", 0))
-                    if used < self.blocked_requeues:
-                        task["blocked_requeues"] = used + 1
-                        task["status"] = "queued"
-                        task["lease"] = None
-                        response["requeues_remaining"] = (
-                            self.blocked_requeues - task["blocked_requeues"]
-                        )
-                    else:
-                        task["status"] = "failed"
-                        task["lease"] = None
-                        response["status"] = "failed"
-                        response["requeues_remaining"] = 0
-                response.update(self._submit_budget(task))
-                self._ack_conversation(state, worker_id=worker_id, response=response)
-                self._record_request(
-                    state,
-                    request_id=request_id,
-                    operation="submit",
-                    response=response,
-                    fingerprint=fingerprint,
-                    task_id=task_id,
+                return self._reject_locked(
+                    state, task, result, task_id=task_id, worker_id=worker_id, request_id=request_id,
+                    fingerprint=fingerprint, content_fingerprint=content_fingerprint, candidate=candidate,
+                    ledger=ledger, owed=owed, merged=merged,
                 )
-                self._commit_state_locked(state)
-                return response
-
             return self._accept_locked(
                 state, task_id=task_id, worker_id=worker_id, request_id=request_id, fingerprint=fingerprint,
                 input_hash=input_hash, result=result,
             )
+
+    def _reject_locked(
+        self, state: dict[str, Any], task: dict[str, Any], result: ValidationResult, *, task_id: str, worker_id: str,
+        request_id: str, fingerprint: str, content_fingerprint: str, candidate: Any, ledger: dict[str, Any],
+        owed: Sequence[Mapping[str, Any]] = (), merged: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """A judged answer that did not pass (``result``): the repair round it opens, or the re-queue a `blocked`
+        verdict asks for, written and answered. ``merged`` marks a patch laid over the draft (`patch_merged`)."""
+
+        merged = dict(merged or {})
+        _set_validation_errors(task, result.errors)
+        response = {
+            "status": result.status,
+            "control_generation": int(state["control_generation"]) + 1,
+            **_errors_fields(result.errors),
+        }
+        if result.metadata.get("protocol_violation"):
+            response["protocol_violation"] = result.metadata["protocol_violation"]
+            response["owed_blocks"] = owed
+        if result.metadata.get("repair_instruction"):
+            response["repair_instruction"] = str(result.metadata["repair_instruction"])
+        if result.status == "repairable":
+            # Cheap loop: same lease, same conversation, errors fed
+            # back. Renewing keeps a long repair round from losing the
+            # task it is in the middle of fixing.
+            task["status"] = "repairing"
+            self._renew_lease_locked(task)
+            patch_rejected = bool(result.metadata.get("patch_rejected"))
+            if not result.metadata.get("protocol_violation") and result.metadata.get("spends_repair", True):
+                # A distinct rejected answer spends one repair; a
+                # missing-block rejection is the ledger's business
+                # and is neither budgeted nor cached -- its verdict
+                # depends on what has been read since, not on the
+                # candidate. A patch with no draft to go over spends
+                # nothing either: it is told to send the whole answer.
+                task["repair_attempts"] = int(task.get("repair_attempts", 0)) + 1
+                if not (result.metadata.get("observed_dependent") or patch_rejected):
+                    # Same reason, for a verdict the validator drew
+                    # from `observed`: the identical answer may pass
+                    # once the read it lacked has happened. A patch
+                    # that could not be laid is judged against the
+                    # draft, not on its own.
+                    task.setdefault("submissions", {})[content_fingerprint] = _json_copy(
+                        response
+                    )
+            # The harness reads this back when a tool-protocol session
+            # ends without an accepted submit: the last rejected
+            # output is what a replacement round reports. It is also
+            # the draft the next patch lays over; a patch that could
+            # not be laid leaves the one before it.
+            if not patch_rejected:
+                self._keep_draft(task, ledger, task_id=task_id, candidate=candidate)
+            # After the content cache, which keeps no answer text (`forget_drafts`). A replay shows no
+            # rows: the session can rebuild that whole from its draft and patch.
+            response.update(merged)
+            if merged and result.metadata.get("rows_to_fix"):
+                response["rows_to_fix"] = str(result.metadata["rows_to_fix"])
+        else:
+            # Expensive loop: the validator says repair will not help,
+            # so the session is thrown away and the task re-queued for
+            # a fresh full attempt. Bounded, because an unchanged input
+            # would otherwise block forever at the same wall -- and a
+            # blocked task with no exit parks every dependent worker.
+            used = int(task.get("blocked_requeues", 0))
+            if used < self.blocked_requeues:
+                task["blocked_requeues"] = used + 1
+                task["status"] = "queued"
+                task["lease"] = None
+                response["requeues_remaining"] = (
+                    self.blocked_requeues - task["blocked_requeues"]
+                )
+            else:
+                task["status"] = "failed"
+                task["lease"] = None
+                response["status"] = "failed"
+                response["requeues_remaining"] = 0
+        response.update(self._submit_budget(task))
+        self._ack_conversation(state, worker_id=worker_id, response=response)
+        self._record_request(
+            state,
+            request_id=request_id,
+            operation="submit",
+            response=response,
+            fingerprint=fingerprint,
+            task_id=task_id,
+        )
+        self._commit_state_locked(state)
+        return response
 
     def accept_session_text(
         self,
@@ -3283,9 +3350,15 @@ class AgentTaskRuntime:
         no-op `accept` validator any text passes, as any submit would: the caller's own parse is then the check
         (the preparation task's, with its parse retries). A pass is
         the session's answer: accepted (``accepted_via`` = "session_text"), or kept as the draft owing its
-        proofread turn when the validator asks for one. Anything else changes nothing -- no budget spent,
-        no draft kept -- and comes back as ``{"status": ..., "validation_errors": [...]}`` for the caller's
-        premature-stop path. A session that submitted is past this: its runtime state is the answer.
+        proofread turn when the validator asks for one. A text with small errors -- the validator's rejection
+        asks for a patch over it (``metadata.patch_repair``: the correction window's or the speaker judge's
+        `repair_base` gave a base), and a repair round is left -- is a submitted answer that was rejected: it is
+        the first rejected answer, opening repair round 1, the text kept as the draft the patch lays over and in the content cache, and the reply
+        is the rejected submit's (`_reject_locked`) marked ``session_text_rejected``, for the caller to hand the
+        session (owner 2026-12-06). A rejection that wants the whole answer again is not a small error, whatever
+        instruction it carries. Anything else changes nothing -- no budget spent, no draft kept -- and comes
+        back as ``{"status": ..., "validation_errors": [...]}`` for the caller's premature-stop path. A session
+        that submitted is past this: its runtime state is the answer.
         """
 
         fingerprint = _sha256_text(_stable_json({
@@ -3308,10 +3381,11 @@ class AgentTaskRuntime:
             if owed:
                 return {
                     "status": "repairable",
-                    "validation_errors": [
-                        f"required block {block['kind']} ({block['digest']}) was never read in this context"
+                    **_errors_fields([
+                        coded("missing_required_block",
+                              f"required block {block['kind']} ({block['digest']}) was never read in this context")
                         for block in owed
-                    ],
+                    ]),
                 }
             validator = self._validators.get(task["spec"]["validator_id"])
             if validator is None:
@@ -3319,8 +3393,18 @@ class AgentTaskRuntime:
             manifest = self._read_ref(task["manifest_ref"])
             view = self.validator_view(json.loads(manifest), ledger)
             result = validator(candidate, view).normalized()
+            if (result.status == "repairable" and result.metadata.get("patch_repair")
+                    and self._max_repair_attempts(task) > int(task.get("repair_attempts", 0))):
+                # (only with a repair round left to answer it in: as a submit, it would be the budget's last word)
+                task["judged_kb_reads"] = view["observed"]["kb_reads"]
+                return {**self._reject_locked(
+                    state, task, result, task_id=task_id, worker_id=worker_id, request_id=request_id,
+                    fingerprint=fingerprint,
+                    content_fingerprint=_content_fingerprint(task_id, lease_generation, input_hash, candidate),
+                    candidate=candidate, ledger=ledger,
+                ), "session_text_rejected": True}
             if result.status != "accepted":
-                return {"status": result.status, "validation_errors": list(result.errors)}
+                return {"status": result.status, **_errors_fields(result.errors)}
             task["judged_kb_reads"] = view["observed"]["kb_reads"]
             opening = getattr(validator, "proofread_opening", None)
             instruction = opening(result.artifact, json.loads(manifest)) if opening else None
@@ -3356,7 +3440,7 @@ class AgentTaskRuntime:
         artifact_ref = self._reference(artifact_path, artifact_text)
         target_task["status"] = "accepted"
         target_task["lease"] = None
-        target_task["validation_errors"] = []
+        _set_validation_errors(target_task, [])
         target_task["accepted_artifact_ref"] = artifact_ref
         # The lease goes with the accept; who did it stays for the record.
         target_task["accepted_by"] = worker_id
@@ -3408,7 +3492,7 @@ class AgentTaskRuntime:
 
         task["proofread"] = {"state": "owed", "round": 0, "draft": draft}
         task["last_candidate"] = draft
-        task["validation_errors"] = []
+        _set_validation_errors(task, [])
         return self._proofread_response_locked(state, task, task_id=task_id, worker_id=worker_id,
                                                request_id=request_id, fingerprint=fingerprint, errors=(),
                                                instruction=instruction)
@@ -3424,7 +3508,7 @@ class AgentTaskRuntime:
         task["submit_count"] = int(task.get("submit_count", 0)) + 1
         if task["submit_count"] > self._submit_budget(task)["max_submits"]:
             step = ProofreadStep(text=proofread["draft"], record={
-                "status": "fallback", "errors": ["submit cap reached during the proofread turn"]})
+                "status": "fallback", "errors": [coded("submit_cap", "submit cap reached during the proofread turn")]})
         else:
             answer = getattr(self._validators.get(task["spec"]["validator_id"]), "proofread_answer", None)
             if answer is None:
@@ -3433,7 +3517,7 @@ class AgentTaskRuntime:
                           json.loads(self._read_ref(task["manifest_ref"])))
         if step.repair:
             proofread["round"] = int(proofread["round"]) + 1
-            task["validation_errors"] = list(step.errors)
+            _set_validation_errors(task, step.errors)
             return self._proofread_response_locked(state, task, task_id=task_id, worker_id=worker_id,
                                                    request_id=request_id, fingerprint=fingerprint,
                                                    errors=step.errors, instruction=step.repair)
@@ -3456,7 +3540,7 @@ class AgentTaskRuntime:
         response = {
             "status": "repairable",
             "control_generation": int(state["control_generation"]) + 1,
-            "validation_errors": list(errors),
+            **_errors_fields(errors),
             "repair_instruction": instruction,
             "proofread": True,
             **self._submit_budget(task),

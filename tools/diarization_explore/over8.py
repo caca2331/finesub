@@ -204,7 +204,7 @@ def diarizen_handle():
 
 def local_from_tracks(binary20, window, step):
     """(chunks, frames_per_chunk, tracks) windows cut from a whole-file 20 ms 0/1 map."""
-    from finesub.speech.diarization import diarizen_assemble as da
+    from finesub.speech.diarization import chunk_assemble as da
 
     per_chunk = int(round(window / da.FRAME_STEP))
     total = binary20.shape[0]
@@ -222,15 +222,15 @@ def embed_local(wave, local, window, step, batch=16, prod=False):
     """(chunks, tracks, dim) WeSpeaker embeddings; NaN where a track is silent in the window.
 
     ⚠ The default is the FAST setting every reported vbx number used: batch 16, TF32 left on.
-    `prod` switches to what `diarizen_embed.embed` ships (batch 2, TF32 off) -- the chain turns
+    `prod` switches to what `speaker_embed.embed` ships (batch 2, TF32 off) -- the chain turns
     last-bit differences into label flips (findings 5.2), so an integration must re-measure.
     """
     import contextlib
 
     import torch
-    from finesub.speech.diarization import diarizen_embed as de
-    from finesub.speech.diarization.diarizen_features import compute_fbank
-    from finesub.speech.diarization.diarizen_runtime import jit_fusion_disabled, loaded_model, tf32_disabled
+    from finesub.speech.diarization import speaker_embed as de
+    from finesub.speech.diarization.speaker_fbank import compute_fbank
+    from finesub.speech.diarization.ts_runtime import jit_fusion_disabled, loaded_model, tf32_disabled
 
     if prod:
         batch = de.EMBEDDING_BATCH_SIZE
@@ -261,16 +261,16 @@ def embed_local(wave, local, window, step, batch=16, prod=False):
 
 
 def method_vbx(ident, probs, wave, window=16.0, step=1.6, ahc=None, fa=None, fb=None, prod=0.0, **_):
-    from finesub.speech.diarization import diarizen_assemble as da
-    from finesub.speech.diarization import diarizen_cluster as dc
+    from finesub.speech.diarization import chunk_assemble as da
+    from finesub.speech.diarization import vbx_cluster as dc
     from finesub.speech.diarization import diarizen_runner as dr
 
-    from finesub.speech.diarization import diarizen_embed as de
+    from finesub.speech.diarization import speaker_embed as de
 
     frames20 = int(np.ceil(len(wave) / SR / da.FRAME_STEP))
     binary20 = smoothed_raster(probs, 0.01, da.FRAME_STEP, frames20)
     local = local_from_tracks(binary20, window, step)
-    # assemble and chunk_masks read the window geometry from their module globals. diarizen_embed's
+    # assemble and chunk_masks read the window geometry from their module globals. speaker_embed's
     # SEGMENTATION_STEP_RATIO is left alone on purpose: embed_local passes step_size to crop_chunk itself.
     saved = dr.SEGMENTATION_DURATION, dr.SEGMENTATION_STEP_RATIO
     try:
@@ -291,7 +291,7 @@ class Embedder:
 
     def __init__(self):
         import contextlib
-        from finesub.speech.diarization.diarizen_runtime import jit_fusion_disabled, loaded_model
+        from finesub.speech.diarization.ts_runtime import jit_fusion_disabled, loaded_model
 
         self.stack = contextlib.ExitStack()
         self.model = self.stack.enter_context(loaded_model(diarizen_handle() / "diarizen_embedding.ts", "cuda"))
@@ -315,7 +315,7 @@ class Embedder:
     def raw(self, wave, mask10, *, window=16.0, min_active=1.6):
         """(n, dim) raw embeddings, one per 16 s chunk with enough clean speech, or None."""
         import torch
-        from finesub.speech.diarization.diarizen_features import compute_fbank
+        from finesub.speech.diarization.speaker_fbank import compute_fbank
 
         per = int(window * 100)
         vectors = []
@@ -331,7 +331,7 @@ class Embedder:
                 even = m[: (min(len(m), 2 * len(weights)) // 2) * 2]
                 m20 = even.reshape(-1, 2).max(axis=1)
                 weights[:len(m20)] = m20
-                # (batch, channel, samples), as `diarizen_embed.embed` stacks its crops.
+                # (batch, channel, samples), as `speaker_embed.embed` stacks its crops.
                 v = self.model(compute_fbank(torch.from_numpy(piece)[None, None].cuda()),
                                torch.from_numpy(weights)[None].cuda()).cpu().numpy()[0]
                 if np.all(np.isfinite(v)):
@@ -342,7 +342,7 @@ class Embedder:
 def plda_space():
     """Raw WeSpeaker vectors -> DiariZen's PLDA features (the space findings 8 measured distances in)."""
     if "plda" not in _EMBED:
-        from finesub.speech.diarization import diarizen_cluster as dc
+        from finesub.speech.diarization import vbx_cluster as dc
         xvec_tf, plda_tf, _ = dc.load_plda(diarizen_handle() / "plda")
         _EMBED["plda"] = lambda raw: plda_tf(xvec_tf(raw), lda_dim=dc.LDA_DIM)
     return _EMBED["plda"]

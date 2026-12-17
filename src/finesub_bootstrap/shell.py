@@ -32,7 +32,7 @@ import subprocess
 import sys
 import time
 
-from finesub_bootstrap import artifacts, task_index, task_output
+from finesub_bootstrap import addons, artifacts, task_index, task_output
 from finesub_bootstrap.capabilities import (
     _run_properties,
     capabilities_from_arguments,
@@ -52,11 +52,6 @@ from finesub_bootstrap.fsops import (
     replace_path,
 )
 from finesub_bootstrap.locks import (
-    AGENT_ACTIVITY_ROOT_VARIABLE,
-    AGENT_CAPSULE_ROOT_VARIABLE,
-    AGENT_IDENTITY_ANCHOR_VARIABLE,
-    AGENT_LOCATOR_KIND_MANAGED,
-    AGENT_LOCATOR_KIND_VARIABLE,
     LockUnavailable,
     active_run_count,
     activity_is_idle,
@@ -73,6 +68,7 @@ from finesub_bootstrap.locks import (
 )
 from finesub_bootstrap import runtime_health, secrets
 from finesub_bootstrap.migrations import apply_pending
+from finesub_bootstrap.processes import no_window
 from finesub_bootstrap.paths import (
     BIG_DATA_NAMES,
     AppPaths,
@@ -81,6 +77,7 @@ from finesub_bootstrap.paths import (
     is_store,
     load_app_paths,
     looks_like_store,
+    SHELL_VERSION_ENV,
     record_big_data,
     recorded_big_data,
 )
@@ -100,7 +97,7 @@ _PROVISIONING_HINT = "Run `finesub setup` to provision what is missing."
 #: Where the source install is documented. A CLI user installed from PyPI and
 #: has no checkout, so the way out has to be a URL, not a repo-relative path.
 REPO_INSTALL_DOC = (
-    "https://github.com/caca2331/finesub/blob/main/docs/manual/repo-install.md"
+    "https://github.com/caca2331/finesub/blob/main/docs/manual/guide/source-install.md"
 )
 
 #: How the platforms that the managed runtime does not provision are named in
@@ -201,6 +198,8 @@ class Command:
 #: at that moment and nowhere earlier -- `test_shell_commands` asserts this one
 #: is importable for the same reason it asserts the table's.
 PIPELINE_MODULE = "finesub.pipeline"
+#: Runs `finesub knowledge ...`; its `glossary fetch` is what installs the kb-phonetic add-on (`addons`).
+KNOWLEDGE_MODULE = "finesub.llm.knowledge"
 
 # `batch` is deliberately absent: the bare form takes any number of sources
 # (and --manifest), so a separate subcommand would only restate a distinction
@@ -286,7 +285,7 @@ COMMANDS: tuple[Command, ...] = (
                 "finesub knowledge <subcommand>",
                 "Read and edit the knowledge base",
             ),
-            ("", "(show, log, edit, new, ingest, ...)"),
+            ("", "(show, log, edit, ingest, report, ...)"),
         ),
     ),
     Command(
@@ -310,6 +309,29 @@ COMMANDS: tuple[Command, ...] = (
                 "Exchange entries with a shared",
             ),
             ("", "server (mark, push, pull, ...)"),
+        ),
+    ),
+    Command(
+        name="side-tracks",
+        runtime_module="finesub.llm.side_tracks",
+        help=(
+            (
+                "finesub side-tracks add <file> <source>",
+                "Build a side-track file for",
+            ),
+            ("", "--side-track from a work's subtitles"),
+            ("", "or a stream's chat"),
+        ),
+    ),
+    Command(
+        name="telemetry",
+        method="telemetry",
+        help=(
+            (
+                "finesub telemetry [status|on|off|show|send|reset-id]",
+                "Anonymous usage data: what would be",
+            ),
+            ("", "sent, send it now, or switch it off"),
         ),
     ),
     Command(
@@ -364,6 +386,11 @@ COMMANDS_BY_NAME = {command.name: command for command in COMMANDS}
 #: a moved module leaves the string pointing at nothing and nothing fails until
 #: someone runs the command.
 AGENT_CLEANUP_MODULE = "finesub.llm.agent.agent_cleanup"
+#: `telemetry` runs on this interpreter too, for the same reason: switching it
+#: off must work with no runtime, and must not install one.
+TELEMETRY_MODULE = "finesub.telemetry"
+#: `doctor`'s telemetry line comes from a subprocess: this package may not import `finesub`.
+TELEMETRY_STATUS_TIMEOUT_SECONDS = 10
 
 #: The default branch: anything that is not a subcommand is a pipeline run.
 #: Listed first in help, and deliberately not a `Command` -- there is no name
@@ -470,9 +497,7 @@ def _stale_note(match: Mapping[str, object] | None) -> str:
 def _flag_value(arguments: Sequence[str], *names: str) -> str | None:
     """The value of `--flag value` or `--flag=value`, last occurrence winning.
 
-    Reads only the flags it is asked about. The task-history adapter below
-    mirrors the TaskRequest-compatible subset of the pipeline parser; its
-    schema round-trip test is the guard against that table drifting silently.
+    Reads only the flags it is asked about.
     """
 
     found: str | None = None
@@ -491,9 +516,10 @@ def _boolean_flag(
     *,
     enabled: tuple[str, ...],
     disabled: tuple[str, ...],
-    default: bool,
-) -> bool:
-    value = default
+) -> bool | None:
+    """The last of ``enabled`` / ``disabled`` given, or None when neither is."""
+
+    value = None
     for argument in arguments:
         if argument in enabled:
             value = True
@@ -513,36 +539,43 @@ def _choice_flag(
     arguments: Sequence[str],
     name: str,
     choices: tuple[str, ...],
-    default: str,
-) -> str:
-    value = _flag_value(arguments, name)
-    return value if value in choices else default
+    *,
+    any_case: bool = False,
+) -> str | None:
+    """The flag's value when it is one of ``choices``; None when absent or not one of them. ``any_case`` for a
+    flag the backend reads in any case (``--device``): the value is recorded lower-cased."""
+
+    value = _flag_value(arguments, name) or ""
+    if any_case:
+        value = value.strip().lower()
+    return value if value in choices else None
 
 
 def _number_flag(
     arguments: Sequence[str],
     name: str,
     *,
-    default: float | None,
     minimum: float | None = None,
     maximum: float | None = None,
     strictly_positive: bool = False,
 ) -> float | None:
+    """The flag's value as a number within the bounds; None when absent or outside them."""
+
     value = _flag_value(arguments, name)
     if value is None:
-        return default
+        return None
     try:
         number = float(value)
     except ValueError:
-        return default
+        return None
     if not math.isfinite(number):
-        return default
+        return None
     if strictly_positive and number <= 0:
-        return default
+        return None
     if minimum is not None and number < minimum:
-        return default
+        return None
     if maximum is not None and number > maximum:
-        return default
+        return None
     return number
 
 
@@ -550,14 +583,17 @@ def _integer_choice_flag(
     arguments: Sequence[str],
     name: str,
     choices: tuple[int, ...],
-    default: int,
-) -> int:
+) -> int | None:
+    """The flag's value when it is one of ``choices``; None when absent or not one of them."""
+
     value = _flag_value(arguments, name)
+    if value is None:
+        return None
     try:
-        number = int(value) if value is not None else default
+        number = int(value)
     except ValueError:
-        return default
-    return number if number in choices else default
+        return None
+    return number if number in choices else None
 
 
 #: The tier names, spelled out because this module is stdlib-only and cannot
@@ -567,19 +603,14 @@ def _integer_choice_flag(
 GPU_TIERS = ("entry", "standard", "high")
 
 
-def _gpu_tier_flag(arguments: Sequence[str]) -> str:
-    """`--gpu-tier` for the packaged front ends: a tier name, or `auto`.
-
-    The default is deliberately not a tier: `auto` is passed through so the
-    backend resolves it, and the recorded request then says `auto` rather than
-    claiming a tier the run never used -- a rerun continues from that record.
-    """
+def _gpu_tier_flag(arguments: Sequence[str]) -> str | None:
+    """`--gpu-tier` as given: a tier name or `auto`; None when absent or neither."""
 
     value = _flag_value(arguments, "--gpu-tier")
     if value is None:
-        return "auto"
+        return None
     name = value.strip().lower()
-    return name if name in GPU_TIERS else "auto"
+    return name if name in (*GPU_TIERS, "auto") else None
 
 
 def system_tool(resource_id: str):
@@ -652,12 +683,13 @@ class Shell:
 
     # -- subcommands ----------------------------------------------------
 
-    def agent_clean(self, arguments: Sequence[str]) -> int:
-        """Run evidence cleanup on this thin CLI's own interpreter.
+    def _own_interpreter_environment(self) -> dict[str, str]:
+        """The environment for a module run on this thin CLI's interpreter.
 
-        This intentionally bypasses ``run_in_runtime``: cleanup must remain
-        available when the managed runtime is absent or damaged and must not
-        trigger provisioning merely to delete retained text evidence.
+        The app's sources on the path, and the same location variables the
+        pipeline gets (`shared_environment_overrides`): without them a custom
+        FINESUB_HOME would leave the module reading another `config.toml` and
+        another telemetry directory than the runs it describes.
         """
 
         source_paths = [str(self.runtime.app_source), str(self.runtime.app_source / "src")]
@@ -666,20 +698,52 @@ class Shell:
             source_paths.append(existing)
         environment = os.environ.copy()
         environment["PYTHONPATH"] = os.pathsep.join(source_paths)
-        environment.update(
-            {
-                AGENT_CAPSULE_ROOT_VARIABLE: str(self.paths.agent_capsules),
-                AGENT_ACTIVITY_ROOT_VARIABLE: str(self.paths.user_data),
-                AGENT_IDENTITY_ANCHOR_VARIABLE: str(self.paths.user_data),
-                AGENT_LOCATOR_KIND_VARIABLE: AGENT_LOCATOR_KIND_MANAGED,
-            }
-        )
+        environment.update(shared_environment_overrides(self.paths))
+        environment[SHELL_VERSION_ENV] = self.version
+        return environment
+
+    def agent_clean(self, arguments: Sequence[str]) -> int:
+        """Run evidence cleanup on this thin CLI's own interpreter.
+
+        This intentionally bypasses ``run_in_runtime``: cleanup must remain
+        available when the managed runtime is absent or damaged and must not
+        trigger provisioning merely to delete retained text evidence.
+        """
+
         return subprocess.run(
             [sys.executable, "-m", AGENT_CLEANUP_MODULE, *arguments],
             cwd=self.runtime.app_source,
-            env=environment,
+            env=self._own_interpreter_environment(),
             check=False,
         ).returncode
+
+    def telemetry(self, arguments: Sequence[str]) -> int:
+        """`finesub telemetry ...` on this interpreter, like `agent_clean`: no runtime needed, none installed."""
+
+        return subprocess.run(
+            [sys.executable, "-m", TELEMETRY_MODULE, *arguments],
+            cwd=self.runtime.app_source,
+            env=self._own_interpreter_environment(),
+            check=False,
+        ).returncode
+
+    def _telemetry_report(self) -> str:
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-m", TELEMETRY_MODULE, "status", "--one-line"],
+                cwd=self.runtime.app_source,
+                env=self._own_interpreter_environment(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=TELEMETRY_STATUS_TIMEOUT_SECONDS,
+                check=False,
+                creationflags=no_window(),
+            )
+        except Exception as error:  # A diagnostic must not crash on its subject.
+            return f"unknown ({type(error).__name__})"
+        line = completed.stdout.strip().splitlines()
+        return line[-1] if completed.returncode == 0 and line else "unknown"
 
     def setup(self, arguments: Sequence[str] = ()) -> int:
         """Provision this install, or -- with `--dirs-only` -- just place it.
@@ -871,6 +935,7 @@ class Shell:
             print(line)
         print(f"download     {self._download_route_report()}")
         print(f"env-keys     {self._env_keys_report()}")
+        print(f"telemetry    {self._telemetry_report()}")
         for resource_id, note in (
             ("ffmpeg", ""),
             ("git", "optional: no longer used (knowledge base is SQLite)"),
@@ -878,6 +943,8 @@ class Shell:
             ("tokcount", "optional: offline token counting for the LLM layer"),
         ):
             print(f"{resource_id:<12} {self._tool_report(resource_id, note)}")
+        for addon in addons.ADDONS:
+            print(f"{addon.id:<12} {self._addon_report(addon)}")
         # Only ffmpeg and the runtime gate an ordinary run; the on-demand tools
         # are reported for diagnosis, not counted as failures.
         ready = (
@@ -1124,8 +1191,8 @@ class Shell:
                 except OSError as error:
                     failures.append(f"{target}: {error}")
             if purge_big_data:
-                # agy registered projects inside the capsule store and has no
-                # unregister command; sweep its records for that directory.
+                # FineSub up to 0.7.3 registered agy projects inside the capsule
+                # store, and agy has no unregister command; sweep those records.
                 for record in remove_project_records_under([self.paths.agent_capsules]):
                     print(f"removed agy project record {record}")
         # The activity gate itself lives in user-data and cannot be removed on
@@ -1678,25 +1745,20 @@ class Shell:
     def _recorded_request(plan: "_RunPlan") -> dict[str, object]:
         """The CLI settings this run was given, for a later reader.
 
-        Two kinds of field. The five LLM correction switches
-        (``llm_media`` / ``llm_retrieval`` / ``llm_difficulty`` /
-        ``llm_continuity`` / ``knowledge``) are written only when given on the
-        command line: an unset one is filled by the active LLM preset, which
-        this package cannot read (it may not import the main package), so a
-        mirrored default would record a value the run did not use. What the
-        run really used is in the correction task's ``resolved-switches.json``,
-        which ``resolved_switches`` points at -- absent when the run never
-        reached the correction task (owner 2026-09-30: look after downstream
-        readers, not the retired desktop's).
+        Two fields are always written because something reads them back: ``input`` (``task_index``'s
+        ``_same_source`` recognises a source by it) and ``output`` (a continued task keeps its file names by it,
+        ``_task_stem``; ``task_index`` maps its path when the tasks root moves). ``resolved_switches`` points
+        at the correction task's ``resolved-switches.json``, what the run really resolved its LLM switches to
+        (absent when the run never reached the correction task).
 
-        Every other field is still written in full with the pipeline's own
-        default, a choice made for the 0.4.x desktop's retries; whether those
-        go explicit-only too is an open followup.
+        Every other field is written only when given on the command line, as typed (a value the flag would
+        refuse is left out): an unset setting is the pipeline's or the active LLM preset's to fill, which this
+        package cannot read (it may not import the main package), so a mirrored default would record a value
+        the run may not have used. Filling them all in was for the retired 0.4.x desktop's retries (owner
+        2026-09-30: look after downstream readers, not the retired desktop's).
         """
 
         arguments = plan.arguments
-        language = _flag_value(arguments, "--language")
-        model_name = _flag_value(arguments, "--model") or "large-v3-turbo"
         extra_info = (_flag_value(arguments, "--extra-info") or "").strip()
         extra_info_file = _flag_value(arguments, "--extra-info-file")
         if extra_info_file:
@@ -1712,70 +1774,43 @@ class Shell:
             extra_info = "\n".join(
                 part for part in (extra_info, file_info) if part
             )
-
-        switches = {
-            key: value
-            for key, value in (
-                ("llm_media", _flag_value(arguments, "--llm-media")),
-                ("llm_retrieval", _flag_value(arguments, "--llm-retrieval")),
-                ("llm_difficulty", _flag_value(arguments, "--llm-difficulty")),
-                ("llm_continuity", _flag_value(arguments, "--llm-continuity")),
-                ("knowledge", _flag_value(arguments, "--knowledge")),
-                ("llm_parallel_windows", _int_or_raw(_flag_value(arguments, "--llm-parallel-windows"))),
-                ("llm_preset", _flag_value(arguments, "--llm-preset")),
-            )
-            if value
-        }
         artifact_dir = _flag_value(arguments, "--task-artifact-dir")
         resolved_switches = (
             Path(artifact_dir).expanduser().resolve()
             if artifact_dir
             else artifacts.artifact_directory(plan.output)
         ) / artifacts.RESOLVED_SWITCHES_FILENAME
-
+        given = (
+            ("name", plan.recorded_name),
+            ("stage", _flag_value(arguments, "--stage")),
+            ("model_name", _flag_value(arguments, "--model")),
+            ("device", _choice_flag(arguments, "--device", ("cuda", "cpu", "xpu"), any_case=True)),
+            ("language", _flag_value(arguments, "--language")),
+            ("gpu_tier", _gpu_tier_flag(arguments)),
+            ("word", _boolean_flag(arguments, enabled=("--word", "-w"), disabled=("--no-word",))),
+            ("asr_stabilize_profile",
+             _integer_choice_flag(arguments, "--asr-stabilize-profile", (-1, 0, 1, 2))),
+            ("split_length_scale",
+             _number_flag(arguments, "--split-length-scale", minimum=0.6, maximum=1.6)),
+            ("llm_media", _flag_value(arguments, "--llm-media")),
+            ("llm_retrieval", _flag_value(arguments, "--llm-retrieval")),
+            ("llm_difficulty", _flag_value(arguments, "--llm-difficulty")),
+            ("llm_continuity", _flag_value(arguments, "--llm-continuity")),
+            ("knowledge", _flag_value(arguments, "--knowledge")),
+            ("llm_parallel_windows", _int_or_raw(_flag_value(arguments, "--llm-parallel-windows"))),
+            ("llm_preset", _flag_value(arguments, "--llm-preset")),
+            ("llm_fast", _choice_flag(arguments, "--llm-fast", ("auto", "on", "off"))),
+            ("llm_output_scale", _number_flag(arguments, "--llm-output-scale", strictly_positive=True)),
+            ("extra_info", extra_info),
+            ("extra_style", _flag_value(arguments, "--extra-style")),
+            ("postprocess_profile",
+             _integer_choice_flag(arguments, "--postprocess-profile", (-1, 0, 1, 2, 3, 4))),
+        )
         return {
             "input": task_index.canonical_source(plan.source),
             "output": str(plan.output),
-            "name": plan.recorded_name,
-            "stage": plan.stage,
-            "model_name": model_name,
-            "device": _choice_flag(
-                arguments, "--device", ("cuda", "cpu", "xpu"), "cuda"
-            ),
-            "language": language,
-            "gpu_tier": _gpu_tier_flag(arguments),
-            "word": _boolean_flag(
-                arguments,
-                enabled=("--word", "-w"),
-                disabled=("--no-word",),
-                default=False,
-            ),
-            "asr_stabilize_profile": _integer_choice_flag(
-                arguments, "--asr-stabilize-profile", (-1, 0, 1, 2), 0
-            ),
-            "split_length_scale": _number_flag(
-                arguments,
-                "--split-length-scale",
-                default=None,
-                minimum=0.6,
-                maximum=1.6,
-            ),
-            **switches,
             "resolved_switches": str(resolved_switches),
-            "llm_fast": _choice_flag(
-                arguments, "--llm-fast", ("auto", "on", "off"), "auto"
-            ),
-            "llm_output_scale": _number_flag(
-                arguments,
-                "--llm-output-scale",
-                default=1.0,
-                strictly_positive=True,
-            ),
-            "extra_info": extra_info,
-            "extra_style": _flag_value(arguments, "--extra-style") or "",
-            "postprocess_profile": _integer_choice_flag(
-                arguments, "--postprocess-profile", (-1, 0, 1, 2, 3, 4), 0
-            ),
+            **{key: value for key, value in given if value is not None and value != ""},
         }
 
     def _record_run(self, plan: "_RunPlan", *, state: str) -> None:
@@ -1784,9 +1819,9 @@ class Shell:
         Never fatal: a record we could not save must not change what actually
         happened.
 
-        The request is what ``_recorded_request`` describes: the LLM switches
-        as given plus a pointer to what the run resolved them to, and every
-        other setting with its default filled in.
+        The request is what ``_recorded_request`` describes: the source and
+        output, a pointer to what the run resolved its LLM switches to, and
+        every other setting only when given on the command line.
         """
 
         now = time.time()
@@ -1903,16 +1938,20 @@ class Shell:
         self.ensure_ready(transcription=module == PIPELINE_MODULE)
         self._ensure_capabilities(arguments)
         self._prefer_capabilities(arguments)
+        fetching_a_glossary = module == KNOWLEDGE_MODULE and _fetches_a_glossary(arguments)
+        # A glossary fetch installs the add-on once it succeeds; mending it first too would try twice.
+        addon_python_path = self._keep_addons_current(mend=not fetching_a_glossary)
         context = self.runtime.worker_context(
             ffmpeg_bin=self.tool_directory("ffmpeg", "ffmpeg.exe"),
             extra_env={
                 **shared_environment_overrides(self.paths),
+                SHELL_VERSION_ENV: self.version,
                 **token_counter_overrides(
                     lambda: self.tool_file("tokcount", "tokcount.exe")
                 ),
             },
             extra_path_dirs=self._git_path_dirs(),
-            extra_python_path=self._yt_dlp_python_path(),
+            extra_python_path=[*self._yt_dlp_python_path(), *addon_python_path],
         )
         environment = os.environ.copy()
         environment.update(context.environment)
@@ -1935,6 +1974,8 @@ class Shell:
         # A run that finished everything anyway is a completed run.
         if interrupted and status != 0:
             raise RunInterrupted(status)
+        if status == 0 and fetching_a_glossary:
+            self._ensure_addon(addons.KB_PHONETIC)
         return status
 
     # -- provisioning ---------------------------------------------------
@@ -1969,8 +2010,7 @@ class Shell:
         # data in, and it leaves a user who moved their store room to
         # re-register it before we start downloading a second copy.
         ensure_store(self.paths, log=_print_log)
-        if self._tool_state("ffmpeg") != "ready":
-            self._ensure_resource("ffmpeg", "every run decodes media")
+        self._ensure_resource("ffmpeg", "every run decodes media")
         if not runtime:
             return True
         return self._ensure_runtime(explicit=explicit, transcription=transcription)
@@ -2160,6 +2200,7 @@ class Shell:
         if self._system_tool(resource_id) is not None:
             return
         if self.resources.status(resource_id).state == "ready":
+            self.resources.prune_other_versions(resource_id)
             return
         print(
             f"{resource_id} is missing ({reason}); downloading it now.",
@@ -2185,7 +2226,10 @@ class Shell:
         for resource_id in preferred_capabilities_from_arguments(list(arguments)):
             if self._system_tool(resource_id) is not None:
                 continue
-            if self.resources.status(resource_id).usable:
+            status = self.resources.status(resource_id)
+            if status.state == "ready":
+                self.resources.prune_other_versions(resource_id)
+            if status.usable:
                 continue
             print(
                 f"{resource_id} is missing "
@@ -2243,11 +2287,74 @@ class Shell:
         directory = self.tool_directory("git", "git.exe")
         return [directory] if directory is not None else []
 
+    def _ensure_addon(self, addon: addons.Addon) -> None:
+        """Install ``addon`` unless it is there already; a failure is a warning, never the command's failure."""
+
+        if self.runtime.development_python is not None or addons.state(self.paths, addon) == "ready":
+            return
+        print(
+            f"{addon.purpose}要读音库 {addon.id}（下载{addon.download_size}，装好{addon.installed_size}，"
+            "只装一次，放在运行环境旁边）；正在安装。",
+            file=sys.stderr,
+        )
+        if self._install_addon(addon):
+            print(f"{addon.id} 装好了。", file=sys.stderr)
+
+    def _keep_addons_current(self, *, mend: bool = True) -> list:
+        """Reinstall an add-on someone installed once that no longer matches its lock or lost files, and return the
+        import roots of the `ready` ones for the worker's PYTHONPATH.
+
+        Installed once means chosen: the same answer as the runtime's own repair, under the same
+        `[runtime] auto_repair`. Until it is current it stays off the worker's path. ``mend`` False: the command
+        installs it itself afterwards (`glossary fetch`). A checkout runs on the developer's own Python, where an
+        extra is `pip install -e ".[kb-phonetic]"`: nothing here.
+        """
+
+        if self.runtime.development_python is not None:
+            return []
+        ready = []
+        for addon in addons.ADDONS:
+            state = addons.state(self.paths, addon)
+            if state == "ready":
+                ready.append(addons.root(self.paths, addon))
+                continue
+            if state == "absent" or not mend:
+                continue
+            why = "FineSub 升级后它的依赖变了" if state == "outdated" else "它的文件缺失或与安装时不同"
+            if not self._runtime_settings().auto_repair:
+                print(
+                    f"Warning: 读音库 {addon.id}：{why}，这次不用它（{addon.purpose}只有原样写出的候选）。"
+                    f"自动重装已关闭（[runtime] auto_repair = false）；要重装请重跑 {_ADDON_RETRY}。",
+                    file=sys.stderr,
+                )
+                continue
+            print(f"读音库 {addon.id}：{why}，正在重装（下载{addon.download_size}）。", file=sys.stderr)
+            if self._install_addon(addon):
+                ready.append(addons.root(self.paths, addon))
+        return ready
+
+    def _install_addon(self, addon: addons.Addon) -> bool:
+        try:
+            addons.install(self.runtime, addon, log=_print_log)
+        except (RuntimeError, subprocess.CalledProcessError, OSError) as error:
+            print(
+                f"Warning: 读音库 {addon.id} 没装上：{error}\n"
+                f"{addon.purpose}这次只有原样写出的候选，没有读音相近的；联网后重跑 {_ADDON_RETRY} 再装。",
+                file=sys.stderr,
+            )
+            return False
+        return True
+
     def _yt_dlp_python_path(self) -> list:
         # Imported, not executed, so it joins PYTHONPATH rather than PATH.
         if self.resources.active_version("yt-dlp") is None:
             return []
         return [self.resources.install_path("yt-dlp")]
+
+    def _addon_report(self, addon: addons.Addon) -> str:
+        if self.runtime.development_python is not None:
+            return f'n/a (source checkout: pip install -e ".[{addon.id}]")'
+        return f"{addons.state(self.paths, addon)} (installed on demand: {_ADDON_RETRY})"
 
     def _tool_state(self, resource_id: str) -> str:
         if self._system_tool(resource_id) is not None:
@@ -2343,6 +2450,22 @@ def _print_progress(progress) -> None:
         file=sys.stderr,
         flush=True,
     )
+
+
+#: How a user (re)installs the kb-phonetic add-on: the command that installs it in the first place.
+_ADDON_RETRY = "`finesub knowledge glossary fetch <游戏>`"
+
+
+def _fetches_a_glossary(arguments: Sequence[str]) -> bool:
+    """Whether a `finesub knowledge` command line is `glossary fetch`: its first two positional words, after the one
+    option that may come before them (`--root <dir>` / `--root=<dir>`). Asking for its help fetches nothing."""
+
+    rest = list(arguments)
+    if rest[:1] == ["--root"]:
+        rest = rest[2:]
+    elif rest[:1] and rest[0].startswith("--root="):
+        rest = rest[1:]
+    return rest[:2] == ["glossary", "fetch"] and not {"-h", "--help"} & set(rest)
 
 
 def _print_stage(_key: str, message: str) -> None:

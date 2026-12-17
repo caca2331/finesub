@@ -1,7 +1,10 @@
-"""The agy (Antigravity CLI) project records FineSub leaves behind.
+"""The agy (Antigravity CLI) project records older FineSub versions left behind.
 
-agy registers a project by writing ``~/.gemini/config/projects/<uuid>.json``
-itself (``--new-project``); FineSub only keeps the id. The location is agy's
+FineSub up to 0.7.3 registered a project per controlled directory with
+``--new-project``, and agy wrote ``~/.gemini/config/projects/<uuid>.json`` for
+each registration -- one more entry in the Antigravity app's sidebar every
+time a hook changed. Current versions register nothing (agy loads the hook
+from the cwd), so this module only sweeps those leftovers. The location is agy's
 implementation detail -- read off its changelog, not a documented contract --
 so everything here treats it as foreign ground: a missing directory, a record
 that is not JSON, or a ``folderUri`` that is not a ``file://`` path is simply

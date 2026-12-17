@@ -97,7 +97,7 @@ def gpu(monkeypatch: pytest.MonkeyPatch):
 
     def install(*, name: str, capability: tuple[int, int], arch_list: list[str]):
         monkeypatch.setattr(torch.version, "hip", None, raising=False)
-        monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+        monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
         monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
         monkeypatch.setattr(torch.cuda, "get_arch_list", lambda: arch_list)
         monkeypatch.setattr(
@@ -210,11 +210,12 @@ def xpu(monkeypatch: pytest.MonkeyPatch):
     return install
 
 
-CU128_ARCHES = ["sm_70", "sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
+#: `torch.cuda.get_arch_list()` of the pinned 2.11.0+cu130 Windows wheel.
+CU130_ARCHES = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
 
 
 def test_a_supported_card_keeps_cuda(gpu) -> None:
-    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU130_ARCHES)
 
     assert runtime_device.cuda_unusable_reason() is None
     assert runtime_device.cuda_usable() is True
@@ -222,9 +223,9 @@ def test_a_supported_card_keeps_cuda(gpu) -> None:
 
 
 def test_a_pascal_card_falls_back_with_its_model_name(gpu) -> None:
-    """The 1060's compute capability is absent from every cu128 kernel list."""
+    """The 1060's compute capability is absent from every cu130 kernel list."""
 
-    gpu(name="NVIDIA GeForce GTX 1060 6GB", capability=(6, 1), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce GTX 1060 6GB", capability=(6, 1), arch_list=CU130_ARCHES)
 
     assert runtime_device.cuda_usable() is False
     resolved, err = _resolve_with_report("cuda", context="VAD-ASR")
@@ -239,22 +240,22 @@ def test_a_pascal_card_falls_back_with_its_model_name(gpu) -> None:
 def test_the_oldest_supported_consumer_card_is_the_gtx_16_series(gpu) -> None:
     """sm_75 is in the list, so a GTX 1650/1660 must not be pushed to CPU."""
 
-    gpu(name="NVIDIA GeForce GTX 1660 SUPER", capability=(7, 5), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce GTX 1660 SUPER", capability=(7, 5), arch_list=CU130_ARCHES)
 
     assert runtime_device.cuda_usable() is True
 
 
 def test_the_rtx_40_series_is_not_in_the_arch_list_but_still_supported(gpu) -> None:
-    """The regression that matters: cu128 ships no sm_89, yet 40-series works.
+    """The regression that matters: cu130 ships no sm_89, yet 40-series works.
 
     A cubin is binary-compatible with later minor revisions of the same major
     version, so requiring list membership would strand every RTX 4060/4090 on
     CPU.
     """
 
-    gpu(name="NVIDIA GeForce RTX 4090", capability=(8, 9), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce RTX 4090", capability=(8, 9), arch_list=CU130_ARCHES)
 
-    assert "sm_89" not in CU128_ARCHES
+    assert "sm_89" not in CU130_ARCHES
     assert runtime_device.cuda_usable() is True
 
 
@@ -304,7 +305,7 @@ def test_missing_cuda_reports_that_instead(monkeypatch) -> None:
     """
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
-    monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
     monkeypatch.setattr(torch.version, "hip", None, raising=False)
 
     resolved, err = _resolve_with_report("cuda", context="ASR alignment")
@@ -330,7 +331,7 @@ def test_a_cpu_only_torch_build_says_so_instead_of_blaming_the_card(
     resolved, err = _resolve_with_report("cuda", context="ASR alignment")
     assert resolved == "cpu"
     assert "no GPU support compiled in" in err
-    assert "repo-install.md" in err
+    assert "source-install.md" in err
 
 
 def _unused_card_report() -> str:
@@ -358,7 +359,7 @@ def test_an_installed_card_nothing_can_use_is_reported_once(monkeypatch) -> None
     assert report.count("nothing here can use it") == 1
     assert "NVIDIA" in report
     # No GPU support in this build, so the way out is reinstalling torch.
-    assert "repo-install.md" in report
+    assert "source-install.md" in report
 
 
 def test_a_machine_with_no_card_stays_silent(monkeypatch) -> None:
@@ -390,7 +391,7 @@ def test_the_vendor_probe_swallows_a_broken_display_api(monkeypatch) -> None:
 
 
 def test_an_amd_hint_names_the_range_it_cannot_cover(monkeypatch) -> None:
-    """The managed-CLI case: cu128 torch, an AMD card, nothing to be done.
+    """The managed-CLI case: cu130 torch, an AMD card, nothing to be done.
 
     AMD's Windows ROCm covers RX 7000/9000 and the Strix APUs only, so on
     anything older the hint has to say that rather than send the user off to
@@ -401,7 +402,7 @@ def test_an_amd_hint_names_the_range_it_cannot_cover(monkeypatch) -> None:
     monkeypatch.setattr(
         runtime_device, "installed_gpu_vendors", lambda: frozenset({"AMD"})
     )
-    monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
     monkeypatch.setattr(torch.version, "hip", None, raising=False)
 
     report = _unused_card_report()
@@ -411,7 +412,7 @@ def test_an_amd_hint_names_the_range_it_cannot_cover(monkeypatch) -> None:
     assert "RX 7000 / 9000" in report
     # A URL, not a repo path: a CLI user installed from PyPI has no checkout.
     assert runtime_device.REPO_INSTALL_DOC in report
-    assert "docs/manual/repo-install.md）" not in report
+    assert "docs/manual/guide/source-install.md）" not in report
 
 
 def test_the_install_doc_url_is_the_same_everywhere() -> None:
@@ -431,7 +432,7 @@ def test_the_install_doc_url_is_the_same_everywhere() -> None:
 
 
 def test_an_explicit_cpu_request_is_left_alone(gpu) -> None:
-    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU130_ARCHES)
 
     resolved, err = _resolve_with_report("cpu", context="VAD-ASR")
     assert resolved == "cpu"
@@ -565,17 +566,32 @@ def test_a_user_choice_of_card_is_left_alone(amd, monkeypatch) -> None:
 
 
 def test_nvidia_answers_are_what_they_were(gpu, monkeypatch) -> None:
-    gpu(name="NVIDIA GeForce RTX 5070 Ti", capability=(12, 0), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce RTX 5070 Ti", capability=(12, 0), arch_list=CU130_ARCHES)
     monkeypatch.setattr(torch.version, "hip", None, raising=False)
-    monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
 
     assert runtime_device.larger_amd_card_index() is None
-    assert runtime_device.gpu_runtime_tag() == "cuda12.8"
-    assert runtime_device.gpu_runtime_version() == "12.8"
+    assert runtime_device.gpu_runtime_tag() == "cuda13.0"
+    assert runtime_device.gpu_runtime_version() == "13.0"
     assert runtime_device.gpu_arch_tag() == "sm120"
     assert runtime_device.bf16_supported() is True
     assert runtime_device.accelerator().vendor == "nvidia"
+
+
+def test_ct2_refuses_volta_and_takes_turing(gpu) -> None:
+    """CUDA 13 compiles nothing below sm_75, so the CT2 floor is Turing.
+
+    A TITAN V / V100 (7.0) gets the readable refusal rather than a kernel
+    launch failure; a GTX 1660 (7.5) is the oldest card that passes.
+    """
+
+    gpu(name="NVIDIA TITAN V", capability=(7, 0), arch_list=CU130_ARCHES)
+    reason = runtime_device._ct2_architecture_unusable_reason()
+    assert reason is not None and "compute capability 7.0" in reason
+
+    gpu(name="NVIDIA GeForce GTX 1660 SUPER", capability=(7, 5), arch_list=CU130_ARCHES)
+    assert runtime_device._ct2_architecture_unusable_reason() is None
 
 
 def test_ct2_build_targets_match_the_device_layer() -> None:
@@ -641,7 +657,7 @@ def ct2_flash(monkeypatch: pytest.MonkeyPatch, gpu):
     import types
 
     def install(*, compiled: bool | None, capability: tuple[int, int] = (8, 6), mode: str | None = "auto"):
-        gpu(name="NVIDIA GeForce RTX 3060", capability=capability, arch_list=CU128_ARCHES)
+        gpu(name="NVIDIA GeForce RTX 3060", capability=capability, arch_list=CU130_ARCHES)
         monkeypatch.setattr(torch.version, "hip", None, raising=False)
         fake = types.ModuleType("ctranslate2")
         if compiled is not None:  # None: a wheel from before patch 0012
@@ -805,7 +821,7 @@ def test_an_explicit_xpu_request_is_honoured(xpu) -> None:
 
 
 def test_an_xpu_request_on_a_cuda_machine_falls_back_and_says_why(gpu) -> None:
-    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU130_ARCHES)
 
     resolved, err = _resolve_with_report("xpu", context="VAD-ASR")
 
@@ -1033,7 +1049,7 @@ def test_peak_memory_comes_from_the_xpu_allocator(xpu) -> None:
 
 def test_cuda_keeps_the_token_when_a_cuda_card_is_usable(xpu, gpu, monkeypatch) -> None:
     xpu()
-    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce RTX 3060", capability=(8, 6), arch_list=CU130_ARCHES)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
 
     assert runtime_device.gpu_device() == "cuda"
@@ -1045,12 +1061,12 @@ def test_presence_is_weaker_than_usability(gpu, monkeypatch) -> None:
     """A card this build has no kernels for is present, and not usable.
 
     The distinction `gpu_device_present` exists for, and the one the tier gate
-    depends on: a GTX 1060 with a cu128-only torch is enumerated by the driver
+    depends on: a GTX 1060 with a cu130-only torch is enumerated by the driver
     (so the machine wants a GPU tier and CTranslate2 may still run it) while
     torch refuses to place work on it.
     """
 
-    gpu(name="NVIDIA GeForce GTX 1060 6GB", capability=(6, 1), arch_list=CU128_ARCHES)
+    gpu(name="NVIDIA GeForce GTX 1060 6GB", capability=(6, 1), arch_list=CU130_ARCHES)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
 
     assert runtime_device.cuda_device_present() is True
@@ -1135,7 +1151,7 @@ def test_a_mixed_laptop_is_not_told_to_swap_torch_for_an_igpu(monkeypatch) -> No
         "installed_gpu_vendors",
         lambda: frozenset({"NVIDIA", "Intel"}),
     )
-    monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
     monkeypatch.setattr(torch.version, "hip", None, raising=False)
     monkeypatch.setattr(torch.cuda, "device_count", lambda: 0)
 
@@ -1192,7 +1208,7 @@ def test_a_mixed_laptop_with_no_gpu_build_gets_the_generic_wheel_hint(
     assert runtime_device.REPO_INSTALL_DOC in report
 
 
-@pytest.mark.parametrize("cuda_build", ["12.8", None])
+@pytest.mark.parametrize("cuda_build", ["13.0", None])
 def test_an_intel_card_is_not_mentioned_without_an_xpu_build(
     monkeypatch, cuda_build
 ) -> None:
@@ -1228,7 +1244,7 @@ def test_is_xpu_answers_about_the_build_not_the_machine(xpu, monkeypatch) -> Non
     assert runtime_device.is_xpu() is True
     assert runtime_device._xpu_is_the_backend() is True
 
-    monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
     assert runtime_device.is_xpu() is True
     assert runtime_device._xpu_is_the_backend() is False
 
@@ -1238,12 +1254,12 @@ def test_xpu_unusable_reason_names_the_step_that_is_missing(xpu) -> None:
 
     no_build = runtime_device.xpu_unusable_reason()
     assert "no Intel GPU support compiled in" in no_build
-    assert "docs/manual/repo-install.md" in no_build
+    assert "docs/manual/guide/source-install.md" in no_build
 
     xpu(cards=[])
     no_card = runtime_device.xpu_unusable_reason()
     assert "gives torch.xpu no device" in no_card
-    assert "docs/manual/repo-install.md" in no_card
+    assert "docs/manual/guide/source-install.md" in no_card
 
     xpu()
     assert runtime_device.xpu_unusable_reason() is None

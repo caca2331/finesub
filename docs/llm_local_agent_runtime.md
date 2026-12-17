@@ -5,7 +5,7 @@
 > 一律写成 `` `文件名` §N `` 的形式，由 `test_doc_links.py` 守着：指不到的章节号会红。
 >
 > 本文是拆分前第 15 节的**运维半边**；同一节的准则与实测在
-> [`llm_local_agent_experiments.md`](llm_local_agent_experiments.md)。
+> [`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md)。
 
 ## 1 执行环境卫生：episode 落在哪（G-C，已实施）
 
@@ -178,15 +178,14 @@ CodeBuddy（2.178.1 起 `CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD=1`）、agy（agen
 （Claude Code，`--safe-mode` + `--setting-sources ""`）：`skills: []`、`plugins: []`、
 `mcp_servers: []`、`slash_commands: []`；**`CLAUDE.md` 自动发现已于 2026-08-13 实测确认关闭**
 （工作目录的与上层的都不加载，见 [§2 capsule 是一次性 episode](#2-capsule-是一次性-episode不是持久-storeg-d已实施) 门二的表）。**仍需确认**：`agents` 字段仍列出内建 agent
-（`Task*` 已被拒所以调不动，但值得确认无旁路）。Codex 已测——它**会**加载，见门二；agy 在
-显式 `--new-project`/`--project` 下也会加载 `AGENTS.md`，未绑定 project 时则不可靠。
+（`Task*` 已被拒所以调不动，但值得确认无旁路）。Codex 已测——它**会**加载，见门二；agy 也会加载 `AGENTS.md`（当时在显式绑定 project 下实测；FineSub 现在不绑定，hook 与规则都从 cwd 找）。
 
 **任务级说明文件。** owner 提议（2026-08-13）：在 agent 的工作目录里放一份专门写的
 `CLAUDE.md` / `AGENT.md`，用供应商原生的机制交付任务约定，而不是把所有约束堆进 prompt 前缀。
 
 **实测结论：三家行为不一致，这条路走不成统一机制。** Codex 会读工作目录里的
 `AGENTS.md`/`CLAUDE.md`（实测命中），Claude Code 在 `--safe-mode` + `--setting-sources ""` 下
-**两者都不读**（工作目录的和上层的都不读）；agy 只有绑定 project 后读 `AGENTS.md`，不读
+**两者都不读**（工作目录的和上层的都不读）；agy 读 `AGENTS.md`（实测时绑定着 project），不读
 `CLAUDE.md`。所以采用供应商原生规则会让实际约束分叉。**结论：当前 one-shot 维持 prompt 前缀；
 长驻 runtime 改用 §7 的显式 control namespace + `read_context`，不要把正确性建立在规则发现上。**
 
@@ -205,8 +204,9 @@ CodeBuddy（2.178.1 起 `CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD=1`）、agy（agen
   `<temp>/finesub-agent-runtime/conversational/`，是域目录的**兄弟**而不是子目录，普通
   `agent-clean` 够不着，只有 `--all-domains` 连根删才清得掉——失败留下的整篇正文因此永久堆积。
 - **搬盘/卸载**：跟着 episode parent 走，没有单独的语义。
-- agy 媒体后端在同一协调域的 `.agents` 下放着 FineSub 生成的 project id、hook、路径 guard 与 custom agent 定义：可再生的执行配置，
-  随当前域的 `agent-clean` 一起删；agy CLI 自己维护的用户级 project 注册表是供应商状态，普通清理不改写它。
+- agy 媒体后端在同一协调域的 `.agents` 下放着 FineSub 生成的 hook、路径 guard 与 custom agent 定义：可再生的执行配置，
+  随当前域的 `agent-clean` 一起删。FineSub 不向 agy 注册 project；0.7.3 及更早版本注册过的记录在 agy 的用户级 project 注册表里，
+  只有 `agent-clean --all-domains` 与卸载时删除大数据会按目录归属清掉。
 
 ## 2 capsule 是一次性 episode，不是持久 store（G-D，已实施）
 
@@ -274,7 +274,7 @@ session（以及会话宿主的 CLI）的最终文本**没有产物语义**（�
 - **审计包只进最后一个 capsule**：tool session 在循环结束后对最后一个 result 写一次审计包。第一次
   premature stop 之后重试时，前一个 capsule 带标记留下，但里面**没有审计包**——只有事件流、stderr
   与输入。续不上原对话的 driver 那一轮的拉取台账随 `reset_conversation` 清掉，只在最后一个审计包的 `resets` 里留痕；
-  续上原对话的（Claude Code）台账照旧，两轮的拉取都在最后一个审计包里。
+  续上原对话的（Claude Code、Codex、CodeBuddy）台账照旧，两轮的拉取都在最后一个审计包里。
 
 **谓词的含义是「CLI 可以走了」，不完全等于「工作被 accept 了」。** 单 task 会话两者重合；会话宿主
 （pseudo-conversational）的谓词有两处偏差，保留判断照读不误：
@@ -496,7 +496,7 @@ case-fold、分隔符与 UNC 形式归一。digest 保留完整 SHA-256，不截
 拒绝任意仓库路径的理由是 **cwd 锚点**——供应商那些"从 cwd 往上找项目文件"的机制会指向用户源码
 树。**这个理由对 canonical 路径同样成立**："它是 canonical" 只证明目录归 FineSub 管，不证明供应
 商不会向上发现 `CLAUDE.md` / 项目规则。而各 driver 的规则隔离，下面这张表就是实测结果
-（Claude Code 两档都不加载，Codex 两档都加载；agy 仅在显式 project 下加载 `AGENTS.md`）。
+（Claude Code 两档都不加载，Codex 两档都加载；agy 加载 `AGENTS.md`，实测时绑定着 project）。
 
 **2026-08-13 实测（该测的已经测了，结论是硬的）**：在一个带 `.git` 的目录树里放哨兵口令，
 用各 driver 的**真实 argv**、cwd 指向下层 episode 目录，问模型口令是什么。
@@ -505,7 +505,7 @@ case-fold、分隔符与 UNC 形式归一。digest 保留完整 SHA-256，不截
 | --- | --- | --- |
 | Claude Code（`--safe-mode` + `--setting-sources ""`） | **不加载** | **不加载** |
 | Codex（`--ignore-user-config` + `--ignore-rules`） | **加载** | **加载** |
-| agy（显式 `--new-project` / 后续 `--project`） | **加载 `AGENTS.md`** | **加载 `AGENTS.md`**；`CLAUDE.md` 不加载 |
+| agy（当时显式 `--new-project` / 后续 `--project`） | **加载 `AGENTS.md`** | **加载 `AGENTS.md`**；`CLAUDE.md` 不加载 |
 
 Codex 是**自动注入**，不是模型自己去读：`--ignore-rules` 确实在 argv 里，事件流中没有任何工具
 调用，第一条 `agent_message` 直接吐出哨兵口令。那两个 flag 连**用户级**的全局 `$CODEX_HOME/AGENTS.md`
@@ -531,7 +531,7 @@ completed`、答案就是 `NONE`。
   `finesub uninstall`，开发者的清理方式是删目录或跑显式 cleanup。把 checkout 档硬塞进大文件根
   的形状，买不到它们，却要付一个契约违背或一堆孤儿目录。
 
-  **但"写进 resources.md"不在此列——那一条对两档都成立。** `docs/manual/resources.md` 本来就有
+  **但"写进 resources.md"不在此列——那一条对两档都成立。** `docs/manual/guide/resources.md` 本来就有
   「从仓库源码运行时」一节；既然 `machine_temp` 是终态，就必须在那一节写明位置、"失败才留存"
   以及显式 cleanup 怎么用。否则正好重演本节开头那句抱怨：**用户不知道任务正文的副本落在哪里**。
 
@@ -568,8 +568,8 @@ completed`、答案就是 `NONE`。
 - **`_reject_repository_or_reparse_root` 已在 G-D 之后保留**。我在 15.6 里一度把它降级成
   belt-and-braces，那是错的：在 Codex 上它是目前唯一挡住"用户仓库的项目规则被注入进纠错调用"
   的东西。G-D 拆所有权机制时不能顺手把它拆掉。
-- agy 已跑该实验；结论同样要求 checkout/worktree 的执行根在仓库外，并要求 driver 每次显式绑定
-  它自己生成的 project。漏传 `--project` 不仅改变规则发现，还会让 `llm_local_agent_agy.md` [4 准入硬门：`read_file` 的读取边界](llm_local_agent_agy.md#4-准入硬门read_file-的读取边界) 的 hooks 消失。
+- agy 已跑该实验；结论同样要求 checkout/worktree 的执行根在仓库外，并要求 driver 每次以
+  它自己生成的受控 project 目录为 cwd 起进程。在别处起进程不仅改变规则发现，还会让 `llm_local_agent_agy.md` [4 准入硬门：`read_file` 的读取边界](llm_local_agent_agy.md#4-准入硬门read_file-的读取边界) 的 hooks 消失。
 
 顺带一提，这不只是"洁癖"：用户仓库的 `AGENTS.md` 一旦进入上下文，既是 prompt 污染（项目规则
 混进字幕任务），也是注入面（任何能写到那份文件的人就能给 agent 下指令）。

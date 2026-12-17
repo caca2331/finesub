@@ -308,6 +308,28 @@ def resolve_model_catalog_override(explicit: str | Path | None = None) -> Path |
     return None
 
 
+def resolve_telemetry_dir() -> Path:
+    """Where usage telemetry keeps its state and its outbox (`finesub.telemetry`).
+
+    `FINESUB_TELEMETRY_DIR` first: the installed shell sets it, because the
+    pipeline it launches cannot infer a custom `FINESUB_HOME` on its own. Then a
+    checkout's ignored `.telemetry/` (a worktree resolves to the main checkout),
+    then the installed front end's `user-data/telemetry`, then the default data
+    root's.
+    """
+
+    configured = os.environ.get("FINESUB_TELEMETRY_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    checkout = _checkout_data_root()
+    if checkout is not None:
+        return checkout / ".telemetry"
+    root = _packaged_user_data() or _managed_user_data()
+    if root is not None:
+        return root / "telemetry"
+    return Path.home() / ".finesub" / "telemetry"
+
+
 def resolve_state_file(explicit: str | Path | None = None) -> Path:
     """Return the machine-local state file shared by the cross-process limiters.
 

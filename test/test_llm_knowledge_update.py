@@ -1291,3 +1291,36 @@ def test_the_rest_of_the_prompt_is_read_at_the_revision_the_task_started_from(tm
     _budget(tmp_path, _rest_materials(), 10_000_000, ledger=ledger)
     _budget(tmp_path, _rest_materials(), 10_000_000)
     assert read == [7, KnowledgeRepo.open(tmp_path / "knowledge").rev], "a resume reads where the task began"
+
+
+@pytest.mark.parametrize(
+    ("flags", "execute", "apply"),
+    [((), False, False), (("--execute",), True, False), (("--execute", "--apply"), True, True),
+     (("--apply",), False, False)],
+)
+def test_the_cli_writes_only_with_execute_and_apply(flags, execute, apply, monkeypatch, capsys) -> None:
+    """Same three steps as the other AI-using knowledge commands: dry-run by default, `--execute` shows the
+    proposals, `--execute --apply` writes them (and only then harvests pending `rendered/` edits first)."""
+
+    from finesub.llm.knowledge.node import edit
+    from finesub.llm.routing import model_routes
+
+    calls: dict = {}
+    harvested: list = []
+    monkeypatch.setattr(model_routes, "install_runtime_routing", lambda args: None)
+    monkeypatch.setattr(edit, "harvest_rendered_edits_at_run_start", harvested.append)
+
+    def fake_update(**kwargs):
+        calls.update(kwargs)
+        return {"mode": "artifacts_only", "warnings": [],
+                "chunks": [{"chunk": 1, "window_ids": [1], "executed": True, "proposal_text": "PROPOSED-ROW"}]}
+
+    monkeypatch.setattr(update_module, "run_knowledge_update", fake_update)
+    monkeypatch.setattr("sys.argv", ["update", "out/x/x.srt", "--knowledge-root", "kb", *flags])
+    assert update_module.main() == 0
+    assert (calls["execute"], calls["apply"]) == (execute, apply)
+    assert bool(harvested) is apply
+    out = capsys.readouterr()
+    assert ("add --apply" in out.err) is (execute and not apply)
+    # `--execute` alone is how the user sees the proposals; applied, the report replaces them
+    assert ("PROPOSED-ROW" in out.out) is (execute and not apply)

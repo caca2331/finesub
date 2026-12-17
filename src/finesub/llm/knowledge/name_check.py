@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from ..output_tags import find_top_level_tag_blocks, parse_line_items
-from ..prompt_compose import load_prompt_template
+from ..prompt_compose import load_prompt_template, search_date_note
 from .node.matching import scan_normalize
 from .node.model import NodeVersion, digest, payload_group_hash
 from .node.name_trust import (
@@ -277,6 +277,7 @@ def render_name_check_prompt(claims: Sequence[Claim], *, pages: str | None = Non
                    if local else _output_rule())
     return load_prompt_template(
         "kb_name_check_v1.md", strict=True, claims_text="\n".join(rows), clue_rule=clue_rule,
+        search_date=search_date_note(),
         pages=load_prompt_template("fragment_name_check_pages_v1.md", strict=True, pages=pages) if pages else "",
         search_rule=phrases["search_local" if local else "search_native"].substitute(),
         search_failed_rule="" if local else phrases["search_failed_native"].substitute(), output_rule=output_rule)

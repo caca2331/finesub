@@ -8,6 +8,8 @@ $retrieval_block
 
 $csv_input_block
 
+$side_tracks_block
+
 $output_contract_block
 
 $advice_block

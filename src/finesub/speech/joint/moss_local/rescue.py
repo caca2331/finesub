@@ -10,7 +10,8 @@ where they act:
   segment: masked); loops (re-decode with a repetition penalty, then sampled, then give the region up), whole-second
   timestamps, a skip ahead or a jump back over talk (forced to where the talk is), an early end with talk after it,
   the wrong language (re-decode with its first word, then its letters, banned);
-- after the pass: holes it left (>= SHORT_GAP s with speech) decoded as their own windows with the transcript
+- after the pass: holes it left (>= SHORT_GAP s with speech, or song: every rescue reads Silero on the mix and the
+  sung spans in its long pauses) decoded as their own windows with the transcript
   around them (`rules.window`), all they decode replacing the context they decoded again (`rules.replace`), their
   speakers renamed apart (`relink.renumber`); a long hole's window whose first line skips talk at the hole's start
   forced back to it, once; a window that got on but stopped short of its hole goes on from where it got (continued
@@ -548,11 +549,11 @@ class Result:
 
 
 def transcribe(model, processor, audio: np.ndarray, language: str | None, budget_gib: float,
-               speech: SpeechSpans) -> Result:
+               speech: SpeechSpans, heard: list[tuple[float, float]]) -> Result:
     """Segments (seconds into `audio`), the rescue events and the passes' execution shape. `language` picks the
     prompt (a later part's main pass gets `D.MIDSTART` too) and the language test; `speech` is the same source's
-    int16 samples and Silero spans (the voiceprints and the rescues' speech test), shared with the stage's line
-    timing. A source longer than PART_SECONDS, or than one pass holds in the budget, is cut into parts at Silero
+    int16 samples and Silero spans (the voiceprints, the parts' cuts and the ends pulled in), shared with the stage's
+    line timing; `heard` what a part's rescues read as speech (`SpeechSpans.with_sung`: a song too). A source longer than PART_SECONDS, or than one pass holds in the budget, is cut into parts at Silero
     pauses (`cuts.window`; a part's start where the previous part's segments break too, so each part is planned once
     the one before is decoded) and stitched as production stitches MOSS Pro's (hand-over in a gap near the overlap's
     middle, each part's speakers kept apart)."""
@@ -572,7 +573,7 @@ def transcribe(model, processor, audio: np.ndarray, language: str | None, budget
         (lo, hi), last = cuts.window(0.0, dur, size, pauses, after, breaks=breaks, reach=reach)
         a, b = int(lo * D.SR), int(hi * D.SR)
         segs, ev = _part(model, processor, audio[a:b], pcm[a:b],
-                         [(s - lo, e - lo) for s, e in spans if e > lo and s < hi], language, prompt, budget_gib,
+                         [(s - lo, e - lo) for s, e in heard if e > lo and s < hi], language, prompt, budget_gib,
                          D.prompt_for(language, later=bool(parts)))
         parts.append((lo, hi, [{**s, "start": s["start"] + lo, "end": s["end"] + lo} for s in segs]))
         kv = next(e for e in ev if e["kind"] == "kv")

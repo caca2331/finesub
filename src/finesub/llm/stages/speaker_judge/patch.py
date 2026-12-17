@@ -19,6 +19,7 @@ from ...correction_patch import PATCH_TAG, PatchMerge
 from ...exchange_metadata import extract_top_level_tagged_blocks
 from ...output_protocol import LEAKED_THOUGHT_ERROR, LEAKED_THOUGHT_PREFIX
 from ...prompt_compose import load_prompt_template
+from ...validation_codes import coded
 from .answers import BLOCK, collapsed, line_id, survey
 
 #: The repair turn asking for a patch, and the one asking for the whole answer again.
@@ -100,13 +101,13 @@ def apply_patch(base: RepairBase, reply: str) -> PatchMerge:
     wholes = extract_top_level_tagged_blocks(reply or "", "judge")
     if patches and wholes:
         return PatchMerge("invalid", errors=(
-            "The reply holds both a <patch> and a <judge> block; send only the <patch>.",))
+            coded("patch_and_whole", "The reply holds both a <patch> and a <judge> block; send only the <patch>."),))
     if wholes:
         return PatchMerge("full", text=reply)
     if len(patches) != 1:
         leaked = (LEAKED_THOUGHT_ERROR,) if (reply or "").lstrip().startswith(LEAKED_THOUGHT_PREFIX) else ()
         return PatchMerge("invalid", errors=(
-            *leaked, "The reply must hold exactly one top-level <patch>...</patch> block."))
+            *leaked, coded("answer_block_count", "The reply must hold exactly one top-level <patch>...</patch> block.")))
     wanted = set(base.ids)
     lines: list[tuple[str, str]] = []
     no_id: list[str] = []
@@ -119,9 +120,10 @@ def apply_patch(base: RepairBase, reply: str) -> PatchMerge:
             outside.append(repr(key))
         else:
             lines.append((key, line))
-    errors = [*([collapsed(NO_ID, no_id)] if no_id else []), *([collapsed(OUTSIDE, outside)] if outside else [])]
+    errors = [*([collapsed(NO_ID, no_id, "no_ids")] if no_id else []),
+              *([collapsed(OUTSIDE, outside, "unknown_id")] if outside else [])]
     if not lines and not errors:
-        errors.append("<patch> has no rows.")
+        errors.append(coded("no_rows", "<patch> has no rows."))
     if errors:
         return PatchMerge("invalid", errors=tuple(errors))
     touched = {key for key, _line in lines}

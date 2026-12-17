@@ -456,7 +456,7 @@ class SplitResult:
 
 
 #: Word-level field: evidence that a sentence ends after this word, in boundary-cost units, taken off the
-#: cost of cutting there. Only a cloud task's words carry it (35t's text-side sentence-boundary model,
+#: cost of cutting there. Only a cloud task's words carry it (Gemini's text-side sentence-boundary model,
 #: `speech/joint/sbd.py`); Whisper's never do, so the local DP is unchanged by construction.
 SENTENCE_END_BONUS_KEY = "sentence_end_bonus"
 

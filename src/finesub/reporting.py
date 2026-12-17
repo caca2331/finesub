@@ -22,6 +22,7 @@ Two things are deliberate:
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 import os
@@ -129,7 +130,7 @@ class NullReporter:
         return
 
     def warning(self, code: str, message: str, *, impact: str = "", action: str = "") -> None:
-        return
+        tally_warning(code)
 
     def note(self, code: str, message: str) -> None:
         return
@@ -146,6 +147,26 @@ class NullReporter:
 
 _NULL = NullReporter()
 _local = threading.local()
+
+#: Every warning code raised in this process, counted once per `warning()` call
+#: whichever reporter received it -- usage telemetry reports the codes (never
+#: the messages). `FanOutReporter` counts for its children, which are told not to.
+_warning_tally: Counter[str] = Counter()
+_tally_lock = threading.Lock()
+
+
+def tally_warning(code: str) -> None:
+    if getattr(_local, "fanning_out", False):
+        return
+    with _tally_lock:
+        _warning_tally[str(code)] += 1
+
+
+def warning_tally() -> dict[str, int]:
+    """The warning codes this process raised so far, with how often."""
+
+    with _tally_lock:
+        return dict(_warning_tally)
 
 
 def current_reporter() -> Reporter:
@@ -534,6 +555,7 @@ class TerminalReporter:
             self._write(f"      {stage_label(stage)}摘要：{body}\n")
 
     def warning(self, code: str, message: str, *, impact: str = "", action: str = "") -> None:
+        tally_warning(code)
         # Never suppressed: `quiet` means "only what changes what I do", and
         # this is that.
         tail = "；".join(part for part in (impact, action) if part)
@@ -682,6 +704,7 @@ class FileReporter:
             self._line("summary", f"{stage} {body}")
 
     def warning(self, code: str, message: str, *, impact: str = "", action: str = "") -> None:
+        tally_warning(code)
         tail = "；".join(part for part in (impact, action) if part)
         self._line("warning", f"[{code}] {message}" + (f" ({tail})" if tail else ""))
 
@@ -760,7 +783,13 @@ class FanOutReporter:
         self._each("summary", stage, metrics)
 
     def warning(self, code: str, message: str, *, impact: str = "", action: str = "") -> None:
-        self._each("warning", code, message, impact=impact, action=action)
+        tally_warning(code)
+        outer = getattr(_local, "fanning_out", False)  # a FanOut inside a FanOut: restore, not clear
+        _local.fanning_out = True
+        try:
+            self._each("warning", code, message, impact=impact, action=action)
+        finally:
+            _local.fanning_out = outer
 
     def note(self, code: str, message: str) -> None:
         self._each("note", code, message)

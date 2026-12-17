@@ -1,6 +1,6 @@
 """Guards for the measurement protocol itself.
 
-`docs/bench-baselines.md` claims the P4 rules are "enforced in code, not
+`docs/experiments/bench-baselines.md` claims the P4 rules are "enforced in code, not
 suggested in a comment". That claim is only worth something if the enforcement
 is itself checked -- the A8 magnitude moved by 8 percentage points when
 `paired_ratio`'s fixed A-then-B order was fixed, which is exactly the kind of

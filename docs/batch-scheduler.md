@@ -4,13 +4,13 @@
 owner 文档。**一个源与 N 个源走同一条路**：`finesub.pipeline` 是唯一入口，一个源只是 N=1 的
 一项，同样经过 `run_batch`，区别只在每个 bin 一个 worker、以及前台档位的呈现。
 
-- **用户向**在 [`manual/batch.md`](manual/batch.md)：manifest 怎么写、跑着的时候怎么加任务/
+- **用户向**在 [`manual/guide/batch.md`](manual/guide/batch.md)：manifest 怎么写、跑着的时候怎么加任务/
   插队/撤掉、`--resume-batch` 的三道拒绝。本文讲的是它们背后的语义与为什么。
-- **单文件 WT 分片**（已于 2026-08-02 移除）在 [`wt-parallelism.md`](wt-parallelism.md)：
+- **单文件 WT 分片**（已于 2026-08-02 移除）在 [`experiments/wt-parallelism.md`](experiments/wt-parallelism.md)：
   那份是历史，但「asr 恒为 1」的并发实测依据、stdio 背压根因、intra-op 线程预算仍在那里。
 - 产物路径与四件磁盘状态的清单在 [`../README_DEV.md`](../README_DEV.md)。
 
-> 本文 2026-09-03 从 `wt-parallelism.md` 整节搬出，**正文逐字未改**。搬的理由：那份文档标题
+> 本文 2026-09-03 从 `experiments/wt-parallelism.md` 整节搬出，**正文逐字未改**。搬的理由：那份文档标题
 > 写着「已移除」，而这一节是活模块的现行契约——`CLAUDE.md` 的架构表当时正把 `scheduler.py`
 > 的 owner 指向一份标着「历史」的文档。小节标题一并保留，按标题引用的地方只需改路径。
 
@@ -59,21 +59,21 @@ asr bin 的 GPU 道固定为 1，每个文件独占整个 profile 的 shard/sepa
   这次的 `--asr`）。答不出（读产物出错、答了不认识的道）就走 GPU 道，由 stage 自己报错。
 - **网络道上并行带来的共享状态**：Silero 模型有状态，每次整段打分都用自己的一份拷贝
   （`silero_ghost.SileroProbStream`），共用的只有加载时的那一次，在锁里；SBD 的首次加载有锁，强制对齐模型的加载与每次前向都在 `joint.GPU_LOCK` 里；强制对齐（`--asr-aligner`）
-  一次只跑一份。混合批（本地与带对齐的云端任务同时在跑）里对齐模型（千问）会和本地 Whisper 同时占显卡，
-  这一处没有挡；MOSS Pro 与 35t 的修补默认就对齐（`--asr-aligner auto`），有 GPU 时 MOSS 两家对齐之后还载 Whisper 重定没把握的切点（对齐模型先卸，峰值估计约 2.2 GB），混合批里这种情形是常态；Whisper 是 CT2，CUDA OOM 是进程级中止（见 [`gpu-profiles.md`](gpu-profiles.md)），所以这一步进 `GPU_STAGE_GATE`、自成一族（`joint-whisper`），等 GPU 道上的分离器、本机 Whisper 或说话人分离做完再上卡，它们也等它（owner 2026-11-20）；对齐模型本身仍不进门（torch，OOM 能接住、退回 Silero）。⚠ 重定是持着 `joint.GPU_LOCK` 等门的，所以门的持有者（分离器、VAD-ASR 的 `wt` 租约里、说话人分离）不得去拿 `GPU_LOCK`，否则两边互等、不报错。GPU 道上本机任务的说话人分离（torch，在 `wt` 租约放掉之后跑）也自成一族（`diarization`，`speech/diarization/stage.py`，owner 2026-11-20）：它是 torch，显存不足只让这一个任务失败、不中止进程，但同时上卡的重定是 CT2，会中止整个进程，所以两者互相等；放门之前它先把留在卡上的东西放掉（出错时先清掉还引用着模型的栈帧）；混合批没有实测过（[`speech-followups.md`「一体转写」](speech-followups.md#一体转写)）。代价是吞吐：GPU 道上一份本机 ASR 或说话人分离占着门时（本机 ASR 在长素材上十几分钟），等门的重定拿着 `GPU_LOCK`，这段时间里别的网络任务的千问对齐也排在后面。
+  一次只跑一份。混合批（本地与带对齐的云端任务同时在跑）里 MOSS 两家与 Qwen 的对齐模型（千问）会和本地 Whisper 同时占显卡，
+  这一处没有挡（Gemini 的进门，见本条后半）；MOSS Pro 与 Gemini 默认就对齐（`--asr-aligner auto`，Gemini 是全部话轮），有 GPU 时 MOSS 两家对齐之后还载 Whisper 重定没把握的切点（对齐模型先卸；Whisper 在卸后的底数上多约 2.2 GiB，2026-12-07 实测，见 [`joint-asr.md`「设计取舍」](joint-asr.md#设计取舍)里强制对齐那一行），混合批里这种情形是常态；Whisper 是 CT2，CUDA OOM 是进程级中止（见 [`gpu-profiles.md`](gpu-profiles.md)），所以这一步进 `GPU_STAGE_GATE`、自成一族（`joint-whisper`），等 GPU 道上的分离器、本机 Whisper 或说话人分离做完再上卡，它们也等它（owner 2026-11-20）；MOSS 两家与 Qwen 的对齐模型本身仍不进门（只对齐超长段；torch，OOM 能接住、退回 Silero）。Gemini 每份都对齐全部话轮，占卡从偶尔变成常态，所以它的每次对齐在卡上时也进门、自成一族（`joint-aligner`，`aligner.aligned_units(gated=True)`，owner 2026-12-16），用完先卸模型再放门：租约不能跨两次调用，持有者下一次要拿 `GPU_LOCK`，而重定是拿着它等门的。代价是每次调用重载一次模型（权重在本机缓存时约 2 s；一份任务是一次逐字重定时加每处坍缩、Live 补漏各一次，46 分钟一集的冒烟里至多 6 次）。⚠ 重定与 Gemini 的对齐都是持着 `joint.GPU_LOCK` 等门的，所以门的持有者（分离器、VAD-ASR 的 `wt` 租约里、说话人分离）不得去拿 `GPU_LOCK`，否则两边互等、不报错。GPU 道上本机任务的说话人分离（torch，在 `wt` 租约放掉之后跑）也自成一族（`diarization`，`speech/diarization/stage.py`，owner 2026-11-20）：它是 torch，显存不足只让这一个任务失败、不中止进程，但同时上卡的重定是 CT2，会中止整个进程，所以两者互相等；放门之前它先把留在卡上的东西放掉（出错时先清掉还引用着模型的栈帧）；混合批没有实测过（[`ledgers/speech-followups.md`「一体转写」](ledgers/speech-followups.md#一体转写)）。代价是吞吐：GPU 道上一份本机 ASR 或说话人分离占着门时（本机 ASR 在长素材上十几分钟），等门的重定或 Gemini 对齐拿着 `GPU_LOCK`，这段时间里别的网络任务的千问对齐、GPU 道上本地 MOSS 的解码（也要这把锁）都排在后面；Gemini 一份任务每次对齐各等一次门。
 - **本地 MOSS 走 GPU 道**（`--asr moss-local`，在本机显卡上解码）：解码期间持有 `joint.GPU_LOCK`，
   网络道上的强制对齐等它（两者都是一体转写的 GPU 用户；对齐模型在每个任务用完就卸载，还在显存里时本地 MOSS 按已分配的
   显存算预算会扣掉它）。⚠ 锁的顺序是先 `GPU_LOCK` 再 Silero 的锁：本地 MOSS 拿着前者跑 Silero，
   反过来拿会死锁。它设的进程级显存上限在这一步结束（含失败）时复原。
-- **`--asr moss-diarization-aligner` 也走 GPU 道**（`joint.GPU_BACKENDS`）：第一步拿别家的行（读转写文件、缓存或调 API，35t 的修补还会对齐），第二步本地 MOSS 强制解码。`GPU_LOCK` 只包第二步（解码与 CUDA 声纹），第一步不拿：35t 修补里的对齐器自己拿这把锁，它不可重入。代价：行要现转时，等 API 的那几分钟也占着 GPU 道（卡是闲的）。
+- **`--asr moss-diarization-aligner` 也走 GPU 道**（`joint.GPU_BACKENDS`）：第一步拿别家的行（读转写文件、缓存或调 API，Gemini 的行还要本地修补、对齐），第二步本地 MOSS 强制解码。`GPU_LOCK` 只包第二步（解码与 CUDA 声纹），第一步不拿：Gemini 本地修补里的对齐器自己拿这把锁，它不可重入。代价：行要现转时，等 API 的那几分钟也占着 GPU 道（卡是闲的）。
 - **MOSS Pro 的额度**：选 key 时就把这次调用记进本地账（`KeyLedger.reserve`），服务端肯定没收下
   才退回（上传被 4xx 拒绝，或根本没连上），两个任务不会同时挤进同一把 key 剩下的额度；上传之后
-  丢了回答、轮询失败都照记：服务端可能已计费，宁可早一步换 key，也不让账户余额被扣。35t 不按本地账预判、撞到服务端的日上限才换 key，不受影响。
+  丢了回答、轮询失败都照记：服务端可能已计费，宁可早一步换 key，也不让账户余额被扣。Gemini 不按本地账预判、撞到服务端的日上限才换 key，不受影响。
 
 ### llm bin 的并发语义（2026-08-30 更新，task-parallelism plan W5）
 
 llm bin 不再固定为 1：`--max-parallel-tasks` 是准入旋钮（默认 2——这是偏好不是待标定项，
-owner 2026-08-30 裁定不做标定实验，选值指引见 `manual/agent.md`「同时运行的 agent 数量」）。此前记录的「唯一硬约束是限流器（进程内无锁状态）」经核查**只对跨进程成立**
+owner 2026-08-30 裁定不做标定实验，选值指引见 `manual/reference/agent-and-runtime.md`「并发、超时与执行策略」）。此前记录的「唯一硬约束是限流器（进程内无锁状态）」经核查**只对跨进程成立**
 ——`ModelRateLimiter` 每个 read-modify-write 都在 `RLock` 内、实例是进程单例，本就为并发调用
 设计；真正跨进程会盲计的只有 RPM/TPM 滑窗。知识库侧：SQLite store 有跨进程写锁
 （`<knowledge_root>.lock`，超时 90s，进程内引用计数共享）与 CAS，进程内并行 task 在

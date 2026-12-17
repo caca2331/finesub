@@ -115,6 +115,27 @@ def test_the_same_name_in_two_windows_merges(tmp_path):
     result = judged(stable)
     assert result.merged == {2: 0}
     assert (result.merges[0].by, result.merges[0].name) == ("name", "钟离")
+    assert result.names == {0: "钟离", 1: "嘉宾"}, "on the track each group reads as"
+
+
+def test_the_product_shows_a_named_track_beside_its_number(tmp_path):
+    from finesub.llm.stages.correction.run import _speaker_cells
+
+    stable = write_stable(tmp_path, ["w0:A", "w0:B", "w0:A", "w1:C", "w1:B"])
+    write_sidecar(stable, [("1", "3", {}, [], wrote((0, "钟离"), (1, "嘉宾"))),
+                           ("4", "5", {}, [], wrote((2, "钟离"), (1, "嘉宾")))])
+    cell = _speaker_cells(stable)
+    # row 5's label w1:B is track 3, unnamed (the units named track 1); track 2, merged into 钟离's, is left only on
+    # the acoustic side and is numbered after every track a line ends on
+    assert [cell([key]) for key in "1245"] == ["s1-钟离", "s2-嘉宾", "s1-钟离<s4", "s3"]
+
+
+def test_a_track_identified_as_two_people_keeps_its_number_alone(tmp_path):
+    stable = write_stable(tmp_path, ["w0:A", "w0:B", "w1:A", "w1:B"])
+    write_sidecar(stable, [("1", "2", {}, [], wrote((0, "钟离"), (1, "嘉宾"))),
+                           ("3", "4", {}, [], wrote((0, "温迪"), (1, "嘉宾")))])
+    result = judged(stable)
+    assert result.names == {1: "嘉宾"}, "track 0's writes named two candidates: refused as `names`"
 
 
 def test_older_prompts_and_a_single_pass_never_merge(tmp_path):
@@ -316,8 +337,8 @@ def test_overlap_seconds_matches_the_double_loop():
 
 
 @pytest.mark.parametrize("backend, tiers", [("mai2", TWO_TIERS), ("moss-local", {"high": 0.75, "mid": None}),
-                                            ("gemini-35t", {"high": 0.95, "mid": 0.75}),
-                                            ("moss-diarization-aligner", {"high": 0.75, "mid": None})])
+                                            ("gemini-transcribe", {"high": 0.85, "mid": 0.75}),
+                                            ("moss-diarization-aligner", {"high": 0.80, "mid": None})])
 def test_without_audio_the_record_is_written_with_overlaps_only(tmp_path, backend, tiers):
     """...and with its backend's tiers (owner 2026-11-21), so a resumed task shows what it first showed."""
     stable = write_stable(tmp_path, ["w0:A", "w1:C"], backend=backend)

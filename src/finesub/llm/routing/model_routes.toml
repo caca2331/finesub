@@ -56,7 +56,7 @@ backend = "gemini_rest"
 fact = "gemini-paid-3_5-flash-lite"
 enabled_by = "GEMINI_PAID"
 
-# --- v2 declarative layer (docs/manual/model-routing.md) --------------------
+# --- v2 declarative layer (docs/manual/guide/model-routing.md) --------------------
 # model_groups: ordered target lists a preset cell can bind. variant_overrides
 # is the per-entry variant escape hatch (D3) -- the default preset never uses
 # it; it exists for prompt iteration and user-defined groups.
@@ -209,7 +209,7 @@ targets = [
 # and finishes. The paid row is there for what that switch does not cover --
 # a transient failure, or a spent allowance on a CLI too old for
 # `--fallback-model`, walks the chain onto it -- and it is what is left when
-# the free row is taken out after the offer ends (2026-12-01). Until then a
+# the free row is taken out after the offer ends (2026-12-31). Until then a
 # delisted free id fails as a permanent error, which stops the chain rather
 # than walking it (owner 2026-11-16: hy4 flash replaces hy3; its capability is
 # low, so it stays out of capable).
@@ -238,6 +238,23 @@ targets = [
 [model_groups.gemini-native-search]
 targets = ["gemini-free-2_5-flash", "gemini-paid-3_8-flash"]
 
+# The chat-condense Decisions route (owner 2026-11-23): free Gemini, paid Gemini, then the two declared endpoints, each
+# taking part once its key is in `.env`. Only decision models, and only here. `literal` last (owner 2026-11-24): a
+# bucket none of them answers takes the literal match; a group without it stops the task instead.
+[model_groups.decisions-default]
+targets = [
+    "gemini-free-decision-1",
+    "gemini-paid-decision-1",
+    "openai-decision-gpt-6-luna",
+    "typesafe-jev-1_14",
+    "literal",
+]
+
+# The chat-condense general LLM route (owner 2026-11-23): the API presets bind 3.5 Flash Lite only, free then paid
+# (it passed the bar on the held-out slices, 2026-11-24); other models are the user's to bind. `literal` last, as above.
+[model_groups.condense-llm-default]
+targets = ["gemini-free-3_5-flash-lite", "gemini-paid-3_5-flash-lite", "literal"]
+
 # min_capability guards the *quality* cell only (owner decision 2026-08-11): a
 # difficulty is positioning, not a model capability -- intermediate carries the
 # capable prompt (capableC), efficiency the one-row-per-source basic one (basicA) for lower models
@@ -259,6 +276,18 @@ cells = { quality = { variant = "" }, intermediate = { variant = "" }, efficienc
 min_capability = "medium"
 cells = { quality = { variant = "" }, intermediate = { variant = "" }, efficiency = { variant = "" } }
 
+# Chat condensation's Decisions route: decision models only. Pinned only by its own name, and a preset that leaves it
+# out has none (`model_routes.DECISION_TASK_GROUPS`).
+[task_groups.chat-condense-decisions]
+min_capability = "low"
+cells = { quality = { variant = "" }, intermediate = { variant = "" }, efficiency = { variant = "" } }
+
+# Chat condensation's general LLM route: lists a minute's helpful comments. Like the Decisions route, pinned only by
+# its own name, and a preset that leaves it out has none (`model_routes.CONDENSE_TASK_GROUPS`).
+[task_groups.chat-condense-llm]
+min_capability = "low"
+cells = { quality = { variant = "" }, intermediate = { variant = "" }, efficiency = { variant = "" } }
+
 # Unbound intermediate/efficiency cells reuse the next-higher bound cell of
 # the same preset (difficulty fallback, 2026-08-11), so only correction --
 # which deliberately steps down to the lites at efficiency -- binds more than
@@ -278,6 +307,8 @@ test_target = "gemini-free-3_5-flash-lite"
 "correction-text/efficiency" = "correction-basic"
 "research/quality" = "research-default"
 "knowledge/quality" = "knowledge-capable"
+"chat-condense-decisions/quality" = "decisions-default"
+"chat-condense-llm/quality" = "condense-llm-default"
 
 # Thinking knobs (abstract low/medium/high; difficulty fallback like the
 # bindings, entirely unfilled cells default to medium).
@@ -320,6 +351,8 @@ test_target = "gemini-free-3_5-flash-lite"
 "correction-text/intermediate" = "agy-capable"
 "knowledge/quality" = "agy-capable"
 "research/quality" = "agy-basic"
+"chat-condense-decisions/quality" = "decisions-default"
+"chat-condense-llm/quality" = "condense-llm-default"
 
 # Every cell on agy, no API member anywhere. For a subscription you have already
 # paid for and would rather spend than juggle keys for.
@@ -389,6 +422,8 @@ name = "快速粗纠（API）"
 
 [presets.fast.bindings]
 "correction-text/efficiency" = "correction-basic"
+"chat-condense-decisions/quality" = "decisions-default"
+"chat-condense-llm/quality" = "condense-llm-default"
 
 [presets.fast.defaults]
 difficulty = "efficiency"
@@ -411,12 +446,12 @@ parallel_windows = 4
 # No local CLI, whatever a group names. User-declared API backends ride along
 # under every policy that allows APIs at all.
 [policies.api-only]
-allowed_backends = ["gemini_rest", "openai_compat", "anthropic"]
+allowed_backends = ["gemini_rest", "openai_compat", "anthropic", "decisions"]
 
 # The default (owner decision 2026-08-15). Everything a bound group names may
 # answer; a group with no agent members behaves exactly as it always did.
 [policies.agent-text-preferred]
-allowed_backends = ["local_agent", "conversational_agent", "gemini_rest", "openai_compat", "anthropic"]
+allowed_backends = ["local_agent", "conversational_agent", "gemini_rest", "openai_compat", "anthropic", "decisions"]
 
 # Not one token of API quota, whatever a group lists.
 [policies.agent-only]

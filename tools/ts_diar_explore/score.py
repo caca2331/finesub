@@ -26,7 +26,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from rapidfuzz.distance import Levenshtein
+from rapidfuzz.distance import LCSseq, Levenshtein
 
 from .common import source_audio
 
@@ -94,23 +94,48 @@ def _overlap(x: dict, y: dict) -> float:
     return max(0.0, min(x["end"], y["end"]) - max(x["start"], y["start"]))
 
 
-def line_overlaps(ref: list[dict], arm: dict, a: float, b: float) -> tuple[list[dict], list[Counter]]:
-    """Reference lines in [a, b) with a speaker, and per line the seconds each label overlaps it (in the order
-    the labels' segments first reach the line)."""
+#: How a label's segment votes for a reference line it overlaps (`line_overlaps`):
+#: `seconds`  the overlap in seconds (the ruler up to 2026-11);
+#: `share`    the share of the segment that falls inside the line (a 2026-12 sensitivity reading only: a short wrong
+#:            segment wholly inside beats a long right one half inside);
+#: `text`     overlap seconds times the square of the share of the segment's characters found, in order, in the
+#:            line's text (LCS); where no overlapping segment shares a character with the line, plain seconds. The
+#:            ruler for ASR-backend comparisons from 2026-12. CALLHOME's reference times for backchannels are loose
+#:            enough to take in the other speaker's words around them, and by seconds those words won over the
+#:            backchannel's own short line; text match picks the line that says the backchannel. Squared so that a
+#:            long line sharing a stray common kana (ん) barely counts. The share divides by the segment's length, so
+#:            a segment spanning several reference lines votes at most (line/segment length)^2 on each: a backend
+#:            with longer lines gains less. A reference backchannel the backend never wrote still goes by seconds
+#:            to the other speaker's line. On the 2026-12 readings hina and the game dub moved by <= 0.001; CALLHOME flips ~65 lines a call to right for 1-2 to wrong (those reference lines
+#:            hold both speakers' words). Still scored by seconds: backchannels the reference writes in romaji
+#:            ("Ah ha"). Spot-checked in the maintainer's MAI 2.5 round notes.
+WEIGHTS = ("seconds", "share", "text")
+
+
+def line_overlaps(ref: list[dict], arm: dict, a: float, b: float,
+                  weight: str = "seconds") -> tuple[list[dict], list[Counter]]:
+    """Reference lines in [a, b) with a speaker, and per line each overlapping label's vote (`WEIGHTS`; in the
+    order the labels' segments first reach the line)."""
+    assert weight in WEIGHTS, weight
     lab = sorted(labelled(arm), key=lambda s: s["start"])
     lines = [x for x in ref if x["speaker"] and _inside(x, a, b)]
     out, j = [], 0
     for line in lines:
         while j < len(lab) and lab[j]["end"] < line["start"] - 30:
             j += 1
-        best = Counter()
+        best, secs = Counter(), Counter()
         for s in lab[j:]:
             if s["start"] > line["end"]:
                 break
             ov = _overlap(line, s)
             if ov > 0:
-                best[s["speaker"]] += ov
-        out.append(best)
+                share = ov / max(s["end"] - s["start"], 1e-3)
+                if weight == "text":
+                    said = norm(s.get("text", ""))
+                    share = (LCSseq.similarity(said, norm(line.get("text", ""))) / max(len(said), 1)) ** 2
+                    secs[s["speaker"]] += ov
+                best[s["speaker"]] += share if weight == "share" else ov * share if weight == "text" else ov
+        out.append(best if weight != "text" or sum(best.values()) > 0 else secs)
     return lines, out
 
 

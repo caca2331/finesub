@@ -127,8 +127,12 @@ class SileroProbStream:
     def __init__(self, device: str = "cpu", chunk_frames: int = SILERO_CHUNK_FRAMES):
         device = resolve_silero_device(device)
         # deepcopy: .to(device) on the JIT submodules mutates them in place, and
-        # _MODEL is a process-global cache.
-        inner = copy.deepcopy(silero_model()._model).to(device).eval()
+        # _MODEL is a process-global cache. Without autograd: copied with it on,
+        # the LSTM cell's parameters come out as clones with a grad_fn, and .to()
+        # then reads their .grad, which torch warns about on stderr.
+        with torch.no_grad():
+            inner = copy.deepcopy(silero_model()._model)
+        inner = inner.to(device).eval()
         self._stft = inner.stft
         self._encoder = inner.encoder
         self._head = inner.decoder.decoder

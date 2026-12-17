@@ -11,9 +11,11 @@ group agy-only-capable           envelope=194000,65536 minima=194000,65536 membe
 group agy-only-fast              envelope=983040,65536 minima=1048576,65536 members=2
 group codebuddy-basic            envelope=236000,64000 minima=300000,64000 members=3
 group codebuddy-capable          envelope=172000,128000 minima=300000,128000 members=1
+group condense-llm-default       envelope=194000,65536 minima=194000,65536 members=2
 group conversational-agent       envelope=194000,65536 minima=194000,65536 members=1
 group correction-basic           envelope=194000,65536 minima=194000,65536 members=2
 group correction-capable         envelope=194000,65536 minima=194000,65536 members=4
+group decisions-default          envelope=50000,65536 minima=50000,65536 members=4
 group dsh-basic                  envelope=744000,256000 minima=1000000,256000 members=1
 group dsh-capable                envelope=744000,256000 minima=1000000,256000 members=2
 group gemini-native-search       envelope=194000,65536 minima=194000,65536 members=2
@@ -28,9 +30,11 @@ fact  gemini-free-3_5-flash-lite           envelope=194000   pool=GEMINI_FREE
 fact  gemini-free-3_6-flash                envelope=194000   pool=GEMINI_FREE
 fact  gemini-free-3_8-flash                envelope=194000   pool=GEMINI_FREE
 fact  gemini-free-4-hydrogen               envelope=194000   pool=GEMINI_FREE
+fact  gemini-free-decision-1               envelope=50000    pool=GEMINI_FREE
 fact  gemini-free-gemma-4-31b              envelope=16000    pool=GEMINI_FREE
 fact  gemini-paid-3_5-flash-lite           envelope=983040   pool=GEMINI_PAID
 fact  gemini-paid-3_8-flash                envelope=983040   pool=GEMINI_PAID
+fact  gemini-paid-decision-1               envelope=262144   pool=GEMINI_PAID
 fact  local-agy-gemini-3_8-flash           envelope=983040   pool=AGY_GEMINI
 fact  local-agy-gemini-4-hydrogen          envelope=983040   pool=AGY_GEMINI
 fact  local-agy-gemini-4-neon              envelope=983040   pool=AGY_GEMINI
@@ -48,3 +52,5 @@ fact  local-codex-gpt-6_2-sol              envelope=206464   pool=LOCAL_CODEX
 fact  local-conversational-agent           envelope=194000   pool=LOCAL_CONVERSATIONAL
 fact  local-dsh-deepseek-v4-pro            envelope=744000   pool=LOCAL_DSH
 fact  local-dsh-deepseek-v4_1-flash        envelope=744000   pool=LOCAL_DSH
+fact  openai-decision-gpt-6-luna           envelope=1000000  pool=openai-decisions
+fact  typesafe-jev-1_14                    envelope=64000    pool=typesafe

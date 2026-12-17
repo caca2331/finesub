@@ -16,6 +16,7 @@ from finesub.speech.joint import moss_local as ML
 from finesub.speech.joint import relink as RL
 from finesub.speech.joint import stage as joint_stage
 from finesub.speech.joint.model import Transcript, Unit, segment_turns
+from finesub.speech.joint.mosspro import SpeechSpans
 from finesub.speech.joint.moss_local import decoder as D
 from finesub.speech.joint.moss_local import rescue
 from finesub.speech.joint.moss_local import rules as R
@@ -287,8 +288,6 @@ def test_a_re_decode_that_heard_something_else_lends_no_marks():
 
 
 def test_a_source_longer_than_a_pass_is_cut_into_parts_at_silero_pauses(monkeypatch, tmp_path):
-    from finesub.speech.joint.mosspro import SpeechSpans
-
     parts = []
 
     def part(model, processor, audio, pcm, spans, language, prompt, budget, main_prompt):
@@ -303,15 +302,34 @@ def test_a_source_longer_than_a_pass_is_cut_into_parts_at_silero_pauses(monkeypa
     # pauses at 980 s (in the REACH s before 1000), 900 s (60-90 s before that) and 1880 s; none 60-90 s before it
     heard = [(0.0, 899.5), (900.5, 979.0), (981.0, 1879.0), (1881.0, 2500.0)]
     speech = SpeechSpans(tmp_path / "a.wav", heard, np.zeros(dur * D.SR, np.int16))
-    result = rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech)
+    result = rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech, speech.spans())
     assert [p["start"] for p in result.passes] == [0.0, 900.0, 1820.0]
     assert parts == [980.0, 980.0, 680.0]
 
 
+def test_a_part_s_rescues_hear_the_song_but_the_parts_are_cut_at_the_mix_s_pauses(monkeypatch, tmp_path):
+    given = []
+
+    def part(model, processor, audio, pcm, spans, language, prompt, budget, main_prompt):
+        given.append(spans)
+        return [], [{"kind": "kv", "format": "fp16", "positions": 0}]
+
+    monkeypatch.setattr(D, "longest_pass", lambda *a, **k: 1000.0)
+    monkeypatch.setattr(rescue, "PART_SECONDS", 1000.0)
+    monkeypatch.setattr(rescue, "_part", part)
+    monkeypatch.setattr(RL, "merge_by_voice", lambda *a, **k: ([], []))
+    dur = 2500
+    mix = [(0.0, 899.5), (900.5, 979.0), (981.0, 1879.0), (1881.0, 2500.0)]
+    song = (979.2, 980.8)  # in the mix's pause at 980 s: cut on what it heard, the first part would end elsewhere
+    speech = SpeechSpans(tmp_path / "a.wav", mix, np.zeros(dur * D.SR, np.int16))
+    result = rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech, sorted([*mix, song]))
+    assert [p["start"] for p in result.passes] == [0.0, 900.0, 1820.0]
+    assert (979.2, 980.8) in given[0]
+    assert given[1][1] == pytest.approx((79.2, 80.8))  # times into the part
+
+
 @pytest.mark.parametrize("holds, part", [(1000.0, 600.0), (400.0, 400.0)])
 def test_a_part_is_at_most_ten_minutes_or_what_the_card_holds(monkeypatch, tmp_path, holds, part):
-    from finesub.speech.joint.mosspro import SpeechSpans
-
     parts = []
 
     def fake_part(model, processor, audio, pcm, spans, language, prompt, budget, main_prompt):
@@ -323,14 +341,12 @@ def test_a_part_is_at_most_ten_minutes_or_what_the_card_holds(monkeypatch, tmp_p
     monkeypatch.setattr(RL, "merge_by_voice", lambda *a, **k: ([], []))
     dur = 2500
     speech = SpeechSpans(tmp_path / "a.wav", [(0.0, float(dur))], np.zeros(dur * D.SR, np.int16))
-    rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech)
+    rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech, speech.spans())
     assert len(parts) > 1 and max(parts) == pytest.approx(part)
 
 
 @pytest.mark.parametrize("broken, start", [(True, 915.0), (False, 900.0)])
 def test_the_next_part_starts_at_a_pause_the_previous_parts_segments_break_at(monkeypatch, tmp_path, broken, start):
-    from finesub.speech.joint.mosspro import SpeechSpans
-
     starts = []
 
     def part(model, processor, audio, pcm, spans, language, prompt, budget, main_prompt):
@@ -350,7 +366,7 @@ def test_the_next_part_starts_at_a_pause_the_previous_parts_segments_break_at(mo
     # pauses at 980 s (the end), 900 s (1 s) and 915 s (0.4 s), both 60-90 s before that end
     heard = [(0.0, 899.5), (900.5, 914.8), (915.2, 979.0), (981.0, 2500.0)]
     speech = SpeechSpans(tmp_path / "a.wav", heard, np.zeros(dur * D.SR, np.int16))
-    result = rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech)
+    result = rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech, speech.spans())
     assert [p["start"] for p in result.passes][:2] == [0.0, start]
 
 
@@ -746,8 +762,6 @@ def test_event_counts_walk_parts_and_windows_and_skip_the_kv_records():
 
 
 def test_a_later_japanese_parts_main_pass_gets_the_example_and_its_windows_do_not(monkeypatch, tmp_path):
-    from finesub.speech.joint.mosspro import SpeechSpans
-
     seen = []
 
     def part(model, processor, audio, pcm, spans, language, prompt, budget, main_prompt):
@@ -761,7 +775,7 @@ def test_a_later_japanese_parts_main_pass_gets_the_example_and_its_windows_do_no
     dur = 2500
     heard = [(0.0, 899.5), (900.5, 979.0), (981.0, 1879.0), (1881.0, 2500.0)]
     speech = SpeechSpans(tmp_path / "a.wav", heard, np.zeros(dur * D.SR, np.int16))
-    rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech)
+    rescue.transcribe(None, None, np.zeros(dur * D.SR, np.float32), "ja", 1.0, speech, speech.spans())
     later = D.DEFAULT_PROMPT + D.MIDSTART["ja"]
     assert seen == [(D.DEFAULT_PROMPT, D.DEFAULT_PROMPT), (D.DEFAULT_PROMPT, later), (D.DEFAULT_PROMPT, later)]
 
@@ -846,8 +860,8 @@ def fake_gpu(monkeypatch, tmp_path):
         state["loaded"] += 1
         return "model", "processor"
 
-    def transcribe(model, processor, audio, language, budget_gib, speech):
-        state["budget"] = budget_gib
+    def transcribe(model, processor, audio, language, budget_gib, speech, heard):
+        state["budget"], state["heard"] = budget_gib, heard
         if state["decode"] is not None:
             raise state["decode"]
         assert joint.GPU_LOCK.locked()
@@ -858,6 +872,9 @@ def fake_gpu(monkeypatch, tmp_path):
     monkeypatch.setattr(D, "load", load)
     monkeypatch.setattr(rescue, "transcribe", transcribe)
     monkeypatch.setattr(ML, "_decode", lambda source: np.zeros(16000, np.float32))
+    # Silero on the mix hears 1-5 s of the 6 s source
+    monkeypatch.setattr(ML, "SpeechSpans", lambda source, **kw: SpeechSpans(source, [(1.0, 5.0)],
+                                                                            np.zeros(6 * 16000, np.int16), **kw))
     monkeypatch.setattr(ML, "_quiet_transformers", nullcontext)
     monkeypatch.setattr(ML, "_triton_cache_in_checkout", nullcontext)
     return state
@@ -869,12 +886,23 @@ def test_the_adapter_hands_back_segments_and_what_the_metadata_records(fake_gpu,
     assert (transcript.provider, transcript.unit, transcript.duration) == ("moss-local", "segment", 6.0)
     assert [(u.start, u.end, u.speaker) for u in transcript.units()] == [(1.0, 2.0, "S01"), (3.0, 5.0, "S02")]
     assert route == {"revision": "rev123", "kv": [{"start": 0.0, "kv": "bf16", "positions": 8192}],
-                     "events": {"eos": 1}}
+                     "events": {"eos": 1}, "sung": 0.0}
     from finesub.speech.runtime.resources import get_resource_profile
 
     assert fake_gpu["budget"] == pytest.approx(get_resource_profile("standard").usable_gib - D.CONTEXT_GIB)
     assert fake_gpu["fractions"][-1] == 1.0 and fake_gpu["fractions"][0] < 1.0
     assert not joint.GPU_LOCK.locked()
+
+
+def test_the_rescues_hear_a_song_in_a_long_pause(fake_gpu, tmp_path, monkeypatch):
+    from finesub.speech.joint import singing
+
+    monkeypatch.setattr(singing, "sung_spans", lambda pcm: [(0.2, 0.8), (5.5, 9.0)])
+    monkeypatch.setattr(ML, "SpeechSpans", lambda source, **kw: SpeechSpans(  # pauses: 0-1 s, 5-30 s
+        source, [(1.0, 5.0)], np.zeros(30 * 16000, np.int16), **kw))
+    _, route = ML.transcribe(tmp_path / "a.wav", language="ja", duration=30.0, gpu_tier="standard", device=None)
+    # the 1 s head is shorter than `singing.LEAST`; the song after the talk is heard
+    assert fake_gpu["heard"] == [(1.0, 5.0), (5.5, 9.0)] and route["sung"] == 3.5
 
 
 def test_a_failed_decode_gives_back_the_cap_and_the_lock(fake_gpu, tmp_path):
@@ -900,7 +928,7 @@ def test_a_failed_decode_frees_the_model_before_the_lock_goes(fake_gpu, tmp_path
         held = [model]  # a frame local, as `Pass` holds the model and its K/V buffers  # noqa: F841
         raise RuntimeError("CUDA out of memory")
 
-    def transcribe(model, processor, audio, language, budget_gib, speech):
+    def transcribe(model, processor, audio, language, budget_gib, speech, heard):
         if not chained:
             deeper(model)
         try:

@@ -75,7 +75,7 @@ def test_every_agy_spawn_switches_its_update_check_off(monkeypatch) -> None:
     monkeypatch.setattr(local_agent_module, "_resolve_shell_free_command", lambda command: ("agy",))
     monkeypatch.setattr(local_agent_module.subprocess, "run", fake_run)
     driver._probe_driver()
-    driver._hooks_command(Path("."), create=True)
+    driver._hooks_command(Path("."))
     assert len(seen) == 3  # version, help, /hooks
     assert all(env["AGY_CLI_DISABLE_AUTO_UPDATE"] == "true" for env in seen)
 
@@ -101,7 +101,7 @@ def test_agy_sends_every_model_an_effort_it_has(tmp_path: Path) -> None:
     )
     _agy_task_parts(capsule.root)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
+    driver._prepare_project = lambda _root, native=False: None
 
     def sent(model: str, reasoning_effort: str) -> str | None:
         driver.config = dataclass_replace(driver.config, model=model)
@@ -166,7 +166,7 @@ def test_agy_is_told_where_the_validation_errors_are(tmp_path: Path) -> None:
     )
     _agy_task_parts(capsule.root)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
+    driver._prepare_project = lambda _root, native=False: None
 
     plain = driver._argv(capsule, native_search=False, probe=SimpleNamespace())
     assert "failed the harness output contract" not in plain[plain.index("--print") + 1]
@@ -212,7 +212,7 @@ def test_agy_s_repair_round_carries_the_split_guidance_once(tmp_path: Path) -> N
 
     driver = _agy_driver(tmp_path)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
+    driver._prepare_project = lambda _root, native=False: None
     driver._prepare_capsule_input(capsule, b"")
     task = capsule.root.joinpath(*local_agent_module.AGY_TASK_PARTS_DIR)
     assert "".join(path.read_text(encoding="utf-8") for path in sorted(task.glob("part-*.md"))).count(head) == 1
@@ -221,8 +221,9 @@ def test_agy_s_repair_round_carries_the_split_guidance_once(tmp_path: Path) -> N
 
 def test_a_repair_instruction_replaces_the_stock_wording(tmp_path: Path) -> None:
     """The correction window's patch round asks for part of the answer: the
-    capsule carries its wording instead of "a complete result", and agy -- whose
-    session then holds only a patch -- is pointed at the previous answer too."""
+    capsule carries its wording instead of "a complete result" -- and not the
+    error list beside it, which the instruction already holds -- and agy, whose
+    session then holds only a patch, is pointed at the previous answer too."""
 
     manager = AgentCapsuleManager(tmp_path / "runtime")
     location = manager.resolve_location()
@@ -239,14 +240,17 @@ def test_a_repair_instruction_replaces_the_stock_wording(tmp_path: Path) -> None
     assert "not a diff" in json.loads(stock)["repair_instruction"]
     assert not (stock_capsule.root / "input" / local_agent_module.REPAIR_INSTRUCTION_FILE).exists()
 
+    assert json.loads(stock)["validation_errors"] == ["Row 1 is empty."]
     capsule, payload = create(repair_instruction="只输出 <patch> 块")
     assert json.loads(payload)["repair_instruction"] == "只输出 <patch> 块"
+    assert "validation_errors" not in json.loads(payload)
+    assert not (capsule.root / "input" / "validation-errors.txt").exists()
     instruction = capsule.root / "input" / local_agent_module.REPAIR_INSTRUCTION_FILE
     assert instruction.read_text(encoding="utf-8") == "只输出 <patch> 块"
 
     driver = _agy_driver(tmp_path)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
+    driver._prepare_project = lambda _root, native=False: None
 
     def prepared(capsule):
         driver._prepare_capsule_input(capsule, b"")
@@ -289,7 +293,7 @@ def test_agy_names_every_task_part_or_a_range_within_its_argv_bound(tmp_path: Pa
     task = _agy_task_parts(root, count=200)
     capsule = SimpleNamespace(root=root, messages_path=root / "x.json", continuation_of="")
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
+    driver._prepare_project = lambda _root, native=False: None
     prompt = driver._argv(capsule, native_search=False, probe=SimpleNamespace())[2]
     assert len(prompt.encode("utf-16-le")) // 2 <= driver.config.channel.opening_max_chars
     assert prompt.endswith(f"{task.resolve()}{os.sep}part-01.md to part-200.md (200 files, numbered in order)")
@@ -424,8 +428,7 @@ def test_the_first_step_sentence_sits_with_the_repair_and_native_clauses(
     capsule = SimpleNamespace(root=root, messages_path=messages_path, continuation_of="")
     _agy_task_parts(root)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
-    driver._grant_permissions = lambda *_args, **_kwargs: None
+    driver._prepare_project = lambda _root, native=False: None
 
     def prompt_of(**kwargs) -> str:
         argv = driver._argv(capsule, probe=SimpleNamespace(), **kwargs)
@@ -477,31 +480,33 @@ def test_agy_native_and_media_calls_use_separate_projects(tmp_path: Path) -> Non
     driver._resolved_command = ("agy",)
     seen: list[tuple[Path, bool]] = []
 
-    def _fake_ensure(root, native=False):
+    def _fake_prepare(root, native=False):
         seen.append((Path(root), native))
-        return ("native-id" if native else "media-id"), "digest"
 
-    driver._ensure_project = _fake_ensure
-    granted: list[tuple[str, tuple[str, ...]]] = []
-    driver._grant_permissions = lambda pid, *, mcp_tools=(), rules=(): granted.append(
-        (pid, tuple(rules))
-    )
+    driver._prepare_project = _fake_prepare
+
+    def allowed(argv):
+        return tuple(json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"])
+
+    def working_root():
+        return driver._working_root(None, capsule, session_scope="task", conversation_key="")
 
     media = driver._argv(capsule, native_search=False, probe=SimpleNamespace())
+    media_cwd = working_root()
     native = driver._argv(capsule, native_search=True, probe=SimpleNamespace())
+    native_cwd = working_root()
 
     # Both get the read permission (agy 1.2.13 checks `read_file` too); only
     # the entitled project gets the fetch permission: agy auto-denies an
     # ungranted call in headless mode and ends the turn with it (2026-08-30).
-    assert granted == [
-        ("media-id", AGY_READ_PERMISSION_RULES),
-        ("native-id", AGY_READ_PERMISSION_RULES + AGY_NATIVE_PERMISSION_RULES),
-    ]
+    assert allowed(media) == AGY_READ_PERMISSION_RULES
+    assert allowed(native) == AGY_READ_PERMISSION_RULES + AGY_NATIVE_PERMISSION_RULES
 
     assert media[media.index("--agent") + 1] == AGY_AGENT_NAME
     assert native[native.index("--agent") + 1] == AGY_NATIVE_AGENT_NAME
-    assert media[media.index("--project") + 1] == "media-id"
-    assert native[native.index("--project") + 1] == "native-id"
+    # Nothing registered: each call runs in its project, where agy finds the hook.
+    assert "--project" not in media + native
+    assert (media_cwd, native_cwd) == (seen[0][0], seen[1][0])
 
     (media_root, media_native), (native_root, native_native) = seen
     assert media_native is False and native_native is True
@@ -670,13 +675,10 @@ def test_agy_driver_verifies_project_and_prepares_audio_inside_episode(
     local_path = Path(rewritten[0]["content"][1]["file"]["local_path"])
     assert local_path.parent == episode / "media"
     assert local_path.read_bytes() == b"fake-audio-mp4"
-    state = json.loads(
-        (tmp_path / "runtime" / ".agents" / "finesub-project.json").read_text(
-            "utf-8"
-        )
-    )
-    assert state["project_id"] == "11111111-2222-3333-4444-555555555555"
-    assert len(state["hook_digest"]) == 64
+    # The project is the domain's `.agents/`, checked in place; agy was
+    # asked to register nothing.
+    assert (tmp_path / "runtime" / ".agents" / "hooks.json").is_file()
+    assert not (tmp_path / "runtime" / ".agents" / "finesub-project.json").exists()
 
 
 def test_agy_tags_a_leaked_thought_on_the_returned_attempt(tmp_path: Path) -> None:
@@ -2821,12 +2823,10 @@ def test_a_tool_call_picks_its_project_by_retrieval_entitlement(
 
     seen: list[tuple[str, bool]] = []
 
-    def _fake_ensure(project_root, *, native=False, tool=False, protocol=""):
+    def _fake_prepare(project_root, *, native=False, tool=False, protocol=""):
         seen.append((project_root.name, native))
-        return "11111111-1111-1111-1111-111111111111", "digest"
 
-    driver._ensure_project = _fake_ensure  # type: ignore[assignment]
-    driver._grant_permissions = lambda *a, **k: None  # type: ignore[assignment]
+    driver._prepare_project = _fake_prepare  # type: ignore[assignment]
 
     capsule = SimpleNamespace(root=capsule_root, messages_path=messages)
     server = {"command": "srv", "args": (), "env": {}, "tools": (), "view_roots": ()}

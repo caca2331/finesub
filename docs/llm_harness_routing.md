@@ -3,7 +3,7 @@
 > 从 [`llm_harness_behavior.md`](llm_harness_behavior.md) 拆出（2026-08-16，原文 930 行）。
 > 那份仍是 harness 运行时行为的总入口；本文是它的一块，单独成篇是因为读者不同。
 
-> **面向使用者的同一主题**在 [`manual/model-routing.md`](manual/model-routing.md)：
+> **面向使用者的同一主题**在 [`manual/guide/model-routing.md`](manual/guide/model-routing.md)：
 > 那份讲「你要改哪几行」，本文讲「运行时按什么规则挑、限流怎么算、思考档位怎么换算」。
 
 
@@ -35,7 +35,7 @@ provider adapter 从一开始就带 base URL，只有打包模型走的这条不
 **作用域只到 `generateContent`。** Files API 上传（`client.py`）、`countTokens`
 （`token_budget.py`）、grounded 搜索（`web_search.py`）各自还硬编码着 Google 的 host。它们的
 版本段各不相同（`countTokens` 自带 `api_version`），把一个带版本的 base 映射过去语义不明，
-所以没有一并改——要做得先定「base 是否含版本」这件事。用户向的说明在 `manual/env.md`。
+所以没有一并改——要做得先定「base 是否含版本」这件事。用户向的说明在 `manual/guide/env.md`。
 
 ## 优先模型 overlay
 
@@ -52,7 +52,7 @@ client、resume identity）自动贯通；入口**无条件安装**（空即清�
 逐格解析链 `CLI[组] > CLI[default] > config[组] > config[default]`，不做字典合并。
 
 覆盖后的组进 `referenced_group_ids`，于是自动进 `routing_identity_digest`——改这张表作废
-checkpoint，与其它路由改动同口径。决策理由见 `llm_design_notes.md` 的路由决策表。
+checkpoint，与其它路由改动同口径。决策理由见 `ledgers/llm_design_notes.md` 的路由决策表。
 
 ## 模型事实、池与路由链
 
@@ -182,7 +182,7 @@ transport 成功后只删除本次原子创建并记下的 episode；transport �
 有界现场并写稳定 evidence locator。运行时不扫描、认领或清扫别的 episode。打包安装的 parent 是
 当前大文件根下 `agent-capsules`；源码 checkout 使用仓库外
 `%TEMP%\finesub-agent-runtime\<完整域 digest>`（Linux 与 macOS 上名字带 uid、权限 0700，见 `agent_paths.machine_temp_root`）。清理、搬迁和卸载语义见
-[`docs/manual/resources.md`](manual/resources.md)。
+[`docs/manual/guide/resources.md`](manual/guide/resources.md)。
 
 **打包 Gemini 这条链是 REST 直连**：所有生成类调用（含音频多模态）走
 `client.complete` → `llm.chat_complete` → `_gemini_generate_content`，free tier 失败可
@@ -246,7 +246,7 @@ Gemini 3.x 通过 `thinkingConfig.thinkingLevel` 控制思考深度；`thinking_
 
 2026-07-12 使用 `GEMINI_FREE` 直连实测确认 `gemini/gemini-3.1-flash-lite` 支持原生 thinking（`thinkingLevel=medium` 返回 `thoughtsTokenCount`）；此前 catalog 将其标为不支持是误判（该结论在旧 `supports_reasoning` 列时代得出，现映射列同样适用）。
 
-按 token 数计的 `thinking_budget`（供不支持 thinkingLevel 的模型）不再单独维护，默认由 level 按 API 输出上限的比例派生（`config.thinking_budget_for_level`）：low/medium/high = 20%/40%/60% × 65,536 → 13,107 / 26,214 / 39,321。例外是模型自己的上限更低时：catalog 的 `thinking` 列写三个整数，就是三档实际发出的预算（`model_catalog.dispatched_thinking`），出厂的 2.5 Flash 写 `24576,16384,8192`——派生的 26,214 / 39,321 超过它的上限 24,576，API 会拒绝整次调用。写法见 [`manual/model-routing.md`](manual/model-routing.md)「`thinking`」。
+按 token 数计的 `thinking_budget`（供不支持 thinkingLevel 的模型）不再单独维护，默认由 level 按 API 输出上限的比例派生（`config.thinking_budget_for_level`）：low/medium/high = 20%/40%/60% × 65,536 → 13,107 / 26,214 / 39,321。例外是模型自己的上限更低时：catalog 的 `thinking` 列写三个整数，就是三档实际发出的预算（`model_catalog.dispatched_thinking`），出厂的 2.5 Flash 写 `24576,16384,8192`——派生的 26,214 / 39,321 超过它的上限 24,576，API 会拒绝整次调用。写法见 [`manual/reference/routing-and-custom-models.md`](manual/reference/routing-and-custom-models.md)「常用配置键速查」。
 
 出厂旋钮实况（2026-08-12 调整）：
 
@@ -264,7 +264,7 @@ research 写的 context pack 每个窗口都读，knowledge 直接写库；换�
 ## 模型配置、速率限制与显式 reasoning
 
 `model_catalog.toml` 是模型事实表，**一个 `[models.<名字>]` 表一个可调用的 (provider, 模型)**，
-键与默认值见 `docs/manual/custom-models.md`「模型事实表（catalog）」，加载在 `routing/model_catalog.py`。
+键与默认值见 `docs/manual/reference/routing-and-custom-models.md`「常用配置键速查」，加载在 `routing/model_catalog.py`。
 `provider_tier` 与 `.env` entry 名一致（`GEMINI_FREE`、`GEMINI_PAID`，或自定义 provider id）。
 **`tpm`/`tpd` 仅指输入 token**（不含输出/thinking）；`rpd`/`tpd` 仅供人工参考，运行时
 **不预追踪**日额度。
@@ -327,7 +327,7 @@ catalog 的键；`config.toml` 只留编排（`[llm.model_groups]`、`[llm.prese
   `Server disconnected without sending a response`）被判为 permanent：不重试、不换候选，一窗失败
   整个纠错阶段失败。
 - **错误分类**（`client.classify_quota_error`，按**结构化 `quotaId`** 而非 `retryDelay` 提示）：`...PerDay...` → `DAILY`、`...PerMinute...` → `PER_MINUTE`、其余 429/限流 → `OTHER_RATE`。**不用 retry 提示判日限**——Gemini 对真·日耗尽也返回 ~20–60s 的通用退避，提示区分不了日/分钟（旧 `has_short_retry_hint` 门控正因此把真日限误当瞬时，已删）。
-- **日封禁需 strike 确认（per-key）**：单发的 `PerDay` 不立即封。`rate_limit.note_daily_quota_hit` 累计 strike，**连续 ≥3 次**（`DAILY_STRIKE_COUNT`；成功即 `reset_daily_strikes` 清零）才在 `.state` 的 `key_freeze` 记一行 `<tier>/<model>/<key_id>`、冻到下一个 **Pacific 零点**，期间跳过该 key（`finesub quota thaw` 可提前放回）。不再要求首末跨度（旧 `DAILY_STRIKE_SPAN_SECONDS` 已删），但**跨 Pacific 日的旧 strike 会被丢弃**（2026-08-08）——此前时间戳只写不读、streak 只在成功或封禁时清零，导致「周一两次 flicker + 周四一次 429」在全新日额度上凑满 3 次而误封。strike **按 HTTP 尝试计数**（含同一逻辑调用的 sticky 重试）是有意为之：尝试之间的等待是 `max(指数退避, provider retryDelay)`，真·PerDay 429 带的 retryDelay 很长，所以三次尝试跨越的是有意义的时间段，而非一阵突发。strike 与日封禁以 **`(tier, model, key_id)`** 记账（照 exa `ApiKeyPool` 模式）：named key 用其名称，匿名 key 用 `sha256:<前12位hex>`——**.state 不明文存 key 原值**。一把 key 的日封不连带同 endpoint 的其他 key。免费档 `PerDay` 信号会 flicker，故不凭一次就封整天。strike 落 `.state` 的 `llm_rate_limit`，写入时按 key **合并**而非整段覆盖（limiter 是 `lru_cache` 的、内存副本在 `__init__` 时读取一次）；日封禁本身不进内存副本，每次判断都读 `key_freeze`，所以另一个进程写下的封禁、或 `finesub quota thaw` 的放回都在下一次判断生效，放回不会被写回。`PerMinute`/普通 429、临时 5xx 退避重试或回退下一 endpoint；生成请求单次 timeout 随允许的输出量推算（软/硬两段，见 `llm_harness_behavior.md`「API 调用的两段超时」），**sticky retry budget 为 3**（观察发现哪怕 5xx 也会占用日额度，故从 7 下调并拉长退避），但连续两次 timeout 会提前抛出原始 timeout failure；参数/鉴权等不可重试 4xx 立即上抛。
+- **日封禁需 strike 确认（per-key）**：单发的 `PerDay` 不立即封。`rate_limit.note_daily_quota_hit` 累计 strike，**连续 ≥3 次**（`DAILY_STRIKE_COUNT`；成功即 `reset_daily_strikes` 清零）才在 `.state` 的 `key_freeze` 记一行 `<tier>/<model>/<key_id>`、冻到下一个 **Pacific 零点**，期间跳过该 key（`finesub quota thaw` 可提前放回）。不再要求首末跨度（旧 `DAILY_STRIKE_SPAN_SECONDS` 已删），但**跨 Pacific 日的旧 strike 会被丢弃**（2026-08-08）——此前时间戳只写不读、streak 只在成功或封禁时清零，导致「周一两次 flicker + 周四一次 429」在全新日额度上凑满 3 次而误封。strike **按 HTTP 尝试计数**（含同一逻辑调用的 sticky 重试）是有意为之：尝试之间的等待是 `max(指数退避, provider retryDelay)`，真·PerDay 429 带的 retryDelay 很长，所以三次尝试跨越的是有意义的时间段，而非一阵突发。strike 与日封禁以 **`(tier, model, key_id)`** 记账（照 exa `ApiKeyPool` 模式）：named key 用其名称，匿名 key 用 `sha256:<前12位hex>`——**.state 不明文存 key 原值**。一把 key 的日封不连带同 endpoint 的其他 key。免费档 `PerDay` 信号会 flicker，故不凭一次就封整天。strike 落 `.state` 的 `llm_rate_limit`，写入时按 key **合并**而非整段覆盖（limiter 是 `lru_cache` 的、内存副本在 `__init__` 时读取一次）；日封禁本身不进内存副本，每次判断都读 `key_freeze`，所以另一个进程写下的封禁、或 `finesub quota thaw` 的放回都在下一次判断生效，放回不会被写回。`PerMinute`/普通 429、临时 5xx 退避重试或回退下一 endpoint；生成请求单次 timeout 随允许的输出量推算（软/硬两段，见 `llm_harness_behavior/transport-and-timeouts.md`「流式调用与两段超时」），**sticky retry budget 为 3**（观察发现哪怕 5xx 也会占用日额度，故从 7 下调并拉长退避），但连续两次 timeout 会提前抛出原始 timeout failure；参数/鉴权等不可重试 4xx 立即上抛。
 - **429/可重试错误退避公式**：`sleep = min(max(4×2^attempt, parse_retry_after_seconds(exc)), 300) + 1`（基数 2026-07-29 由 0.5 改为 4，同上：少烧额度、拉长间隔）。`parse_retry_after_seconds`（`rate_limit.py`）解析主流 provider 的等待提示（Gemini `retryDelay`/`"Please retry in Xs"`、OpenAI/Anthropic `Retry-After`/`retry_after`、通用 `"wait Xs"`/`"try again in Xs"`），无提示时取 0；上限 300s 防止 provider 返回异常大值。
 - **Endpoint 链**：`LLMRole` 仍是调用点兼容 API，但实际有序 target 来自 `model_routes.toml` 的
   route chain。`audio_multimodal`（纠错窗 / fast 纠错步）API 基链为
@@ -390,7 +390,7 @@ catalog 的键；`config.toml` 只留编排（`[llm.model_groups]`、`[llm.prese
 - **`countTokens`** 与文件上传不走生成限流器；`test_profile` 禁用 limiter 以免拖慢单测。
 
 没有会话要求回复写 `<reasoning>` 块（纠错窗 v107 起，其它会话 2026-11-08 起）；只有 `basicA` 交付终稿时先写不超过 8 行的
-`<decisions>` 决定清单（v109，见 [`llm_harness_behavior.md`](llm_harness_behavior.md)）。运行时不改写 message；
+`<decisions>` 决定清单（v109，见 [`llm_harness_behavior/window-io-and-thresholds.md`「各变体输出契约」](llm_harness_behavior/window-io-and-thresholds.md#各变体输出契约)）。运行时不改写 message；
 `<decisions>` 缺块不校验、不重试，模型自己写的 `<reasoning>` 与 `<decisions>` 都不参与业务解析。
 
 ### 纠错 prompt variant（由任务组格子决定）

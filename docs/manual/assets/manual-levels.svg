@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 260" width="1120" height="260" role="img" aria-label="FineSub 手册三级阅读路线">
+  <rect width="1120" height="260" rx="16" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', sans-serif">
+    <text x="36" y="40" fill="#f8fafc" font-size="18" font-weight="700">手册怎么读：先跑通，再按需查，细节给 Agent 或进阶查表</text>
+    <text x="36" y="62" fill="#94a3b8" font-size="13">不需要从头看到尾。新用户走完第一级就能出片，常用功能看第二级，全量选项与精确契约收在第三级参考页。</text>
+
+    <!-- Level 1 -->
+    <rect x="36" y="88" width="320" height="142" rx="12" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+    <rect x="54" y="104" width="94" height="24" rx="12" fill="#0284c7"/>
+    <text x="101" y="120" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">第一级 · 入门</text>
+    <text x="54" y="152" fill="#f8fafc" font-size="16" font-weight="700">快速上手（Quick Start）</text>
+    <text x="54" y="176" fill="#bae6fd" font-size="12.5">不讲复杂参数，只做 3 件事：</text>
+    <text x="54" y="198" fill="#e0f2fe" font-size="12.5">① 装软件 → ② 配 Key/订阅 → ③ 出第一份字幕</text>
+
+    <text x="378" y="164" text-anchor="middle" fill="#64748b" font-size="24" font-weight="700">→</text>
+
+    <!-- Level 2 -->
+    <rect x="400" y="88" width="330" height="142" rx="12" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.5"/>
+    <rect x="418" y="104" width="94" height="24" rx="12" fill="#4f46e5"/>
+    <text x="465" y="120" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">第二级 · 指南</text>
+    <text x="418" y="152" fill="#f8fafc" font-size="16" font-weight="700">完整功能手册（Guide）</text>
+    <text x="418" y="176" fill="#c7d2fe" font-size="12.5">用顺手后按场景查阅：</text>
+    <text x="418" y="198" fill="#e0e7ff" font-size="12.5">转写 · 说话人 · 知识库 · 旁轨 · 批量 · Agent 驱动</text>
+
+    <text x="752" y="164" text-anchor="middle" fill="#64748b" font-size="24" font-weight="700">→</text>
+
+    <!-- Level 3 -->
+    <rect x="774" y="88" width="310" height="142" rx="12" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+    <rect x="792" y="104" width="114" height="24" rx="12" fill="#059669"/>
+    <text x="849" y="120" text-anchor="middle" fill="#ffffff" font-size="12" font-weight="700">第三级 · 精确参考</text>
+    <text x="792" y="152" fill="#f8fafc" font-size="16" font-weight="700">Agent 与进阶查表（Reference）</text>
+    <text x="792" y="176" fill="#a7f3d0" font-size="12.5">供外部编码 Agent 按需直读：</text>
+    <text x="792" y="198" fill="#d1fae5" font-size="12.5">全量选项 · 重跑清理 · 路由契约 · JSONL/TOML</text>
+  </g>
+</svg>

@@ -1,10 +1,10 @@
 # 性能测量纪律：一个数字算数的六个条件
 
 **动性能之前先读这一份**，它短。测出来的数、以及每次结论的来龙去脉在
-[`bench-baselines.md`](bench-baselines.md)——那份是流水账，本份是读它和写它的规矩。
+[`experiments/bench-baselines.md`](experiments/bench-baselines.md)——那份是流水账，本份是读它和写它的规矩。
 
 计划出处：维护者本地计划里的 P4 纪律（不随公开快照发布）。2026-09-03 从
-`bench-baselines.md` [第一节 删掉这条规则](bench-baselines.md#一删掉这条规则别的信号能覆盖吗--不能)整节搬出，**正文逐字未改**：纪律是稳定规范、常读，而基线是按
+`experiments/bench-baselines.md` [第一节 删掉这条规则](experiments/bench-baselines.md#一删掉这条规则别的信号能覆盖吗--不能)整节搬出，**正文逐字未改**：纪律是稳定规范、常读，而基线是按
 时间堆积的实验记录，两者混在一份 3500 行的文档里，前者就被后者埋掉了。
 
 ⚠ **本机不是干净测量环境。** 桌面常驻负载让 GPU 在「空闲」时也有 10–23% 利用率、
@@ -66,16 +66,16 @@ encoder 引擎 12%、58–82 W。因此**绝对 ms 偏大**，而**比值类结�
 3. **一个不报错、只慢十倍的失败模式，会静默污染任何同期的耗时读数**——包括别人的。
    量性能之前先对一次空载基线（本仓的惯例），这条是那条惯例的理由之一。
 
-修法不是调参，是**用完归还**：见 `speech/diarization/{runner.py 的 close(), diarizen_runtime.py 的
-loaded_model(), nemotron3_backend.py 的 frame_activity()}`，每个后端各一处。
+修法不是调参，是**用完归还**：见 `speech/diarization/{ts_runtime.py 的 loaded_model(),
+nemotron3_backend.py 的 frame_activity()}`，加载的每个模型各一处。
 
 ## 别只为本机的卡调
 
-为本机显卡调性能时，项目支持的其他 NVIDIA 卡（CT2 那侧 sm_70–sm_120、≥4 GB 显存）不求每张最优，但不能太糟（owner 2026-11-03）。做法：参数按设备属性推（SM 数、共享内存上限、计算能力），不写死本机的最优值；只有新架构才有的路径（bf16 tensor core、Triton）留一条通用回退，并能用开关强制走回退在本机验证；汇报写明别的卡没实测、靠什么推断不会太糟。
+为本机显卡调性能时，项目支持的其他 NVIDIA 卡（sm_75–sm_120、≥4 GB 显存）不求每张最优，但不能太糟（owner 2026-11-03）。做法：参数按设备属性推（SM 数、共享内存上限、计算能力），不写死本机的最优值；只有新架构才有的路径（bf16 tensor core、Triton）留一条通用回退，并能用开关强制走回退在本机验证；汇报写明别的卡没实测、靠什么推断不会太糟。
 
 ## 相关
 
-- [`bench-baselines.md`](bench-baselines.md)——本机基线与二十三节实验记录（编号从「二」起，
+- [`experiments/bench-baselines.md`](experiments/bench-baselines.md)——本机基线与二十三节实验记录（编号从「二」起，
   因为第一节就是本文；**不要重编号**，全仓有 24 处按中文数字引用它，
   `test_doc_links` 的 `test_every_chinese_numeral_section_reference_lands` 守着）。
 - [`data-index.md`](data-index.md)——量的时候用哪份素材。

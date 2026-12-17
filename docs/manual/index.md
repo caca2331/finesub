@@ -1,46 +1,88 @@
-# 使用手册
+# FineSub 使用手册
 
-写给使用者的文档都在这个目录里。按你现在要做的事挑一份读，不必从头看到尾。
+欢迎使用 FineSub。这份手册按**「先跑通，再按需查，细节给 Agent 或进阶查表」**分成三级，不需要从头看到尾。
 
-实现层的算法、契约与实验记录在 `docs/` 根下（开发者参考，用户可跳过），入口是 [开发者说明](../../README_DEV.md)；两边的分界是读者而不是主题，约定见 [docs/README.md](../README.md)。
+![FineSub 手册阅读路线](assets/manual-levels.svg)
 
-## 第一次上手
+> 不想记命令行参数和手写配置文件？直接看 [让 AI Agent 替你调用与维护 FineSub](guide/use-with-agent.md)，用自然语言让 Claude Code / Codex / Antigravity / Cursor 替你操作。
 
-| 想做什么 | 看哪份 |
+---
+
+## 第一级：快速上手
+
+刚接触 FineSub？按顺序看这四页即可跑出第一份中文字幕，只留首次跑通必需的步骤：
+
+1. [上手总览](quickstart/index.md) —— 电脑配置要求与三步路线图
+2. [安装 FineSub](quickstart/install.md) —— Windows x64 安装与 `finesub doctor` 自检
+3. [接入 AI 纠错翻译](quickstart/setup-ai.md) —— 配置网络代理（如需要）与免费 Gemini API Key
+4. [跑出第一份中文字幕](quickstart/first-subtitle.md) —— 拿 5 分钟片段试跑、找到成品 SRT 与断点续跑
+
+---
+
+## 第二级：完整功能手册
+
+跑通第一份字幕后，遇到具体需求再来查对应这一页。
+
+### 核心工作流
+
+| 主题 | 你能在这里查到什么 |
 | --- | --- |
-| 用 `uv tool install finesub` 装安装版（自带运行环境与依赖，只支持 Windows x64） | [README「快速开始」](../../README.md#快速开始) |
-| 配 Gemini／Exa／Tavily 的 API key，写进 `.env` | [环境变量与 API Key](env.md) |
-| 升级安装版（`uv tool upgrade finesub`），或卸载它（要按顺序跑两条命令） | [安装版命令说明「卸载」](../../cli/README.md#卸载) |
+| [运行产物与阶段控制](guide/outputs.md) | 每个文件是干什么的、`--stage` 怎么选、用 `-annotated.csv` 抽查低置信行、改字幕与常用重跑 |
+| [转写后端选择](guide/asr-backends.md) | 本机 Whisper、本地 MOSS 与云端五家（MAI2 / Scribe / MOSS Pro / Qwen / Gemini）怎么选、费用与防扣费 |
+| [说话人分离](guide/diarization.md) | 多人对谈自动分轨（`--diarize`）、按人导出原文、读懂说话人（`spk`）列与商用许可署名 |
+| [中文素材处理](guide/chinese.md) | 中文视频只纠错不翻译、忠实版 vs 润色版、统一简体与推荐后端 |
+| [批量处理](guide/batch.md) | 一次跑多个视频、任务清单（`tasks.jsonl`）写法与断点续批 |
 
-从源码装（Linux / macOS 只能这样）：clone 仓库、装依赖、装完自检见 [仓库安装](repo-install.md)；ASR 必需的补丁版 CTranslate2（识别引擎），或怀疑装成了原版，见 [安装补丁版 CTranslate2](ct2-wheel.md)。
+### 进阶增强
 
-## 跑起来之后
-
-| 想做什么 | 看哪份 |
+| 主题 | 你能在这里查到什么 |
 | --- | --- |
-| 弄清任务目录里每个文件是什么、`--stage` 停在哪一档、低置信度的行去哪看 | [运行产物](outputs.md) |
-| 字幕太长或太短；调识别侧与 LLM 侧的参数；想知道大概要跑多久 | [调参](tuning.md) |
-| 一次跑多个输入：manifest 怎么写、运行期加任务与插队、中断后续跑 | [一次跑多个输入](batch.md) |
-| 判出每行字幕是谁说的（`--diarize`）：怎么开、⚠ 模型许可、GPU 与 CPU、多出来的产物；⚠ 成品译文不标说话人，能直接按人分轨导出的只有识别原文 | [说话人分离](diarization.md) |
-| 选转写后端（`--asr`）：本机 Whisper、本机显卡上的开源 MOSS，或直接给出时间与说话人的云端 MAI2、Scribe、MOSS Pro、Gemini 3.5 Transcribe，以及云端的文字配本机 MOSS 说话人的 `moss-diarization-aligner`——几家怎么比、要跑多久、隐私与费用、额度与 key；续跑用的是谁 | [转写后端](asr-backend-choice.md) |
-| 素材是中文：只纠错不翻译、统一简体、推荐怎么转写 | [中文素材](chinese.md) |
-| 让它记住专有名词与译名，或沿用一套翻译口味（`--style`） | [知识库](knowledge.md) |
-| 自己开一个共享知识库给别人投稿、拉取 | [自建共享库](share-server.md) |
+| [知识库与翻译风格](guide/knowledge.md) | 记住主播专名与游戏译名、下载游戏专名表、固定翻译风格、精修字幕回喂与社区共享 |
+| [背景媒体与直播弹幕（旁轨）](guide/side-tracks.md) | 陪看直播喂入作品字幕与直播弹幕，区分作品原声与主播吐槽 |
+| [自建共享知识库](guide/share-server.md) | 用 Cloudflare 信箱或自托管服务器给字幕组搭建共享词库 |
+| [让 AI Agent 替你调用与维护 FineSub](guide/use-with-agent.md) | 通过自然语言 Prompt 让 Claude Code / Codex / Antigravity 替你操作 FineSub（含 6 组示例与源码任务包） |
 
-## 模型、额度与硬件
+### 模型、路由与本机订阅
 
-| 想做什么 | 看哪份 |
+| 主题 | 你能在这里查到什么 |
 | --- | --- |
-| 选哪个 Whisper；分离器和第二模型各起什么作用；几家 LLM 后端实际好不好用 | [模型选择](models.md) |
-| 改某个任务用哪个模型、换预设、调思考档位、走代理 | [模型路由配置](model-routing.md) |
-| 接自己的 API 端点（DeepSeek、OpenRouter 等），或改出厂模型的限额、输出上限 | [接自己的模型](custom-models.md) |
-| 用本机已登录的 AI 订阅（或自备 key 的本机 agent）代替 Gemini API 额度：Codex／Claude Code／Antigravity，以及 DeepSeek Harness、CodeBuddy | [本机 Agent 后端](agent.md) |
-| 数据存在哪、怎么搬到别的盘、卸载时各项删什么留什么；显卡支持到哪、档位与 CPU 回退；哪些平台支持到什么等级（Linux / AMD / macOS） | [资源与大文件](resources.md) |
+| [模型一览与选型](guide/models.md) | Whisper 模型对比、人声分离与二次校验、各家 LLM 的实际使用体验 |
+| [模型路由与代理](guide/model-routing.md) | 切换模型方案（预设）、平衡质量与额度（难度档）、长视频快速粗纠与配置 `[api] proxy` |
+| [接入自定义模型与端点](guide/custom-models.md) | 接 DeepSeek、OpenRouter 或自建 OpenAI / Anthropic 兼容接口的最小闭环 |
+| [用本机 AI 订阅跑](guide/agent.md) | 让 FineSub 内部调用 Antigravity / Codex / Claude Code / dsh / CodeBuddy 订阅替代 API 额度 |
 
-## 出问题了
+### 配置、硬件与排查
 
-先查 [故障排查](troubleshooting.md)。它按症状（回退 CPU、显存告警、空字幕、429、设置没生效……）指到对应的那一页，本身不放正文。
+| 主题 | 你能在这里查到什么 |
+| --- | --- |
+| [参数调优参考](guide/tuning.md) | 调整字幕长短、停留时间、直接传视频链接与大致耗时 |
+| [环境变量与 API Key 详解](guide/env.md) | `.env` 账户级加密、多把 Key 池化、各家 Key 申请与额度解冻 |
+| [硬件、磁盘与维护](guide/resources.md) | 显卡支持与五档位、大文件搬盘、`config.toml` 总表、升级清理与卸载 |
+| [从源码安装](guide/source-install.md) | Linux / macOS / AMD / Intel 显卡用户与开发者的源码安装及补丁版 CTranslate2 |
+| [故障排查速查表](guide/troubleshooting.md) | 按报错和现象快速定位解决办法，以及提交 Issue 的准备清单 |
+| [匿名用量数据（遥测）](guide/telemetry.md) | 收什么、不收什么、什么时候发，怎么查看待发数据、怎么关 |
 
-## 交给 agent 做
+---
 
-手边有 Claude Code 这类编码 agent、又有一份源码仓库的话（这几件事要在仓库里做，只装了安装版不行），审一次运行结果、把参考资料收进知识库、打一个反馈包这些事可以直接交代给它——说什么话它就去读哪一份，见 [agent 任务](agent-tasks.md)。⚠ 它收资料写进的是仓库自己的知识库，安装版日常用的那份收不到，见同一页开头。
+## 第三级：精确参考（供 Agent 与进阶查阅）
+
+把全量选项表、重跑清理矩阵、JSONL / TOML 精确契约与边界规则集中在这里，既供编码 Agent 按需直读，也供进阶用户查表：
+
+| 参考页 | 内容 |
+| --- | --- |
+| [精确参考总入口（Agent 路由页）](reference/index.md) | 操作硬不变量 + 按用户诉求直达各参考页的触发词路由表 |
+| [命令行选项与配置全表](reference/cli-options.md) | 识别侧与 LLM 侧完整选项表、默认值与 `[chunking]` 边界 |
+| [重跑清理与批量控制面](reference/rerun-and-batch.md) | 产物依赖链与完整重跑清理表、`tasks.jsonl` / `control.jsonl` / `--resume-batch` 契约 |
+| [转写后端与说话人分离细节](reference/asr-and-diarization.md) | 补漏转、强制对齐、`moss-diarization-aligner`、`--asr-transcript`、说话人续跑矩阵与三个 pass |
+| [模型路由与自定义端点参考](reference/routing-and-custom-models.md) | 出厂模型 ID、路由引擎与覆盖顺序、`model_catalog.toml` 配置键、Decisions 与窗口硬门槛 |
+| [本机 Agent、运行环境与 Key 池参考](reference/agent-and-runtime.md) | `local_agent_*`、`agent_session`、各 CLI 边界、下载镜像、`[runtime]`、AMD/Intel 细节与 Key 池规则 |
+| [知识库、资料吸收与旁轨参考](reference/knowledge-and-sidetracks.md) | `rendered/` 行文法、命令全表、`knowledge ingest` 操作规范、风格与旁轨锁定/告警恢复 |
+
+---
+
+## 实战示例与效果演示
+
+- [示例总览与图文教程](../../examples/README.md) —— 日语直播切片、多人陪看旁轨、批量处理手把手走一遍
+- [交互式效果对比页](../../examples/showcase/index.html) —— 用浏览器打开，直接对比原生 Whisper、稳定化与 LLM 精修中文的效果
+
+> 想了解底层算法、架构设计与实验基线？请看 [开发者说明](../../README_DEV.md) 与 [docs/README.md](../README.md)。

@@ -154,6 +154,51 @@ def test_relayed_requests_join_a_windows_input_digest_only_when_there_are_some()
                                                                                 user_requests=("要求",)))
 
 
+def test_pass_3_is_shown_its_windows_media_tracks_only_under_the_development_switch(monkeypatch):
+    """The test of whether pass 3 should read the side tracks (side-track plan): off, nothing changes -- not the
+    prompt, not a window's digest; on, each window reads its correction window's media tracks, not the chat."""
+    from finesub.llm.side_tracks.tracks import KIND_CHAT, KIND_MEDIA, SideItem, SideTrack, SideTracks
+
+    tracks = SideTracks((SideTrack("film", KIND_MEDIA, "user", "台词", "ja", "absent", (SideItem(10.0, 12.0, "月へ", "かぐや"),),
+                                   "字幕组"),
+                         SideTrack("chat", KIND_CHAT, "user", "弹幕", "ja", "absent", (SideItem(11.0, None, "www"),))))
+    windows = [SimpleNamespace(chunk_id="0001", clip_start=5.0, clip_end=20.0, side_tracks=tracks),
+               SimpleNamespace(chunk_id="0002", clip_start=20.0, clip_end=40.0, side_tracks=None)]
+    monkeypatch.delenv(proofread_run.SIDE_TRACKS_ENV, raising=False)
+    assert proofread_run.side_track_text(windows) == {}
+    monkeypatch.setenv(proofread_run.SIDE_TRACKS_ENV, "1")
+    shown = proofread_run.side_track_text(windows)
+    assert list(shown) == ["0001"] and "月へ" in shown["0001"] and "www" not in shown["0001"]
+
+    lines = [line(corrected="行1", translation="译1")]
+    window = prompt.Window("0001", (0,))
+    ask = lambda **side: prompt.proofread_prompt(window, lines, title="clip", context_pack=None,  # noqa: E731
+                                                 style=prompt.style_text("", ""), **side)[1]
+    assert "<side_tracks>" not in ask() and ask() == ask(side_tracks="")
+    with_tracks = ask(side_tracks=shown["0001"])
+    assert "<side_tracks>\n" + shown["0001"] + "\n</side_tracks>" in with_tracks and "$" not in with_tracks
+    from finesub.llm.prompt_compose import side_tracks_trust_rules
+
+    assert side_tracks_trust_rules() in with_tracks, "the same trust rules as the correction's"
+    assert with_tracks.index("</side_tracks>") < with_tracks.index("这一段字幕")
+    digest = lambda side: proofread_run._input_digest(  # noqa: E731
+        window, lines, proofread_run.ProofreadInputs("t", None, "s", side_tracks=side))
+    assert digest({}) == proofread_run._input_digest(window, lines, proofread_run.ProofreadInputs("t", None, "s"))
+    assert digest(shown) != digest({})
+
+    # pass 3's lines have no kind column: under the switch a media line's note says so first
+    from finesub.llm.output_protocol import TranslatedCsvSegment
+
+    rows = [TranslatedCsvSegment(("1",), 0.0, 1.0, "月へ", "去月球", kind=KIND_MEDIA, note="据旁轨"),
+            TranslatedCsvSegment(("2",), 1.0, 2.0, "media", "媒体", kind=KIND_MEDIA),
+            TranslatedCsvSegment(("3",), 2.0, 3.0, "うん", "嗯")]
+    notes = lambda: [x.note for x in proofread_run.lines_of(rows, [1.0] * 3, {})]  # noqa: E731
+    assert notes() == [f"{proofread_run.MEDIA_NOTE}；据旁轨", proofread_run.MEDIA_NOTE, ""]
+    monkeypatch.delenv(proofread_run.SIDE_TRACKS_ENV)
+    assert notes() == ["据旁轨", "", ""]
+    assert f"「{proofread_run.MEDIA_NOTE}」" in with_tracks
+
+
 def test_a_window_reads_its_own_background_and_the_requests_marked_in_it():
     """Pass 3 sees the background the correction saw for the window (picked by its source ids), and a request
     written there as the user's gets the requests block even when the task has none for every window."""

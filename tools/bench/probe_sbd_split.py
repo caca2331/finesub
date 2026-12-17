@@ -69,7 +69,7 @@ from tools.segmentation_gold import gold
 
 REPO = "1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase"
 #: Pinned. A `main` that moves under us would silently restate every number in
-#: `bench-baselines.md` 第十九节 as if it had been measured on this model. The two
+#: `docs/experiments/bench-baselines.md` 第十九节 as if it had been measured on this model. The two
 #: digests are checked as well: a revision pin trusts the hub's resolution, a
 #: digest trusts nothing.
 REVISION = "d1769a597ce8dfaa070d436bc67d4ee761f58884"
@@ -405,7 +405,7 @@ def fetch_pinned(name: str, download) -> str:
     if digest != FILE_SHA256[name]:
         raise SystemExit(
             f"{name} is {digest}, pinned {FILE_SHA256[name]} -- the numbers in "
-            f"bench-baselines.md 第十九节 are not about this file"
+            f"docs/experiments/bench-baselines.md 第十九节 are not about this file"
         )
     return path
 

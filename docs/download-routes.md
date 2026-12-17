@@ -8,7 +8,7 @@
 下面每个设计都是它的推论。
 
 设计取舍与被否决的做法在维护者的本地归档里，不随仓库发布。**用户怎么读 `doctor` 那一行、什么时候该手动覆盖**在
-[`manual/resources.md`](manual/resources.md)「下载走哪条线」一节(2026-09-01 补;
+[`manual/reference/agent-and-runtime.md`](manual/reference/agent-and-runtime.md)「下载镜像与手动覆盖」一节(2026-09-01 补;
 在那之前这句指向的说明并不存在)。本文只讲机制与取舍,不复述用法。
 
 ## 1. 路线解析
@@ -64,10 +64,10 @@ huggingface。
 | 来源 | 体量 |
 | --- | --- |
 | `files.pythonhosted.org` 的全部 wheel | 约 257 MB |
-| `download-r2.pytorch.org` 的 torch / torchaudio / torchvision cu128 | 约 2.75 GB |
+| `download-r2.pytorch.org` 的 torch / torchaudio / torchvision cu130 | 约 1.93 GB |
 | 自建 GitHub Release 上的 patched CT2 | 数十 MB |
 
-普通 PyPI wheel 占依赖下载不到十分之一，**torch 三件套的镜像可行性是这一节的前置判定**。
+普通 PyPI wheel 只占依赖下载的一成多，**torch 三件套的镜像可行性是这一节的前置判定**。
 
 **不能只设 `UV_DEFAULT_INDEX`**：lock 已锁定 wheel 的绝对 URL，uv 会按这些 URL 下载。构建时
 从 canonical global lock 生成 `pylock.win-py312.cn.toml`（`scripts/make_cn_lock.py`）：
@@ -80,15 +80,22 @@ huggingface。
   的 lock。测试对**入库的那两份文件**再跑一次同样的比对（`test/bootstrap/test_cn_lock.py`），
   所以重新生成后漂移了也走不到用户机器上。
 - ✱ **marker 始终哈希 canonical lock**：两份 lock 只差在谁发货，若按实际安装用的那份计算，
-  跨地区就会被判成「依赖变了」而重建一个本来就正确的 5 GB 环境。
+  跨地区就会被判成「依赖变了」而重建一个本来就正确的约 4 GB 环境。
 
 `cli/install.ps1` 只认显式的 `FINESUB_PYPI_INDEX`：它跑在 FineSub 装好**之前**，自动判定就在
 它即将安装的那份 Python 里，此处用不上。从第一条 `finesub` 命令起路线正常解析。
+
+运行环境与附加包这边，`FINESUB_PYPI_INDEX` 设成空值时不用 cn lock、按 canonical lock 从官方源装（`RuntimeEnvironment.regional_lock`
+经 `active_mirror` 问，与 `doctor` 的说法一致）；设成非空地址时不改什么：cn lock 的地址是生成时定的，运行时不重写。
 
 **哈希不符要按「谁发的货」分方向**：cn lock 保留 canonical 的 sha256，所以 uv 会校验；镜像发错
 字节时哈希不符，而这恰恰是官方源能救的情况。把它判为不可重试等于把唯一的补救路径堵死。所以
 **从 cn lock 安装时哈希不符 → 回退 canonical 并降级该镜像；从 canonical 安装时哈希不符 →
 直接失败**（那时它确实说明文件本身有问题，换台主机也没用）。磁盘错误和解压错误不伪装成网络故障。
+
+按需安装的附加包（`kb-phonetic`，`src/finesub_bootstrap/addons.py`）走同一条路：`RuntimeEnvironment.install_into`
+用同一个 `_install_dependencies`（同目录的 `.cn.toml`、同一个回退判据与 `pypi` 降级计数）、同一份 uv 缓存与
+`apply_network_environment` 的代理，只是加了 `--target` 指向运行环境旁边的目录。
 
 managed Python 本体只有在找到兼容 uv 路径契约、可验证且稳定的公共镜像后才设
 `UV_PYTHON_INSTALL_MIRROR`；没有合格候选时继续官方源，不把 runtime 安装和 wheel 加速绑一起。
@@ -124,9 +131,9 @@ endpoint，cn 路由下就是第三方镜像，而那常常是有写权限的 to
 
 为避免公共镜像把可变的 `main` 解析成不同内容，三个生产模型都**固定 revision**。
 `model-manifest.json` 记录 repo、revision、必需相对路径、大小和 SHA-256。可选及平台专用模型也登记在里面、
-同样校验，按实际后端和参数准备：`whisper-ja`（显式 `--model`）、`whisper-mlx`（Apple Silicon 本地识别）、`moss-transcribe-diarize`
+同样校验，按实际后端和参数准备：`whisper-mlx`（Apple Silicon 本地识别）、`moss-transcribe-diarize`
 （`--asr moss-local`，`listedOnly`：只取 `from_pretrained` 打开的文件，`trust_remote_code` 执行的三个
-`.py` 也在其中、逐个校验）、`qwen-aligner`（`--asr-aligner`，MOSS 两家与 35t 的修补默认开；有 GPU 时它之后的 Whisper 那一步用本机转写的同一份 Whisper 权重，由 `ensure_asr_weights` 取）与 `sentence-boundary`（五家一体转写后端分句用，`listedOnly`：仓库里另有一个 1.1 GB 的 `.nemo` 用不上）。
+`.py` 也在其中、逐个校验）、`qwen-aligner`（`--asr-aligner`，MOSS 两家、Qwen 与 Gemini 的逐字重定时默认开；有 GPU 时它之后的 Whisper 那一步用本机转写的同一份 Whisper 权重，由 `ensure_asr_weights` 取）、`sentence-boundary`（六家一体转写后端分句用，`listedOnly`：仓库里另有一个 1.1 GB 的 `.nemo` 用不上）与 `fireredvad-aed`（同几家的修补找唱歌用，`--song-rescue`；`listedOnly`：仓库里另有两个 VAD 模型用不上）。
 
 ⚠ **非 LFS 的小文件不逐个钉哈希**（2026-11 全仓审计提出，判了不做）：`config.json`、tokenizer 与
 preprocessor 的配置这类文件跟着 revision 下载，逐文件的 SHA-256 只有 LFS 权重与 `listedOnly` 条目列出的文件。
@@ -305,14 +312,17 @@ audio-separator 自己从 GitHub 下 checkpoint，既不受 `HF_ENDPOINT` 控制
 ## 6. 会动的上游：ffmpeg 与 `digest_from`
 
 `runtime-manifest.json` 的五个资产默认按 `url` + `size` + `sha256` 钉死。✱ **ffmpeg 是唯一的
-例外**，带 `digest_from: "github-release-api"` 而不带 `size`/`sha256`。
+例外**，带 `release` + `name_pattern` + `digest_from: "github-release-api"`，既不钉文件名也不钉
+`size`/`sha256`。
 
-原因和 `download_checks.json` 同类：上游字节会动。BtbN/FFmpeg-Builds 的 `autobuild-<日期>` tag
-只保留几天的滚动窗口，而 `latest` tag 下的资产**每次构建都被删了重传**。所以这个位置上
-「钉一个哈希」不是选项。
+原因和 `download_checks.json` 同类：上游会动，而且动两层。BtbN/FFmpeg-Builds 的 `autobuild-<日期>` tag
+只保留几天的滚动窗口，而 `latest` tag 下的资产**每次构建都被删了重传**，所以「钉一个哈希」不是选项；
+`latest` 里每个大版本又只留最新的那个小版本（2026-12 是 `n8.1` 与 `n9.1`），上游从 9.0 升到 9.1 时
+`n9.0` 那个文件整个消失，所以连「钉一个文件名」也会过期——0.7.2 就是这样在新装机时 404 的。
 
-但这里能比「取一次、不校验」做得更好：**GitHub release API 会给出每个资产的 `digest`**，
-于是把「哪个版本」和「哪些字节」分开——装机时先问 API 拿到当前资产的 size 与 sha256
+但这里能比「取一次、不校验」做得更好：**GitHub release API 会列出 tag 下的资产并给出各自的 `digest`**，
+于是把「哪个版本」和「哪些字节」分开——装机时先问 API，在 `release` 指的 tag 下挑出名字整个匹配
+`name_pattern` 的资产（只在已上传完、带摘要的里面挑；同时有两个时取版本号大的，按数字比——新小版本上传中途也会列出，这时拿的是旧的那个），拿到它的 size 与 sha256
 （`asset_resolve.resolve_asset`），把它变成普通的 pinned `DownloadAsset` 再交给 `downloader`，
 下游的续传边界、进度总量、大小与摘要校验全都不需要知道「有会动的资产」这回事。答案走 API
 自己的 TLS 连接，要伪造得同时改掉 API 响应。
@@ -323,6 +333,27 @@ audio-separator 自己从 GitHub 下 checkpoint，既不受 `HF_ENDPOINT` 控制
 （下一节）。✱ 凡是我们依赖其细节行为的
 一律继续钉死，`test_runtime_manifest_pins_every_asset_it_can` 把「例外只有 ffmpeg」钉成红线
 ——再加一个名字进去，得先让那条测试变红。
+
+**小版本自动跟，大版本手动换**：`name_pattern` 只放开小版本（`ffmpeg-n9\.\d+-latest-win64-gpl-9\.\d+\.zip`），
+上游 9.1 → 9.2 时新装机直接拿 9.2，不用改清单；换到 n10 是一次接口变化，要改 `name_pattern` 与 `version`。
+上游把 n9 整条线撤出 `latest` 时新装机才会再坏，报错点名 `name_pattern`；发版前的 `scripts/check-pinned-urls.ps1`
+会先在这里红（某个资产必须匹配、带摘要、下载地址能连上）。
+
+BtbN 的 zip 把一切包在一个以构建命名的目录里（`ffmpeg-n9.1-latest-win64-gpl-9.1/`），所以 ffmpeg 带
+`strip_top_directory: true`：解压时把这唯一一层目录的内容提上来，`required_files` 写成 `bin/ffmpeg.exe`，
+不随构建变。压缩包顶层不是恰好一个目录就拒绝启用，不去猜。
+
+`version` 是**静态标签而不是构建号**（`n9-latest`）：`status()` 比的是 installed == spec.version，
+所以装过一次不会每天重下，上游出了新小版本也不会；要把所有人推到新 ffmpeg，改这个标签，用户看到 `outdated`
+（提示升级，不阻塞）。这只在 `required_files` 不变时成立：`status()` 拿新 spec 的 `required_files` 去旧版本目录里查，
+对不上的读作 `missing`，下次准备运行环境时直接重下——0.7.x 装的 ffmpeg 路径里还带着构建名，升级后就是这样重下一次。
+新版本装好、`current.json` 指过去之后，`ResourceManager` 顺手删掉同一资源的其它版本目录和它们的下载包，所以换版本
+不会把旧副本一直留在磁盘上。这是尽力而为：旧的 `ffmpeg.exe` 还在跑时 Windows 不让删，就留到之后哪次运行发现工具已就绪时
+再删。下载缓存在可以被几份安装共用的数据根里，所以别的安装留下的另一版本下载包（包括暂停中的半截下载）也会被删，
+代价只是那边下次重下。
+
+失败面比钉死的多一处：`api.github.com` 得能连上（未认证按 IP 每小时 60 次；一次装机花一次，
+只有共用出口才可能撞到，撞到时报的是「稍后重试」而不是下载损坏）。
 
 ### 6.1 为什么钉的是 gpl 变体
 
@@ -337,26 +368,13 @@ lgpl 构建里有 `libopenh264`，但它吃码率不吃 `-crf`、没有 `-tune s
 改变模型看到的画面；运行时探测编码器则会在每台机器上做出不同的选择，正是 `describe_ffmpeg`
 想要避免的。二进制由用户机器在预置阶段自行下载，我们不分发它。
 
-**已经装了 lgpl 的机器会自愈**：`version` 标签没动，但 `required_files` 里的目录名从
-`...-win64-lgpl-9.0` 变成了 `...-win64-gpl-9.0`，而 `status()` 是按这些路径判定的，所以旧目录
-读作 missing，下一次预置就把它换掉。
+变体钉在 `name_pattern` 里（`win64-gpl`，不含 `lgpl` 与 `gpl-shared`），`test_runtime_manifest_pins_every_asset_it_can` 拿几个相邻的文件名把它钉住。
 
 自备 ffmpeg 的那条路由同一份要求把守：`system_tools.REQUIRED_FFMPEG_ENCODERS` 是
 `finesub_bootstrap` 侧的第二份拷贝（它不得 import 主包），`test_system_tools.py` 把它和
 `finesub.media.ffmpeg` 实际请求的编码器钉在一起。⚠ 这份清单在 2026-09 之前写的是
 `("libopus", "aac")`——`libopus` 我们从来没有请求过（`.ogg` 是 soundfile 写的 Vorbis），
 `libx264` 又不在里面，两头都错，于是一个缺 x264 的构建可以一路通过体检。
-
-`version` 是**静态标签而不是构建号**（`n9.1-latest`）：`status()` 比的是 installed == spec.version，
-所以装过一次不会每天重下；要把所有人推到新 ffmpeg，改这个标签，用户看到 `outdated`
-（提示升级，不阻塞）。
-
-⚠ **资产名跟着上游的发行分支走，会过期**：`latest` 里每个大版本只留最新的那个小版本（2026-12 是 `n8.1` 与
-`n9.1`），上游从 9.0 升到 9.1 时 `n9.0` 那个资产整个消失，已发布版本的首次装机就 404 在下 ffmpeg 那一步。
-发版前的 `scripts/check-pinned-urls.ps1` 会在这里红；修法是把 URL、`version` 与 `required_files` 里的版本号一起改成上游现有的那个。
-
-失败面比钉死的多一处：`api.github.com` 得能连上（未认证按 IP 每小时 60 次；一次装机花一次，
-只有共用出口才可能撞到，撞到时报的是「稍后重试」而不是下载损坏）。
 
 ## 7. 续传与 `.part`
 

@@ -33,7 +33,7 @@ same gate: the refined start the backend adopted unconditionally is kept only
 when the gate agrees, otherwise the word reverts to its original start
 (bounded by the previous segment so overlap clamping cannot eat its tail).
 
-Calibration and false-positive audits: docs/wt-refine-validation.md (gold
+Calibration and false-positive audits: docs/experiments/wt-refine-validation.md (gold
 quiet_frac separation, zero word-onset deletions, VAD-lead distribution).
 """
 

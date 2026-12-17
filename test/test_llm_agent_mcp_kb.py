@@ -688,10 +688,12 @@ def test_batch_offers_only_the_lookups_the_session_has(tmp_path, monkeypatch) ->
     members = offered["inputSchema"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"]
     assert "kb_read" in members and not {"web_search", "web_fetch"} & set(members)
     assert "web_search" not in offered["description"]
-    refused = _payload(server, 1, "batch", calls=[{"tool": "web_search", "arguments": {"query": "x"}}])
+    refused = _payload(server, 1, "batch", calls=[{"tool": "web_search", "arguments": {"queries": [{"query": "x"}]}}])
     assert "cannot run in a batch" in refused["results"][0]["error"]
     server._web_tools = True
     assert "web_search" in batch()["inputSchema"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"]
+    # Several searches go in one web_search's own list: one path, not a batch entry each.
+    assert "call's own list" in batch()["description"]
     server._web_tools, server._kb_tool_names = False, ()
     assert batch() is None
 

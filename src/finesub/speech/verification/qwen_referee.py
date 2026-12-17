@@ -9,7 +9,7 @@ downstream — the stabilize stage reads the evidence when deciding drops
 (docs/asr-stabilize.md), and the LLM layer can read recovered text as a
 correction candidate.
 
-Validated on 67 adjudicated clips (2026-08-05, docs/wt-refine-handoff.md P1):
+Validated on 67 adjudicated clips (2026-08-05, docs/experiments/wt-refine-handoff.md P1):
 phrase suspects 11/11, real-EN vs translation-mode 22/22 separated by the
 auto pass's output language, coverage-gap recovery with zero fabrication,
 and a drop audit that caught two real shouts our energy legs deleted. Known
@@ -29,7 +29,7 @@ install that pyproject cannot express. Both paths share the same weights;
 parity was verified output-for-output (including identical mishearings) on
 the adjudicated smoke clips.
 
-Performance stance (measured 2026-09-01, `docs/bench-baselines.md` 二十一):
+Performance stance (measured 2026-09-01, `docs/experiments/bench-baselines.md` 二十一):
 bf16 on GPU (float32 on CPU), one lazy load per referee. The decode step is
 **launch-bound** -- ~5 ms of GPU work inside a ~60 ms step, ~2000 kernel
 launches per token -- so a step costs the same for eight clips as for one.
@@ -104,7 +104,7 @@ COMPILED_BATCH_CLIPS = BATCH_CLIPS
 BATCH_MAX_PADDED_SEC = 120.0
 # The compiled path holds a static cache and CUDA-graph pools on top of that,
 # so `auto` takes it only when the caller's VRAM budget covers the peak
-# measured at the batch cap (docs/bench-baselines.md 二十一); a referee built
+# measured at the batch cap (docs/experiments/bench-baselines.md 二十一); a referee built
 # without a budget does not compile unless told `accel="on"`. Measured peak
 # of the compiled path at `COMPILED_BATCH_CLIPS`: 3.3 GiB on a full re-check,
 # so the entry tier (3 GiB) never compiles and the standard tier may, even
@@ -505,7 +505,7 @@ class QwenReferee:
                 # like a per-suspect price and is not: on a 23.5 min asset with
                 # two suspects it was almost entirely this load, so "batch the
                 # suspects" would optimise the wrong half. See
-                # `docs/bench-baselines.md` -> P8/A4.
+                # `docs/experiments/bench-baselines.md` -> P8/A4.
                 with phase_timing.phase("qwen.load"):
                     self._model = self._load_model()
             return self._model

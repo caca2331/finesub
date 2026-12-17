@@ -22,11 +22,14 @@ Two rules this module exists to enforce, both easy to get wrong downstream:
   that. Identity that survives across blocks travels as a `name`, and only a
   person writes one: the voiceprint layer that was meant to was rejected (plan
   5c.1), and a track-level name from the model would be wrong on as many lines
-  as the track is impure (plan 5g.1).
+  as the track is impure (plan 5g.1). The cloud speaker judge's name for a track
+  is therefore no label's `name`: the product shows it beside the track's number
+  (`s3-Ema`, `product.Product.track_labels`), so the number still reads as a track.
 """
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -55,6 +58,12 @@ CLOSE_FLAG = "~"
 _NAME_RESERVED = str.maketrans({"+": "＋", "?": "？", "~": "～", "(": "（", ")": "）", "*": "＊", "<": "＜",
                                 "|": "｜"})
 _FORMULA_LEADS = {"=": "＝", "-": "－", "@": "＠"}
+#: What a track reads as in the product (`s3`, `s3-Ema`: `product.Product.track_labels`); a name never does, in
+#: either case (Windows file names ignore it), so `cell_name` turns such a name's `s` full-width.
+_TRACK_LIKE = re.compile(r"[sS][0-9]+(?:-|$)")
+#: A track id as the cell renders it, where the grammar puts a member: at the start or after `+`, `<`, `(`, and
+#: followed by the end or by what may follow a member. A person's name never reads so (`cell_name`).
+_CELL_TRACK = re.compile(r"(?:^|(?<=[+<(]))s([0-9]+)(?=[+<?~*()]|$)")
 
 
 def cell_name(name: str) -> str:
@@ -68,14 +77,31 @@ def cell_name(name: str) -> str:
     shown = " ".join(printable.translate(_NAME_RESERVED).split()) or "＿"
     if shown[0] in _FORMULA_LEADS:
         shown = _FORMULA_LEADS[shown[0]] + shown[1:]
-    if shown[0] == "s" and shown[1:].isdigit():
-        shown = "ｓ" + shown[1:]
+    if _TRACK_LIKE.match(shown):
+        shown = chr(ord(shown[0]) + 0xFEE0) + shown[1:]
     return shown
 
 
 def judged_cell(final: str, acoustic: str) -> str:
     """A line the speaker judge moved: its cell with the verdicts applied, `<`, the acoustic layer's cell."""
     return f"{final}<{acoustic}"
+
+
+def relabel_cell(cell: str, labels: Mapping[int, str]) -> str:
+    """A rendered cell with each track id as the product shows it (`s12` -> `s3`, or `s3-Ema` where the judge named
+    the track: `product.Product.track_labels`). Ids `labels` lacks stay as they are."""
+    return _CELL_TRACK.sub(lambda found: labels.get(int(found.group(1)), found.group(0)), cell)
+
+
+def cell_tracks(speaker: "SegmentSpeaker") -> list[int]:
+    """Every track a speaker's cell can show, in the cell's order: its listed tracks (or the one it leads), a
+    filled line's guessed track, and a `low` mark's alternative."""
+    tracks = list(speaker.extras.get("tracks") or ([] if speaker.track is None else [speaker.track]))
+    filled = filled_track(speaker)
+    mark = speaker.extras.get("mark")
+    alternative = mark.get("alternative") if isinstance(mark, Mapping) else None
+    return [int(track) for track in (*tracks, *(() if filled is None else (filled,)),
+                                     *(() if alternative is None else (alternative,)))]
 
 
 class SpeakerLabelError(ValueError):

@@ -1,4 +1,4 @@
-"""Provider search on user-declared API endpoints (why: the catalog decision record in docs/llm_design_notes.md).
+"""Provider search on user-declared API endpoints (why: the catalog decision record in docs/ledgers/llm_design_notes.md).
 
 Anthropic endpoints get the server-side `web_search` tool, capped and never
 resumed; an OpenAI-compatible endpoint searches only through the fields its
@@ -269,7 +269,11 @@ def test_openai_compat_merges_search_request_only_when_given(monkeypatch) -> Non
         return assembler.finish()
 
     monkeypatch.setattr(provider_transports, "_stream_json", fake_stream)
-    for search_request in (None, {"enable_search": True}):
+    # The third call is a model that took the cap's other name earlier.
+    monkeypatch.setattr(provider_transports, "_completion_tokens_models", set())
+    for search_request, renamed in ((None, False), ({"enable_search": True}, False), (None, True)):
+        if renamed:
+            provider_transports._completion_tokens_models.add(("https://dashscope.example/v1", "qwen-max"))
         provider_transports.openai_compat_generate(
             base_url="https://dashscope.example/v1",
             api_key="sk",
@@ -282,9 +286,9 @@ def test_openai_compat_merges_search_request_only_when_given(monkeypatch) -> Non
             search_request=search_request,
         )
 
-    plain, searching = payloads
+    plain, searching, renamed_cap = payloads
     # Every key the transport writes is one a `search_request` may not set.
-    assert set(plain) == OPENAI_COMPAT_REQUEST_KEYS
+    assert set(plain) | set(renamed_cap) == OPENAI_COMPAT_REQUEST_KEYS
     assert searching == {**plain, "enable_search": True}
 
 

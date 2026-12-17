@@ -3,7 +3,7 @@
 `docs/plans/crispasr-followups.md` -> P9 makes this an *experiment*, not a feature,
 and puts two questions before any wiring. Question 1 (can the knowledge base
 hand us a term subset that is knowable at task start?) is answered in
-`bench-baselines.md`. This probes question 2, and only question 2.
+`docs/experiments/bench-baselines.md`. This probes question 2, and only question 2.
 
 **What the population is, precisely.** The LLM correction layer is the only
 place knowledge terms currently act ("先让它错，再修"), so a segment whose
@@ -167,7 +167,7 @@ def _knowledge_subjects() -> tuple[dict[str, str], dict[str, list[str]], dict[st
         # prompt differ run to run: the control and oracle arms were bit-identical
         # across two runs while this arm's text differed on 15/60 cases and its
         # hit count moved 20 -> 25. The order of a term list is not a free
-        # variable -- see `bench-baselines.md` 13.3.
+        # variable -- see `docs/experiments/bench-baselines.md` 13.3.
         terms_of[subject] = sorted(collected)
     return owner, terms_of, name_of
 

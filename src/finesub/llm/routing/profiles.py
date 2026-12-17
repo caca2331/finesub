@@ -4,7 +4,7 @@ The switch axes live here; ``knowledge`` stays an independent CLI argument
 because it is threaded through the ``finesub.llm.knowledge`` modules, which have no
 business knowing about profiles -- only its value set sits beside the others,
 so a preset's ``defaults`` table is checked against one vocabulary. Canonical behavior is documented in
-``docs/llm_harness_behavior.md``.
+``docs/llm_harness_behavior/switches-and-task-graph.md``.
 
 - ``correction_media``  text / audio / video, a ladder (video implies
   audio): what the correction window -- the one task that reads media --
@@ -29,7 +29,7 @@ so a preset's ``defaults`` table is checked against one vocabulary. Canonical be
   when the free capable quota runs out.
 
 The six retired presets (``--route text|mm`` x ``--level low|med|high``) map
-onto these; docs/llm_harness_behavior.md keeps the table for reading old
+onto these; ``LEGACY_PRESET_VECTORS`` below keeps the table for reading old
 artifacts.
 """
 
@@ -43,7 +43,7 @@ from .config import DEFAULT_LIMITS, ModelLimits
 MEDIA = ("text", "audio", "video")
 RETRIEVAL = ("none", "local", "native")
 DIFFICULTY = ("quality", "intermediate", "efficiency")
-# The continuity axis (docs/llm_harness_behavior.md): ``serial`` keeps the
+# The continuity axis (docs/llm_harness_behavior/concurrency-and-slots.md): ``serial`` keeps the
 # chained inter-window context (advice ledger, entry transfer chain);
 # ``parallel`` gives it up and dispatches correction windows concurrently.
 # It changes what the prompt may reference, so it is a prompt-affecting axis

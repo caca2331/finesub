@@ -35,6 +35,7 @@ from .token_budget import (
     default_token_counter,
     validate_correction_budget,
 )
+from .side_tracks.tracks import SideTracks, guard_tokens, item_rows, render_window_tracks
 from .text_cells import encode_text_cell
 
 
@@ -94,6 +95,9 @@ class SubtitleSegment:
     seam: Seam | None = None
     # The line's group key (`subtitles.line_groups.key_of`): a cloud task's `line_speaker`, the overlap lane, or None.
     group_key: str | None = None
+    # The speaker judge called the line the played media's own (`judgments.CAT_MEDIA`): read only where the window
+    # has `media` lines (`judges_media`), which show it as the `媒体` cell.
+    media: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +123,10 @@ class SubtitleWindow:
     # in afterwards (`correction_translation`, `prompt_artifacts`) and carried by every window derived from
     # them; a path that never wrote it fails when it renders or validates, never silently at 1.0.
     length_scale: float | None = None
+    # The task's side tracks (`side_tracks`), whole: the window is shown the items its clip range overlaps
+    # (`render_window_side_tracks`). Unlike the length ratio they change the geometry -- their tokens weigh 1/3
+    # against the quality cap -- so the planner takes them and every window it builds or derives carries them.
+    side_tracks: SideTracks | None = None
     # A single-judged task's window (`correction_mode.SINGLE_JUDGED`): its speaker material
     # (`window_speakers.WindowSpeakers`) -- each line's acoustic track cell, the profiles and the candidates -- set
     # by `window_speakers.task_speakers`. It is served the cell's tracked set (`prompt_variants.for_window`), its
@@ -240,7 +248,7 @@ def load_segments_from_stable_json(
     from finesub.speech.diarization.product import read_product
 
     layer = read_product(path, warn=warn or (lambda _message: None))
-    return _subtitle_segments(layer.source_rows, layer.speakers())
+    return _subtitle_segments(layer.source_rows, layer.row_speakers())
 
 
 def load_product_segments(
@@ -254,11 +262,13 @@ def load_product_segments(
     from finesub.speech.diarization.product import read_product
 
     layer = read_product(path, warn=warn or (lambda _message: None), verdicts=verdicts)
-    return _subtitle_segments(layer.rows(), layer.speakers()), layer
+    return _subtitle_segments(layer.rows(), layer.speakers(), layer.media_lines()), layer
 
 
-def _subtitle_segments(rows: Sequence[Any], speakers: Mapping[str, Any] | None) -> List[SubtitleSegment]:
-    """The rows that have text and a time span, as segments; ``speakers`` (by id) set the seams."""
+def _subtitle_segments(rows: Sequence[Any], speakers: Mapping[str, Any] | None,
+                       media: frozenset[str] = frozenset()) -> List[SubtitleSegment]:
+    """The rows that have text and a time span, as segments; ``speakers`` (by id, verdicts applied) set the seams,
+    ``media`` the ids the judge called the media's own."""
 
     from finesub.speech.diarization.labels import different_speakers
 
@@ -289,6 +299,7 @@ def _subtitle_segments(rows: Sequence[Any], speakers: Mapping[str, Any] | None) 
                 text=text,
                 seam=seam,
                 group_key=line_groups.key_of(seg),
+                media=key in media,
             )
         )
     if speakers is not None:
@@ -371,6 +382,7 @@ def rebuild_windows_from_plan(
     profile: TranslationProfile = DEFAULT_PROFILE,
     context_tokens: int = 0,
     prompt_tokens: int = 0,
+    side_tracks: SideTracks | None = None,
 ) -> List[SubtitleWindow] | None:
     """Rebuild the planned windows against the current segment list.
 
@@ -431,6 +443,7 @@ def rebuild_windows_from_plan(
                 counter=counter,
                 limits=limits,
                 profile=profile,
+                side_track_text=_side_text(side_tracks, clip_start, clip_end),
             )
             start_idx = target_positions[0]
             window = SubtitleWindow(
@@ -442,6 +455,7 @@ def rebuild_windows_from_plan(
                 clip_start=clip_start,
                 clip_end=clip_end,
                 preceding_segments=preceding_context_for_boundary(segments, start_idx),
+                side_tracks=side_tracks,
             )
         except (TypeError, ValueError):
             return None
@@ -479,6 +493,11 @@ def _format_csv_seconds(seconds: float) -> str:
 ASR_RESULT_CSV_HEADER = "local_id|start|duration|gap|text"
 #: The window input of a task with speaker labels: `turn` reads each line's `Seam`.
 ASR_RESULT_CSV_HEADER_WITH_TURN = "local_id|start|duration|gap|turn|text"
+#: ... and with a track whose sound is in the recording as well: `媒体` says which lines the speaker judge, which
+#: read the side tracks, called the media's own.
+ASR_RESULT_CSV_HEADER_WITH_MEDIA = "local_id|start|duration|gap|turn|媒体|text"
+#: The `媒体` cell of a line the judge called the media's own; empty on every other line.
+MEDIA_CELL = "是"
 #: capableC-tracked's window input: `track` is each line's acoustic track cell (`SubtitleWindow.speakers`).
 ASR_RESULT_CSV_HEADER_WITH_TRACK = "local_id|start|duration|gap|turn|track|text"
 
@@ -489,9 +508,24 @@ def has_seams(segments: Sequence[SubtitleSegment]) -> bool:
     return bool(segments) and segments[0].seam is not None
 
 
-def asr_result_header(turns: bool, *, tracks: bool = False) -> str:
+def judges_media(turns: bool, side_tracks: SideTracks | None) -> bool:
+    """Whether a window has `media` lines: a side track's sound is in the recording (`present`) and the task has
+    speaker labels. Such a task runs the speaker judge, which reads the side tracks and marks the media's own lines
+    (owner 2026-11-13: L; a task without the judge is refused when it starts); the window input then carries `媒体`
+    and the correction writes `media` only where it says `是`. The one rule for the input, the prompt that describes
+    it and the validator."""
+
+    return turns and side_tracks is not None and side_tracks.media_heard
+
+
+def asr_result_header(turns: bool, *, tracks: bool = False, media: bool = False) -> str:
+    """``tracks``: a capableC-tracked window's `track` column; ``media``: `judges_media`'s answer, the `媒体`
+    column. A task with side tracks never runs single-judged (`side_tracks.tracks.usable`: quality only), so the two
+    never meet."""
     if tracks:
         return ASR_RESULT_CSV_HEADER_WITH_TRACK
+    if media:
+        return ASR_RESULT_CSV_HEADER_WITH_MEDIA
     return ASR_RESULT_CSV_HEADER_WITH_TURN if turns else ASR_RESULT_CSV_HEADER
 
 
@@ -507,7 +541,9 @@ def product_windows(
     window's first core line and never a boundary of the plan file. A line the product layer does not have
     (it cannot happen for the same stable) stays as it was. Spelling windows already spelled changes nothing.
     A window's clip grows to hold its lines: a filled row may start earlier, and a line added after the last
-    row may end past the clip's pad."""
+    row may end past the clip's pad. A line the judge merged into an earlier one across an interjection
+    (`Product.absorbed`) is spelled as nothing (its text is on that line, in that line's window), except the
+    line a judge that heard the audio added after it."""
 
     by_id = {segment.id: segment for segment in segments}
     lines_of: Dict[str, List[SubtitleSegment]] = {}
@@ -515,6 +551,8 @@ def product_windows(
         if line.id in by_id:
             lines_of.setdefault(line.source, []).append(by_id[line.id])
     added = {line.id for line in layer.lines if line.id != line.source}
+    for row in layer.absorbed:
+        lines_of.setdefault(row, [])
 
     def spelled(items: Sequence[SubtitleSegment]) -> List[SubtitleSegment]:
         # an added line already there comes again with its row
@@ -539,6 +577,7 @@ def render_segments_as_csv(
     window_start: float | None = None,
     allow_negative_start: bool = False,
     turn_column: bool = False,
+    media_column: bool = False,
     track_cells: Sequence[str] | None = None,
 ) -> str:
     """Render segments as the input CSV; ``allow_negative_start`` keeps
@@ -548,7 +587,8 @@ def render_segments_as_csv(
     read-only context or planning estimates (planning must not move with
     the labels). The first line never reads 可并: it has no line before it
     here to merge into. ``track_cells`` (one per segment) adds `track` after
-    `turn` (capableC-tracked's windows, `SubtitleWindow.speakers`).
+    `turn` (capableC-tracked's windows, `SubtitleWindow.speakers`); ``media_column`` adds `媒体` there instead
+    (`judges_media`).
 
     `gap` is the pause before the line, the line before it's end to its start, like every other cell about the
     seam above the line; 0 where the two overlap (a different speaker, `line_groups.at_once`, or one speaker's
@@ -576,6 +616,7 @@ def render_segments_as_csv(
                     _format_csv_seconds(duration),
                     gap,
                     *([_seam_cell(segment.seam, first=idx == 0)] if turn_column else []),
+                    *([MEDIA_CELL if segment.media else ""] if media_column else []),
                     *([track_cells[idx]] if track_cells is not None else []),
                     encode_text_cell(segment.text),
                 ]
@@ -593,9 +634,9 @@ def render_window_segments_as_csv(window: SubtitleWindow) -> str:
 
     local = WindowIdMap.from_window(window).localize_segments(window.segments)
     tracks = None if window.speakers is None else [window.speakers.cell(segment.id) for segment in window.segments]
-    return render_segments_as_csv(local, window_start=window.clip_start,
-                                  turn_column=window.grouped or has_seams(window.segments) or tracks is not None,
-                                  track_cells=tracks)
+    turns = window.grouped or has_seams(window.segments)
+    return render_segments_as_csv(local, window_start=window.clip_start, turn_column=turns or tracks is not None,
+                                  track_cells=tracks, media_column=judges_media(turns, window.side_tracks))
 
 
 def render_window_preceding_as_csv(window: SubtitleWindow) -> str:
@@ -609,6 +650,15 @@ def render_window_preceding_as_csv(window: SubtitleWindow) -> str:
         window_start=window.clip_start,
         allow_negative_start=True,
     )
+
+
+def render_window_side_tracks(window: SubtitleWindow) -> str:
+    """The window's `<side_tracks>` body, empty in a task without side tracks."""
+    return _side_text(window.side_tracks, window.clip_start, window.clip_end)
+
+
+def _side_text(side_tracks: SideTracks | None, clip_start: float, clip_end: float) -> str:
+    return "" if side_tracks is None else render_window_tracks(side_tracks, clip_start, clip_end)
 
 
 def is_reasonable_boundary(
@@ -679,10 +729,14 @@ def estimate_window_budget(
     counter: TokenCounter | None = None,
     limits: ModelLimits = DEFAULT_LIMITS,
     profile: TranslationProfile = DEFAULT_PROFILE,
+    side_track_text: str = "",
 ) -> CorrectionBudget:
+    """``side_track_text``: the window's `<side_tracks>` body, which costs input in full, no output, and
+    1/3 against the quality cap (`CorrectionBudget.guard_tokens`)."""
     counter = counter or default_token_counter()
     subtitle_text = render_segments_as_csv(segments)
     srt_tokens = counter.count_text(subtitle_text)
+    side_tokens = counter.count_text(side_track_text) if side_track_text else 0
     if audio_seconds is None:
         # Fallback: segment span. Window planning passes the clip duration
         # (padding included) so the estimate matches what is actually billed.
@@ -702,10 +756,11 @@ def estimate_window_budget(
         if profile.correction_use_video
         else 0
     )
-    input_tokens = srt_tokens + audio_tokens + video_tokens + context_tokens + prompt_tokens
+    input_tokens = srt_tokens + side_tokens + audio_tokens + video_tokens + context_tokens + prompt_tokens
     return build_correction_budget(
         input_tokens=input_tokens,
         subtitle_input_tokens=srt_tokens,
+        side_track_tokens=side_tokens,
         token_counter_source=counter.source,
         profile=profile,
     )
@@ -715,13 +770,23 @@ def _segment_masses(
     segments: Sequence[SubtitleSegment],
     counter: TokenCounter,
     media_rate: float,
-) -> tuple[List[float], int]:
+    side_tracks: SideTracks | None = None,
+) -> tuple[List[float], int, int]:
     """Per-segment planning mass: prorated CSV text tokens plus the media
     (audio/video) tokens of the timeline slice owned by the segment (up to the
-    next start); the media rate is 0 on the text route.
+    next start); the media rate is 0 on the text route. Returns the masses, the
+    CSV's tokens and the side tracks' tokens.
 
     One countTokens call over the whole CSV, prorated by character share —
-    the per-window real budget check catches any proration error."""
+    the per-window real budget check catches any proration error.
+
+    A side-track item weighs on the segment whose stretch (its start to the next
+    one's, the last one's to its end) holds the item's start; items outside the
+    run count nowhere, in the side tracks' tokens neither (a whole film's
+    subtitles beside a short clip). Low rather than high on purpose: an
+    overestimate makes windows smaller for good, while what this misses (items
+    in a long silence inside a window) is small and the real budget check's
+    replan catches it."""
     csv_text = render_segments_as_csv(segments)
     total_text_tokens = counter.count_text(csv_text)
     lines = csv_text.splitlines()
@@ -735,7 +800,16 @@ def _segment_masses(
         else:
             span = max(0.0, segment.end - segment.start)
         masses.append(text_mass + media_rate * span)
-    return masses, total_text_tokens
+    side_tokens = 0
+    if side_tracks is not None and segments:
+        end = line_groups.run_end(segments)
+        rows = [(start, row) for start, row in item_rows(side_tracks) if segments[0].start <= start <= end]
+        side_tokens = counter.count_text("\n".join(row for _start, row in rows)) if rows else 0
+        side_chars = sum(len(row) for _start, row in rows) or 1
+        starts = [segment.start for segment in segments]
+        for start, row in rows:
+            masses[bisect_left(starts, start + 1e-9) - 1] += side_tokens * len(row) / side_chars
+    return masses, total_text_tokens, side_tokens
 
 
 def _estimate_window_count(
@@ -750,6 +824,7 @@ def _estimate_window_count(
     planning_limits: ModelLimits,
     profile: TranslationProfile,
     max_window_subtitle_tokens: int = 0,
+    total_side_tokens: int = 0,
 ) -> int:
     from finesub.media.clips import CLIP_PAD_SECONDS
 
@@ -767,16 +842,19 @@ def _estimate_window_count(
     # Output constraint: k x c x csv_tokens must fit the planning budget; the
     # quality guardrail caps the window's <asr_result> input below whatever
     # the output coefficient alone would allow (longer inputs degrade quality
-    # even when the output fits). <=0 disables the cap.
+    # even when the output fits). <=0 disables the cap. Side tracks are not
+    # output; against the guardrail they weigh 1/3.
     coefficient_cap = planning_limits.output_limit / (
         profile.output_scale * profile.output_coefficient
     )
-    max_subtitle_tokens = coefficient_cap
-    if max_window_subtitle_tokens > 0:
-        max_subtitle_tokens = min(max_subtitle_tokens, float(max_window_subtitle_tokens))
     k_out = math.ceil(
-        total_text_tokens / max(1.0, max_subtitle_tokens - overlap_text_tokens)
+        total_text_tokens / max(1.0, coefficient_cap - overlap_text_tokens)
     )
+    if max_window_subtitle_tokens > 0:
+        k_out = max(k_out, math.ceil(
+            guard_tokens(total_text_tokens, total_side_tokens)
+            / max(1.0, max_window_subtitle_tokens - overlap_text_tokens)
+        ))
     input_capacity = (
         limits.prompt_input_limit
         - context_tokens
@@ -848,6 +926,7 @@ def _build_windows(
     audio_duration: float | None,
     profile: TranslationProfile,
     max_window_subtitle_tokens: int = 0,
+    side_tracks: SideTracks | None = None,
 ) -> List[SubtitleWindow]:
     n = len(segments)
     bounds = [0, *cuts, n]
@@ -884,15 +963,16 @@ def _build_windows(
             counter=counter,
             limits=limits,
             profile=profile,
+            side_track_text=_side_text(side_tracks, clip_start, clip_end),
         )
         try:
             validate_correction_budget(budget, limits=planning_limits)
             if max_window_subtitle_tokens > 0 and (
-                budget.subtitle_input_tokens > max_window_subtitle_tokens
+                budget.guard_tokens > max_window_subtitle_tokens
             ):
                 raise TokenBudgetError(
-                    "Window <asr_result> exceeds max_window_subtitle_tokens: "
-                    f"{budget.subtitle_input_tokens} > {max_window_subtitle_tokens}"
+                    "Window <asr_result> (side tracks at a third) exceeds max_window_subtitle_tokens: "
+                    f"{budget.guard_tokens} > {max_window_subtitle_tokens}"
                 )
         except TokenBudgetError:
             if len(window_segments) == 1:
@@ -910,6 +990,7 @@ def _build_windows(
                 clip_start=clip_start,
                 clip_end=clip_end,
                 preceding_segments=preceding_context_for_boundary(segments, start_idx),
+                side_tracks=side_tracks,
             )
         )
         prev_start_idx = start_idx
@@ -929,6 +1010,7 @@ def plan_correction_windows(
     profile: TranslationProfile = DEFAULT_PROFILE,
     report_sink: dict | None = None,
     max_window_subtitle_tokens: int | None = None,
+    side_tracks: SideTracks | None = None,
 ) -> List[SubtitleWindow]:
     """Plan near-even correction windows.
 
@@ -951,7 +1033,11 @@ def plan_correction_windows(
 
     ``report_sink`` (if given) is filled with ``estimated_windows`` /
     ``planned_windows`` / ``replan_attempts`` / ``last_over_budget_error`` so
-    callers can surface budget-driven window shrinking in the task report."""
+    callers can surface budget-driven window shrinking in the task report.
+
+    ``side_tracks``: the task's file, when its recorded choice uses them: in
+    the planning mass in full, against the guardrail at 1/3, carried by every
+    window. Every planning call site passes the same, like the cap."""
     if not segments:
         return []
     counter = counter or default_token_counter()
@@ -966,8 +1052,8 @@ def plan_correction_windows(
         max_window_subtitle_tokens, limits
     )
     n = len(segments)
-    masses, total_text_tokens = _segment_masses(
-        segments, counter, media_tokens_per_second(profile, limits)
+    masses, total_text_tokens, total_side_tokens = _segment_masses(
+        segments, counter, media_tokens_per_second(profile, limits), side_tracks
     )
     prefix = [0.0]
     for mass in masses:
@@ -983,6 +1069,7 @@ def plan_correction_windows(
         planning_limits=planning_limits,
         profile=profile,
         max_window_subtitle_tokens=max_window_subtitle_tokens,
+        total_side_tokens=total_side_tokens,
     )
     k0 = min(k0, n)
     max_k = min(n, k0 + 16)
@@ -1003,6 +1090,7 @@ def plan_correction_windows(
                 audio_duration=audio_duration,
                 profile=profile,
                 max_window_subtitle_tokens=max_window_subtitle_tokens,
+                side_tracks=side_tracks,
             )
         except TokenBudgetError as exc:
             # Some window is over budget at this k; re-place all cuts with one
@@ -1107,12 +1195,14 @@ def split_window_in_half(
                 counter=counter,
                 limits=limits,
                 profile=profile,
+                side_track_text=_side_text(window.side_tracks, clip_start, clip_end),
             ),
             clip_start=clip_start,
             clip_end=clip_end,
             preceding_segments=preceding,
             grouped=window.grouped,
             length_scale=window.length_scale,
+            side_tracks=window.side_tracks,
             speakers=window.speakers,
         )
 

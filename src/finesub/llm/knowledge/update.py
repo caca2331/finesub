@@ -88,7 +88,7 @@ from ..prompts import (
     build_knowledge_update_messages,
 )
 from ..token_budget import default_token_counter, TokenCounter
-from ..token_books import append_call_error, call_trace
+from ..token_books import append_call_error, call_trace, error_fields
 
 
 CHUNK_LEDGER_FILENAME = "knowledge-update-chunks.jsonl"
@@ -128,8 +128,7 @@ def _record_call_error(
         task_id=task_id,
         payload={
             **where,
-            "error_type": type(exc).__name__,
-            "error": str(exc),
+            **error_fields(exc),
             "api_attempts": list(attempts.get("api_attempts") or []),
             "execution_attempts": list(attempts.get("execution_attempts") or []),
             "route_decision": dict(attempts.get("route_decision") or {}),
@@ -477,7 +476,8 @@ def repair_knowledge_proposals(
                 kind="knowledge_proposal_repair_response",
                 task_id=task_id,
                 payload={"call": f"{session}-attempt{attempt}", "model": result.model,
-                         "usage": extract_token_distribution(result.raw_response), **call_trace(result)},
+                         "usage": extract_token_distribution(result.raw_response),
+                         **call_trace(result, prompt_version=PROMPT_VERSION)},
             )
         if exchange_logger is not None:
             # Before validation on purpose: the round that fails to validate is
@@ -597,7 +597,7 @@ def _chunk_input_hash(
     without it here the second run is skipped as already-applied and B never
     receives a single proposal (review 2026-09-02). This is the knowledge
     task's identity only — correction windows still do not invalidate on a
-    style change (`docs/llm_harness_behavior.md`, 「纠错窗口中途 resume」).
+    style change (`docs/llm_harness_behavior/resume-and-invalidation.md`「失效键白名单与故意排除项」).
     """
 
     payload: dict[str, Any] = {
@@ -1139,6 +1139,7 @@ def _run_knowledge_update(
                 window_range=_chunk_window_range(chunk),
                 style_marks_section=style_marks_section,
                 heard=any(window.heard for window in chunk.windows),
+                side_track=any(window.side_track for window in chunk.windows),
             )
             prompt_tokens = counter.count_texts(
                 str(message.get("content", "")) for message in messages
@@ -1285,8 +1286,7 @@ def _run_knowledge_update(
                         "fallback_used": result.fallback_used,
                         "usage": extract_token_distribution(result.raw_response),
                         "api_attempts": list(result.api_attempts),
-                        "execution_attempts": list(result.execution_attempts),
-                        "route_decision": dict(result.route_decision),
+                        **call_trace(result, prompt_version=PROMPT_VERSION),
                         "input_components": input_components,
                         "finish_reason": finish_reason,
                         "parse_error": parse_error,
@@ -1615,13 +1615,16 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--execute",
         action="store_true",
-        help="Call the configured LLM to generate proposals. Default only writes/prints prompts.",
+        help=(
+            "Call the configured LLM to generate proposals (spends quota); they are "
+            "shown and retained, not written, unless --apply is also given. Default "
+            "only writes/prints prompts."
+        ),
     )
     parser.add_argument(
-        "--no-apply",
-        dest="apply",
-        action="store_false",
-        help="With --execute: generate and retain proposals without applying them.",
+        "--apply",
+        action="store_true",
+        help="With --execute: write the proposals into the knowledge base.",
     )
     parser.add_argument(
         "--no-resume",
@@ -1649,7 +1652,8 @@ def main() -> int:
 
     install_runtime_routing(args)
     task_id = args.task_id or Path(args.final_srt).stem
-    if args.execute and args.apply:
+    apply = args.execute and args.apply
+    if apply:
         # like a correction run: a person's pending rendered/ edits go in before this task writes the base
         from .node.edit import harvest_rendered_edits_at_run_start
 
@@ -1668,7 +1672,7 @@ def main() -> int:
             knowledge_root=args.knowledge_root,
             test_profile=args.test_profile,
             execute=args.execute,
-            apply=args.execute and args.apply,
+            apply=apply,
             prompt_dir=args.prompt_dir,
             resume=args.resume,
         )
@@ -1680,11 +1684,12 @@ def main() -> int:
             json.dumps(
                 {
                     "mode": report["mode"],
+                    # Without --apply the proposals are what the user ran it for; applied, the report says what changed.
                     "chunks": [
                         {
                             key: value
                             for key, value in chunk.items()
-                            if key != "proposal_text"
+                            if key != "proposal_text" or not apply
                         }
                         for chunk in report["chunks"]
                     ],
@@ -1695,6 +1700,8 @@ def main() -> int:
                 indent=2,
             )
         )
+        if not apply:
+            print("proposals not applied; add --apply to write them into the knowledge base", file=sys.stderr)
     return 0
 
 

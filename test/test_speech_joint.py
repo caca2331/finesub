@@ -1,4 +1,4 @@
-"""Cloud ASR adapters (`finesub.speech.joint`): caching, keys, 35t / MOSS Pro / MAI2 answers to turns.
+"""Cloud ASR adapters (`finesub.speech.joint`): caching, keys, Gemini / MOSS Pro / MAI2 answers to turns.
 
 No network and no ffmpeg: every provider call is a fake, and the clip cutter is patched out."""
 
@@ -14,13 +14,16 @@ import pytest
 
 from finesub.api_keys import ApiKeyEntry
 from finesub.speech import joint
-from finesub.speech.joint import gemini35t, mai2, mosspro
+from finesub.speech.joint import gemini_transcribe, mai2, mosspro, stage
 from finesub.speech.joint.cache import CacheMiss, CallCache
 from finesub.speech.joint.model import UNKNOWN_SPEAKER, Unit, turns_from_units
-from finesub.speech.joint.quota import BEIJING, PACIFIC, KeyLedger, QuotaExhausted, pick_key, quota_day
+from finesub.speech.joint.quota import BEIJING, PACIFIC, KeyLedger, NoKeyConfigured, QuotaExhausted, pick_key, quota_day
 from finesub.speech.joint.stitch import stitch
 
 from .support.fakes import WarningCodeRecorder
+
+#: The real local repairs: the `source` fixture stubs them; the wiring tests put them back.
+LOCAL_FIXES = gemini_transcribe.local_fixes
 
 
 @pytest.fixture
@@ -32,8 +35,10 @@ def source(tmp_path, monkeypatch) -> Path:
         Path(out).write_bytes(b"mp3")
         return Path(out)
 
-    for module in (gemini35t, mosspro, mai2):
+    for module in (gemini_transcribe, mosspro, mai2):
         monkeypatch.setattr(module, "extract_upload_mp3", fake_clip)
+    # the local repairs (collapse, re-timing, voice merge) have their own tests (`test_speech_joint_retime.py`)
+    monkeypatch.setattr(gemini_transcribe, "local_fixes", lambda units, **_: (units, []))
     return path
 
 
@@ -55,7 +60,7 @@ def entries(*names: str) -> list[ApiKeyEntry]:
 
 
 def test_aliases_resolve_to_full_names():
-    assert joint.resolve_backend("gemini") == "gemini-35t"
+    assert joint.resolve_backend("gemini") == "gemini-transcribe"
     assert joint.resolve_backend("MOSS") == "moss-pro"
     assert joint.resolve_backend("mai2") == "mai2"
     with pytest.raises(ValueError):
@@ -76,20 +81,57 @@ def test_cache_calls_once_and_replays(tmp_path):
     calls = []
     cache = CallCache(tmp_path, "p", identity={"model": "m"})
     for _ in range(2):
-        assert cache.fetch("w-0", lambda: calls.append(1) or {"ok": True}) == {"ok": True}
+        assert cache.fetch("w-0", lambda: calls.append(1) or {"ok": True}, seconds=1.0) == {"ok": True}
     assert calls == [1]
+
+
+def test_cache_tallies_requests_by_directory_and_root(tmp_path):
+    from finesub.speech.joint.cache import take_tally
+    from finesub.speech.joint.quota import NoKeyConfigured, QuotaExhausted
+
+    task, other = tmp_path / "task", tmp_path / "other"
+    main, repair = CallCache(task, "p", identity={}), CallCache(task, "p-repair", identity={})
+    main.fetch("w-0", lambda: {"ok": True}, seconds=60.04)
+    main.fetch("w-1", lambda: {"ok": True}, seconds=30.0)
+    main.fetch("w-0", lambda: pytest.fail("called"), seconds=60.04)  # served from the directory
+
+    def broken() -> dict:
+        raise RuntimeError("quota")
+
+    with pytest.raises(RuntimeError):
+        repair.fetch("r-0", broken, seconds=5.0)
+    CallCache(other, "p", identity={}).fetch("w-0", lambda: {"ok": True}, seconds=9.0)
+    assert take_tally(task) == {"p": {"audio_sec": 90.0, "cached": 1, "sent": 2}, "p-repair": {"failed": 1}}
+    assert take_tally(task) == {}  # handed over once
+    assert take_tally(other) == {"p": {"audio_sec": 9.0, "sent": 1}}
+
+    def no_room() -> dict:
+        raise QuotaExhausted("every key's day is used")
+
+    def no_key() -> dict:
+        raise NoKeyConfigured("p: no key is configured")
+
+    with pytest.raises(QuotaExhausted):  # the ledger had no room: nothing went out
+        main.fetch("w-2", no_room, seconds=30.0)
+    with pytest.raises(NoKeyConfigured):  # a setup error, not a day used up
+        main.fetch("w-3", no_key, seconds=30.0)
+    main.stopped(QuotaExhausted("planned before the call"))
+    assert take_tally(task) == {"p": {"failed": 1, "unsent": 2}}
+    with pytest.raises(CacheMiss):  # a replay's miss sends nothing and is no failure
+        CallCache(task, "q", identity={}, offline=True).fetch("w-0", lambda: {"ok": True}, seconds=1.0)
+    assert take_tally(task) == {}
 
 
 def test_offline_cache_refuses_to_call(tmp_path):
     with pytest.raises(CacheMiss):
-        CallCache(tmp_path, "p", identity={}, offline=True).fetch("w-0", lambda: {"ok": True})
+        CallCache(tmp_path, "p", identity={}, offline=True).fetch("w-0", lambda: {"ok": True}, seconds=1.0)
 
 
 def test_identity_change_other_than_the_audio_only_warns(tmp_path, monkeypatch):
-    CallCache(tmp_path, "p", identity={"model": "m1", "audio": "a"}).fetch("w-0", lambda: {"v": 1})
+    CallCache(tmp_path, "p", identity={"model": "m1", "audio": "a"}).fetch("w-0", lambda: {"v": 1}, seconds=1.0)
     warnings = warned(monkeypatch)
     again = CallCache(tmp_path, "p", identity={"model": "m2", "audio": "a"})
-    assert again.fetch("w-0", lambda: pytest.fail("called")) == {"v": 1}
+    assert again.fetch("w-0", lambda: pytest.fail("called"), seconds=1.0) == {"v": 1}
     assert warnings == ["cloud-cache-identity"]
 
 
@@ -102,33 +144,33 @@ def warned(monkeypatch) -> list[str]:
 
 def test_another_audio_discards_the_cached_answers_and_asks_again(tmp_path, monkeypatch):
     old = CallCache(tmp_path, "p", identity={"model": "m", "audio": "a1"})
-    old.fetch("w-0", lambda: {"v": 1})
-    old.fetch("w-1", lambda: {"v": 1})
+    old.fetch("w-0", lambda: {"v": 1}, seconds=1.0)
+    old.fetch("w-1", lambda: {"v": 1}, seconds=1.0)
     codes = warned(monkeypatch)
     new = CallCache(tmp_path, "p", identity={"model": "m", "audio": "a2"})
-    assert new.fetch("w-0", lambda: {"v": 2}) == {"v": 2}
+    assert new.fetch("w-0", lambda: {"v": 2}, seconds=1.0) == {"v": 2}
     assert codes == ["cloud-cache-audio"]
     # one recording's answers at a time: w-1 belonged to the old audio and is gone with it
     assert sorted(p.name for p in (tmp_path / "p").iterdir()) == ["identity.json", "w-0.raw.json"]
     assert json.loads((tmp_path / "p" / "identity.json").read_text(encoding="utf-8"))["audio"] == "a2"
-    assert CallCache(tmp_path, "p", identity={"model": "m", "audio": "a2"}).fetch("w-0", lambda: pytest.fail("called")) == {"v": 2}
+    assert CallCache(tmp_path, "p", identity={"model": "m", "audio": "a2"}).fetch("w-0", lambda: pytest.fail("called"), seconds=1.0) == {"v": 2}
 
 
 def test_offline_over_another_audio_serves_nothing_and_deletes_nothing(tmp_path):
-    CallCache(tmp_path, "p", identity={"audio": "a1"}).fetch("w-0", lambda: {"v": 1})
+    CallCache(tmp_path, "p", identity={"audio": "a1"}).fetch("w-0", lambda: {"v": 1}, seconds=1.0)
     with pytest.raises(CacheMiss, match="another recording"):
-        CallCache(tmp_path, "p", identity={"audio": "a2"}, offline=True).fetch("w-0", lambda: {"v": 2})
+        CallCache(tmp_path, "p", identity={"audio": "a2"}, offline=True).fetch("w-0", lambda: {"v": 2}, seconds=1.0)
     assert (tmp_path / "p" / "w-0.raw.json").exists()
 
 
 def test_concurrent_fetches_over_another_audio_discard_once(tmp_path, monkeypatch):
     import threading
 
-    CallCache(tmp_path, "p", identity={"audio": "a1"}).fetch("w-0", lambda: {"v": 1})
+    CallCache(tmp_path, "p", identity={"audio": "a1"}).fetch("w-0", lambda: {"v": 1}, seconds=1.0)
     codes = warned(monkeypatch)
     new = CallCache(tmp_path, "p", identity={"audio": "a2"})
     results = []
-    threads = [threading.Thread(target=lambda n=n: results.append(new.fetch(f"w-{n}", lambda: {"v": 2})))
+    threads = [threading.Thread(target=lambda n=n: results.append(new.fetch(f"w-{n}", lambda: {"v": 2}, seconds=1.0)))
                for n in range(4)]
     for t in threads:
         t.start()
@@ -138,7 +180,7 @@ def test_concurrent_fetches_over_another_audio_discard_once(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("identity", [
-    lambda src: gemini35t.identity(src, "ja"),
+    lambda src: gemini_transcribe.identity(src, "ja"),
     lambda src: mai2.identity(src, "openrouter", "en-US"),
     lambda src: mosspro.identity(src, "ja"),
 ])
@@ -214,8 +256,8 @@ def test_quota_days_turn_over_at_their_zones_midnight():
     assert quota_day(PACIFIC, datetime(2026, 10, 30, 6, 0, tzinfo=timezone.utc)) == "2026-10-29"
 
 
-def test_35t_caller_moves_to_the_next_key_on_the_daily_wall(ledger_path, tmp_path):
-    caller = gemini35t.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a", "b"))
+def test_gemini_caller_moves_to_the_next_key_on_the_daily_wall(ledger_path, tmp_path):
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a", "b"))
     used = []
 
     def once(audio, key, *, language):
@@ -612,6 +654,18 @@ def test_moss_piece_is_planned_inside_the_ledger_lock(ledger_path, monkeypatch):
     assert seen == [True]
 
 
+def test_moss_without_a_key_counts_a_failed_request_not_an_unsent_one(source, tmp_path, ledger_path, monkeypatch):
+    """No key at all is a setup error: `Caller._reserve` adds its explanation but keeps `NoKeyConfigured`, and the
+    piece stopped before its call counts as failed (`CallCache.stopped`)."""
+    from finesub.speech.joint.cache import take_tally
+    from finesub.speech.joint.quota import NoKeyConfigured
+
+    ledger = KeyLedger("m", "m", BEIJING, state_path=ledger_path)
+    with pytest.raises(NoKeyConfigured, match="no key is configured"):
+        moss_run(source, tmp_path, fill_caller(ledger, [], SpanServer(monkeypatch), paid=False), 600.0)
+    assert take_tally(tmp_path / "cloud") == {"moss-pro": {"failed": 1}}
+
+
 def test_moss_paid_key_refused_is_left_out_and_the_free_hours_fill(source, tmp_path, ledger_path, monkeypatch):
     ledger = KeyLedger("m", "m", BEIJING, state_path=ledger_path)
     keys = entries("a", "b")
@@ -620,6 +674,10 @@ def test_moss_paid_key_refused_is_left_out_and_the_free_hours_fill(source, tmp_p
     with pytest.raises(QuotaExhausted, match="paid last key"):
         moss_run(source, tmp_path, fill_caller(ledger, keys, server, paid=True), 1500.0)
     assert server.calls == [(0.0, 1500.0, "key-b"), (0.0, 1000.0, "key-a")]  # whole on b's free hours, then replanned
+    from finesub.speech.joint.cache import take_tally
+
+    # b's refusal failed, a's piece went out, and the next piece found no room before its call
+    assert take_tally(tmp_path / "cloud") == {"moss-pro": {"audio_sec": 1000.0, "failed": 1, "sent": 1, "unsent": 1}}
     assert ledger.usage(keys[1]) == {"calls": 0, "seconds": 0.0, "exhausted": False}  # usable after a top-up
 
 
@@ -660,7 +718,7 @@ def w(start, end, text, speaker="A"):
 
 
 def test_stitch_keeps_each_word_once_in_output_order_and_each_window_s_speakers_apart():
-    # B's backchannel comes after A's later word, as 35t emits it; the order survives the seam. X talks with A in
+    # B's backchannel comes after A's later word, as Gemini emits it; the order survives the seam. X talks with A in
     # the overlap, yet stays its own label: who is who across windows is the judge's (owner 2026-11-21)
     left = [w(0, 1, "a1"), w(5, 6, "a2"), w(2, 3, "b1", "B"), w(40, 41, "a3")]
     right = [w(40, 41, "a3", "X"), w(55, 56, "a4", "X")]
@@ -685,7 +743,7 @@ def test_segment_seams_keep_each_utterance_once_sorted_by_start():
     assert [u["start"] for u in out] == sorted(u["start"] for u in out)
 
 
-# --- 35t ----------------------------------------------------------------------------------------------------
+# --- Gemini -------------------------------------------------------------------------------------------------
 
 
 def answer(words, status="completed"):
@@ -694,26 +752,26 @@ def answer(words, status="completed"):
         for a, b, t, s in words]}]}]}
 
 
-def test_35t_repair_keeps_output_order():
+def test_gemini_repair_keeps_output_order():
     words = [w(0, 0.3, "あ"), w(0.3, 0.6, "い"), w(0.1, 0.3, "うん", "B"), w(0.6, 0.9, "う")]
-    fixed, _ = gemini35t.fix_times(words)
+    fixed, _ = gemini_transcribe.fix_times(words)
     assert [x["text"] for x in fixed] == ["あ", "い", "うん", "う"]
 
 
-def test_35t_bad_run_is_shifted_back():
+def test_gemini_bad_run_is_shifted_back():
     # "b" ends 100 s late and the words after it follow, until the matching jump back
     words = [w(10.0, 10.3, "a"), w(10.3, 110.6, "b"), w(110.6, 110.9, "c"), w(11.0, 11.3, "d")]
-    fixed, events = gemini35t.fix_times(words)
+    fixed, events = gemini_transcribe.fix_times(words)
     assert events[0]["fix"] == "shift"
     assert [(round(x["start"], 1), round(x["end"], 1)) for x in fixed] == [(10.0, 10.3), (10.3, 10.6), (10.6, 10.9), (11.0, 11.3)]
 
 
-def transcribe_35t(source, tmp_path, words_for, total, spans=()):
-    """35t over `total` s where each window's answer is `words_for(start, end)` (absolute times); Silero hears
+def transcribe_gemini(source, tmp_path, words_for, total, spans=()):
+    """Gemini over `total` s where each window's answer is `words_for(start, end)` (absolute times); Silero hears
     `spans` (none: every cut at its nominal time)."""
     calls = []
 
-    def fetch(self, name, call):
+    def fetch(self, name, call, *, seconds):
         _, a, b = name.split("-")
         start, end = float(a), float(b)
         calls.append((start, end))
@@ -723,7 +781,7 @@ def transcribe_35t(source, tmp_path, words_for, total, spans=()):
     mp = pytest.MonkeyPatch()
     mp.setattr(CallCache, "fetch", fetch)
     try:
-        t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", caller=object(), duration=total,
+        t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", caller=object(), duration=total,
                                  repair="off", speech=mosspro.SpeechSpans(source, list(spans)))
     finally:
         mp.undo()
@@ -735,47 +793,47 @@ def speech_every_second(start, end, upto=None):
     return [(x, x + 0.5, f"w{int(x)}", "spk:0") for x in range(int(start) + 1, int(stop) - 1)], "completed"
 
 
-def test_35t_windows_overlap_and_each_word_is_kept_once(source, tmp_path):
-    t, calls = transcribe_35t(source, tmp_path, speech_every_second, 1200.0)
+def test_gemini_windows_overlap_and_each_word_is_kept_once(source, tmp_path):
+    t, calls = transcribe_gemini(source, tmp_path, speech_every_second, 1200.0)
     assert calls == [(0.0, 540.0), (480.0, 1020.0), (960.0, 1200.0)]
     texts = [u.text for u in t.units()]
     assert len(texts) == len(set(texts))
     assert {f"w{x}" for x in (1, 500, 1000, 1197)} <= set(texts)
 
 
-def test_35t_early_stop_continues_at_least_min_advance_on(source, tmp_path):
+def test_gemini_early_stop_continues_at_least_min_advance_on(source, tmp_path):
     def stops_early(start, end):
         return speech_every_second(start, end, upto=start + 60 if start == 0 else None)
 
-    t, calls = transcribe_35t(source, tmp_path, stops_early, 1200.0)
+    t, calls = transcribe_gemini(source, tmp_path, stops_early, 1200.0)
     assert calls[1][0] == 120.0  # last word ~59 s, minus CONTINUE_BACK, but at least MIN_ADVANCE
     assert any("early_stop" in e for e in t.log)
 
 
-def test_35t_tail_is_continued_once(source, tmp_path):
+def test_gemini_tail_is_continued_once(source, tmp_path):
     def tail_missing(start, end):
         return speech_every_second(start, end, upto=start + 100)
 
-    _, calls = transcribe_35t(source, tmp_path, tail_missing, 500.0)
+    _, calls = transcribe_gemini(source, tmp_path, tail_missing, 500.0)
     assert len(calls) == 2  # the window, then one continuation from its last word; never a third
 
 
-def test_35t_degenerate_window_is_split_into_overlapping_halves(source, tmp_path):
+def test_gemini_degenerate_window_is_split_into_overlapping_halves(source, tmp_path):
     def degenerate(start, end):
         if (start, end) == (0.0, 540.0):
             return [(x * 0.2, x * 0.2 + 0.1, "あ", "spk:0") for x in range(1, 40)], "completed"
         return speech_every_second(start, end)
 
-    t, calls = transcribe_35t(source, tmp_path, degenerate, 540.0)
+    t, calls = transcribe_gemini(source, tmp_path, degenerate, 540.0)
     assert calls == [(0.0, 540.0), (0.0, 300.0), (240.0, 540.0)]
     texts = [u.text for u in t.units()]
     assert len(texts) == len(set(texts)) and "w270" in texts
 
 
-def test_35t_windows_are_cut_at_silero_pauses(source, tmp_path):
+def test_gemini_windows_are_cut_at_silero_pauses(source, tmp_path):
     # pauses at 520 s (in the REACH s before 540), 445 s (60-90 s before that end) and 970 s
     spans = [(0.0, 444.5), (445.5, 519.0), (521.0, 969.5), (970.5, 1200.0)]
-    _, calls = transcribe_35t(source, tmp_path, speech_every_second, 1200.0, spans=spans)
+    _, calls = transcribe_gemini(source, tmp_path, speech_every_second, 1200.0, spans=spans)
     assert calls == [(0.0, 520.0), (445.0, 970.0), (910.0, 1200.0)]
 
 
@@ -791,119 +849,195 @@ def marked_at(start, end, mark=True):
 
 
 @pytest.mark.parametrize("mark, start", [(True, 450.0), (False, 435.0)])
-def test_35t_the_next_window_starts_at_a_pause_the_words_before_break_at(source, tmp_path, mark, start):
-    _, calls = transcribe_35t(source, tmp_path, lambda a, b: marked_at(a, b, mark), 1200.0, spans=SHORT_PAUSE_SPANS)
+def test_gemini_the_next_window_starts_at_a_pause_the_words_before_break_at(source, tmp_path, mark, start):
+    _, calls = transcribe_gemini(source, tmp_path, lambda a, b: marked_at(a, b, mark), 1200.0, spans=SHORT_PAUSE_SPANS)
     assert calls[:2] == [(0.0, 520.0), (start, start + 540.0)]
 
 
 @pytest.mark.parametrize("marked, start", [("whole", 435.0), ("half", 450.0)])
-def test_35t_after_a_split_the_next_window_starts_by_the_second_halfs_words(source, tmp_path, marked, start):
+def test_gemini_after_a_split_the_next_window_starts_by_the_second_halfs_words(source, tmp_path, marked, start):
     def words_for(a, b):
         words, _ = marked_at(a, b, mark=(a, b) == ((0.0, 520.0) if marked == "whole" else (230.0, 520.0)))
         return words, "incomplete" if (a, b) == (0.0, 520.0) else "completed"  # the whole window: degenerate
 
-    _, calls = transcribe_35t(source, tmp_path, words_for, 1200.0, spans=SHORT_PAUSE_SPANS)
+    _, calls = transcribe_gemini(source, tmp_path, words_for, 1200.0, spans=SHORT_PAUSE_SPANS)
     assert calls[:4] == [(0.0, 520.0), (0.0, 290.0), (230.0, 520.0), (start, start + 540.0)]
 
 
-def test_35t_answers_cached_at_the_fixed_cuts_replay_though_silero_hears_pauses(source, tmp_path):
-    cache = tmp_path / "cloud" / joint.GEMINI_35T
+def test_gemini_answers_cached_at_the_fixed_cuts_replay_though_silero_hears_pauses(source, tmp_path):
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
     cache.mkdir(parents=True)
     for a, b in [(0.0, 540.0), (480.0, 1020.0), (960.0, 1200.0)]:
         words = [(x - a, x - a + 0.5, f"w{x}", "spk:0") for x in range(int(a) + 1, int(b) - 1)]
         (cache / f"w-{a:.1f}-{b:.1f}.raw.json").write_text(json.dumps(answer(words)), encoding="utf-8")
-    t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=1200.0, repair="off",
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=1200.0, repair="off",
                              offline=True, speech=mosspro.SpeechSpans(source, [(0.0, 499.0), (501.0, 1200.0)]))
     assert {f"w{x}" for x in (1, 500, 1197)} <= {u.text for u in t.units()}
 
 
-def test_35t_windows_cached_up_to_60_s_before_their_limit_replay(source, tmp_path):
+def wired(source, tmp_path, monkeypatch, collapse=False, twice=False):
+    """One cached 540 s window, two speakers, and the real local repairs (Silero hears speech throughout; the
+    voice merge and the aligner are faked by the caller). `collapse`: thirty characters squeezed into 0.6 s at 200.5 s
+    and nothing else until 210 s. `twice`: the words of 300-319 s written again after them, times and all."""
+    from finesub.speech.joint import moss_timing
+
+    monkeypatch.setattr(gemini_transcribe, "local_fixes", LOCAL_FIXES)
+    monkeypatch.setattr(mosspro.SpeechSpans, "probs", lambda self: np.ones(int(540 * 16000 / moss_timing.HOP)))
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
+    cache.mkdir(parents=True)
+    words = [(x, x + 0.5, f"w{x}", f"spk:{x // 100 % 2}") for x in range(1, 538) if not (collapse and 200 < x < 210)]
+    if collapse:
+        words += [(200.5 + k * 0.02, 200.52 + k * 0.02, chr(0x4E00 + k), "spk:0") for k in range(30)]  # no repeat
+        words.sort()
+    if twice:
+        at = next(k for k, x in enumerate(words) if x[0] >= 320)
+        words[at:at] = [x for x in words if 300 <= x[0] < 320]
+    (cache / "w-0.0-540.0.raw.json").write_text(json.dumps(answer(words)), encoding="utf-8")
+    return mosspro.SpeechSpans(source, [(0.0, 540.0)], pcm=np.zeros(540 * 16000, np.int16))
+
+
+@pytest.mark.parametrize("repair", ["off", "on"])
+def test_gemini_local_repairs_run_whatever_the_repair_mode(source, tmp_path, monkeypatch, repair):
+    from finesub.speech.joint import relink
+
+    merged = []
+    monkeypatch.setattr(relink, "merge_by_voice", lambda blocks, *a, **k: merged.append(k["theta"]) or ([], []))
+    speech = wired(source, tmp_path, monkeypatch)
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0,
+                                     repair=repair, offline=True, speech=speech, live=lambda *a, **k: "")
+    assert [e for e in t.log if e.get("repair") == "retimed"][0]["aligned"] == 0
+    assert t.log[-1] == {"timing": "S5b"} and merged == [gemini_transcribe.MERGE_THETA]
+    assert len(t.units()) == 537
+
+
+def test_gemini_an_aligner_failing_in_the_local_repairs_is_off_for_the_rest(source, tmp_path, monkeypatch):
+    from finesub.speech.joint import aligner, relink
+
+    tries = []
+
+    def boom(*a, **k):
+        tries.append(1)
+        raise RuntimeError("no model")
+
+    monkeypatch.setattr(aligner, "aligned_units", boom)
+    monkeypatch.setattr(relink, "merge_by_voice", lambda *a, **k: ([], []))
+    speech = wired(source, tmp_path, monkeypatch, collapse=True)
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0,
+                                     repair="on", offline=True, speech=speech, live=lambda *a, **k: "",
+                                     aligner=stage.AlignerUse(device="cpu"))
+    # the collapse asked first and failed; the re-timing and the gap-fill never asked again
+    assert [e["via"] for e in t.log if e.get("repair") == "collapse"] == ["silero"]
+    assert tries == [1] and t.log[-1] == {"timing": "S5b", "aligner_error": "no model"}
+
+
+def test_gemini_a_stretch_written_twice_in_a_window_is_dropped_before_the_stitch(source, tmp_path, monkeypatch):
+    from finesub.speech.joint import relink
+
+    monkeypatch.setattr(relink, "merge_by_voice", lambda *a, **k: ([], []))
+    speech = wired(source, tmp_path, monkeypatch, twice=True)
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0,
+                                     repair="off", offline=True, speech=speech)
+    assert [e["words"] for e in t.log if e.get("repair") == "repass"] == [20]
+    assert [u.text for u in t.units()].count("w300") == 1 and len(t.units()) == 537
+
+
+def test_gemini_local_repairs_of_no_words_read_no_audio():
+    class Deaf:
+        def probs(self):
+            raise AssertionError("read the audio")
+
+        pcm = probs
+
+    assert LOCAL_FIXES([], total=10.0, speech=Deaf(), align=None, voiceprints=None, merge_voices=True) == ([], [])
+
+
+def test_gemini_windows_cached_up_to_60_s_before_their_limit_replay(source, tmp_path):
     # codex acceptance review: an end cut 40 s before the limit (by the 60 s reach before 2026-11-22) is found
     # though the reach planned now is 30 s
-    cache = tmp_path / "cloud" / joint.GEMINI_35T
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
     cache.mkdir(parents=True)
     for a, b in [(0.0, 500.0), (440.0, 980.0), (920.0, 1200.0)]:
         words = [(x - a, x - a + 0.5, f"w{x}", "spk:0") for x in range(int(a) + 1, int(b) - 1)]
         (cache / f"w-{a:.1f}-{b:.1f}.raw.json").write_text(json.dumps(answer(words)), encoding="utf-8")
-    t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=1200.0, repair="off",
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=1200.0, repair="off",
                              offline=True, speech=mosspro.SpeechSpans(source, [(0.0, 499.0), (501.0, 1200.0)]))
     assert {f"w{x}" for x in (1, 497, 1197)} <= {u.text for u in t.units()}
 
 
-def test_35t_continues_an_early_stop_at_a_pause_before_its_last_word():
-    assert gemini35t._continued(300.0, 120.0, [(285.0, 1.0), (292.0, 0.5), (275.0, 3.0)]) == ((280.0, 290.0), 285.0)
+def test_gemini_continues_an_early_stop_at_a_pause_before_its_last_word():
+    assert gemini_transcribe._continued(300.0, 120.0, [(285.0, 1.0), (292.0, 0.5), (275.0, 3.0)]) == ((280.0, 290.0), 285.0)
     # the floor is later: a pause just after it
-    assert gemini35t._continued(59.5, 120.0, [(125.0, 0.4)]) == ((120.0, 130.0), 125.0)
-    assert gemini35t._continued(59.5, 120.0, []) == ((120.0, 130.0), 120.0)
+    assert gemini_transcribe._continued(59.5, 120.0, [(125.0, 0.4)]) == ((120.0, 130.0), 125.0)
+    assert gemini_transcribe._continued(59.5, 120.0, []) == ((120.0, 130.0), 120.0)
 
 
-def test_35t_splits_a_degenerate_window_at_pauses_near_its_middle():
+def test_gemini_splits_a_degenerate_window_at_pauses_near_its_middle():
     pauses = [(280.0, 1.0), (305.0, 2.0), (215.0, 1.5), (233.0, 0.3)]  # 280, 215: further in or out than allowed
-    assert gemini35t._split(0.0, 540.0, pauses, []) == [(0.0, 305.0), (233.0, 540.0)]
-    assert gemini35t._split(0.0, 540.0, [], []) == [(0.0, 300.0), (240.0, 540.0)]
+    assert gemini_transcribe._split(0.0, 540.0, pauses, []) == [(0.0, 305.0), (233.0, 540.0)]
+    assert gemini_transcribe._split(0.0, 540.0, [], []) == [(0.0, 300.0), (240.0, 540.0)]
     # halves cached at the fixed middle are found
-    assert gemini35t._split(0.0, 540.0, pauses, [(0.0, 300.0), (240.0, 540.0)]) == [(0.0, 300.0), (240.0, 540.0)]
+    assert gemini_transcribe._split(0.0, 540.0, pauses, [(0.0, 300.0), (240.0, 540.0)]) == [(0.0, 300.0), (240.0, 540.0)]
 
 
-def test_35t_short_window_halves_cut_at_fixed_times_replay():
-    assert gemini35t._split(0.0, 64.0, [], []) == [(0.0, 62.0), (2.0, 64.0)]  # as fixed halves were cut
-    assert gemini35t._split(0.0, 64.0, [(62.6, 1.0), (1.4, 1.0)], [(0.0, 62.0), (2.0, 64.0)]) == [(0.0, 62.0),
+def test_gemini_short_window_halves_cut_at_fixed_times_replay():
+    assert gemini_transcribe._split(0.0, 64.0, [], []) == [(0.0, 62.0), (2.0, 64.0)]  # as fixed halves were cut
+    assert gemini_transcribe._split(0.0, 64.0, [(62.6, 1.0), (1.4, 1.0)], [(0.0, 62.0), (2.0, 64.0)]) == [(0.0, 62.0),
                                                                                                 (2.0, 64.0)]
 
 
 @pytest.mark.parametrize("length", [3.0, 30.0, 45.0, 61.0, 64.0, 90.0, 120.0])
-def test_35t_halves_of_a_short_window_are_each_shorter_than_it(length):
+def test_gemini_halves_of_a_short_window_are_each_shorter_than_it(length):
     pauses = [(0.5, 2.0), (length - 0.5, 2.0), (length / 2, 2.0)]  # pauses at its very edges and middle
     for pauses_heard in (pauses, []):
-        (a, b), (c, d) = gemini35t._split(0.0, length, pauses_heard, [])
+        (a, b), (c, d) = gemini_transcribe._split(0.0, length, pauses_heard, [])
         assert a == 0.0 and d == length and b < length and c > 0.0 and b - c > 0  # shorter, and overlapping
-    assert gemini35t._split(0.0, 90.0, [], []) == [(0.0, 75.0), (15.0, 90.0)]  # as fixed halves were cut
+    assert gemini_transcribe._split(0.0, 90.0, [], []) == [(0.0, 75.0), (15.0, 90.0)]  # as fixed halves were cut
 
 
-def test_35t_speakerless_halves_are_at_most_reask_half_and_replay_their_fixed_cuts():
-    assert gemini35t._split(0.0, 400.0, [], [], gemini35t.REASK_HALF) == [(0.0, 300.0), (100.0, 400.0)]
+def test_gemini_speakerless_halves_are_at_most_reask_half_and_replay_their_fixed_cuts():
+    assert gemini_transcribe._split(0.0, 400.0, [], [], gemini_transcribe.REASK_HALF) == [(0.0, 300.0), (100.0, 400.0)]
     pauses = [(296.0, 1.0), (104.0, 1.0), (305.0, 3.0)]  # 305: past REASK_HALF
-    assert gemini35t._split(0.0, 400.0, pauses, [], gemini35t.REASK_HALF) == [(0.0, 296.0), (104.0, 400.0)]
+    assert gemini_transcribe._split(0.0, 400.0, pauses, [], gemini_transcribe.REASK_HALF) == [(0.0, 296.0), (104.0, 400.0)]
     fixed = [(0.0, 300.0), (100.0, 400.0)]
-    assert gemini35t._split(0.0, 400.0, pauses, fixed, gemini35t.REASK_HALF) == fixed
+    assert gemini_transcribe._split(0.0, 400.0, pauses, fixed, gemini_transcribe.REASK_HALF) == fixed
 
 
-def test_35t_reask_of_gaps_merged_to_the_old_limit_replays_its_fixed_pads():
+def test_gemini_reask_of_gaps_merged_to_the_old_limit_replays_its_fixed_pads():
     # two gaps 515 s end to end were one re-ask [a - REASK_PAD, b + REASK_PAD] before the cuts moved to pauses
-    assert gemini35t._padded(100.0, 615.0, 2000.0, [(88.0, 1.0), (627.0, 1.0)], [(90.0, 625.0)]) == (90.0, 625.0)
-    lo, hi = gemini35t._padded(100.0, 615.0, 2000.0, [(88.0, 1.0), (627.0, 1.0)], [])
-    assert hi - lo <= gemini35t.WINDOW and lo <= 90.0 and hi >= 625.0
+    assert gemini_transcribe._padded(100.0, 615.0, 2000.0, [(88.0, 1.0), (627.0, 1.0)], [(90.0, 625.0)]) == (90.0, 625.0)
+    lo, hi = gemini_transcribe._padded(100.0, 615.0, 2000.0, [(88.0, 1.0), (627.0, 1.0)], [])
+    assert hi - lo <= gemini_transcribe.WINDOW and lo <= 90.0 and hi >= 625.0
 
 
-def put_35t(cache, a, b, words, status="completed"):
+def put_gemini(cache, a, b, words, status="completed"):
     (cache / f"w-{a:.1f}-{b:.1f}.raw.json").write_text(
         json.dumps(answer([(x - a, y - a, text, "spk:0") for x, y, text in words], status)), encoding="utf-8")
 
 
-def test_35t_a_tail_cached_a_name_apart_from_a_read_half_is_taken(source, tmp_path):
-    cache = tmp_path / "cloud" / joint.GEMINI_35T
+def test_gemini_a_tail_cached_a_name_apart_from_a_read_half_is_taken(source, tmp_path):
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
     cache.mkdir(parents=True)
-    put_35t(cache, 0.0, 540.0, [(x * 0.2, x * 0.2 + 0.1, "あ") for x in range(1, 40)])  # degenerate
-    put_35t(cache, 0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 245)])
-    put_35t(cache, 240.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(241, 250)] + [(249.6, 250.1, "w250")])
-    put_35t(cache, 240.1, 540.0, [(x, x + 0.5, f"w{x}") for x in range(251, 539)])  # the tail: last word - 10 s
+    put_gemini(cache, 0.0, 540.0, [(x * 0.2, x * 0.2 + 0.1, "あ") for x in range(1, 40)])  # degenerate
+    put_gemini(cache, 0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 245)])
+    put_gemini(cache, 240.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(241, 250)] + [(249.6, 250.1, "w250")])
+    put_gemini(cache, 240.1, 540.0, [(x, x + 0.5, f"w{x}") for x in range(251, 539)])  # the tail: last word - 10 s
     # a pause at 235 s, in the tail's range: taking it would ask a window never cached
-    t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
                              offline=True, speech=mosspro.SpeechSpans(source, [(0.0, 234.5), (235.5, 540.0)]))
     assert "w530" in {u.text for u in t.units()}
 
 
-def test_35t_a_tail_that_is_a_read_half_still_splits_it_when_that_half_degenerated(source, tmp_path):
-    cache = tmp_path / "cloud" / joint.GEMINI_35T
+def test_gemini_a_tail_that_is_a_read_half_still_splits_it_when_that_half_degenerated(source, tmp_path):
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
     cache.mkdir(parents=True)
-    put_35t(cache, 0.0, 540.0, [(x * 0.2, x * 0.2 + 0.1, "あ") for x in range(1, 40)])  # degenerate
-    put_35t(cache, 0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 245)])
+    put_gemini(cache, 0.0, 540.0, [(x * 0.2, x * 0.2 + 0.1, "あ") for x in range(1, 40)])  # degenerate
+    put_gemini(cache, 0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 245)])
     # the half repeats from 241 s and stops at 250 s; its own halves hear it right
-    put_35t(cache, 240.0, 540.0, [(x, x + 0.5, "また") for x in range(241, 250)] + [(249.5, 250.0, "w250")],
+    put_gemini(cache, 240.0, 540.0, [(x, x + 0.5, "また") for x in range(241, 250)] + [(249.5, 250.0, "w250")],
             status="incomplete")
-    put_35t(cache, 240.0, 420.0, [(x, x + 0.5, f"w{x}") for x in range(241, 419)])
-    put_35t(cache, 360.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(361, 539)])
-    t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
+    put_gemini(cache, 240.0, 420.0, [(x, x + 0.5, f"w{x}") for x in range(241, 419)])
+    put_gemini(cache, 360.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(361, 539)])
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
                              offline=True, speech=mosspro.SpeechSpans(source, [(0.0, 540.0)]))
     texts = [u.text for u in t.units()]
     assert "また" not in texts and {"w241", "w245", "w530"} <= set(texts)  # the split half is replaced, not kept
@@ -911,19 +1045,19 @@ def test_35t_a_tail_that_is_a_read_half_still_splits_it_when_that_half_degenerat
     assert [e["split"] for e in t.log if "split" in e] == [[0.0, 540.0], [240.0, 540.0]]  # the half, as before
 
 
-def test_35t_a_tail_that_would_be_a_read_half_again_is_not_asked(source, tmp_path):
-    cache = tmp_path / "cloud" / joint.GEMINI_35T
+def test_gemini_a_tail_that_would_be_a_read_half_again_is_not_asked(source, tmp_path):
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
     cache.mkdir(parents=True)
-    put_35t(cache, 0.0, 540.0, [(x * 0.2, x * 0.2 + 0.1, "あ") for x in range(1, 40)])  # degenerate
-    put_35t(cache, 0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 245)])
-    put_35t(cache, 240.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(241, 250)] + [(249.5, 250.0, "w250")])
-    t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
+    put_gemini(cache, 0.0, 540.0, [(x * 0.2, x * 0.2 + 0.1, "あ") for x in range(1, 40)])  # degenerate
+    put_gemini(cache, 0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 245)])
+    put_gemini(cache, 240.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(241, 250)] + [(249.5, 250.0, "w250")])
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
                              offline=True, speech=mosspro.SpeechSpans(source, [(0.0, 540.0)]))
     assert {"tail_read_already": [240.0, 540.0]} in t.log
 
 
-def test_35t_tail_after_a_split_window_is_not_its_cached_half_again(source, tmp_path):
-    cache = tmp_path / "cloud" / joint.GEMINI_35T
+def test_gemini_tail_after_a_split_window_is_not_its_cached_half_again(source, tmp_path):
+    cache = tmp_path / "cloud" / joint.GEMINI_TRANSCRIBE
     cache.mkdir(parents=True)
 
     def put(a, b, words, status="completed"):
@@ -934,13 +1068,13 @@ def test_35t_tail_after_a_split_window_is_not_its_cached_half_again(source, tmp_
     put(0.0, 300.0, [(x, x + 0.5, f"w{x}") for x in range(1, 255)])
     put(240.0, 540.0, [(x, x + 0.5, f"w{x}") for x in range(241, 260)])  # both stop by 259.5 s
     put(249.5, 540.0, [(x, x + 0.5, f"w{x}") for x in range(251, 539)])  # the tail, from the last word - 10 s
-    t = gemini35t.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
+    t = gemini_transcribe.transcribe(source, cache_root=tmp_path / "cloud", language="ja", duration=540.0, repair="off",
                              offline=True, speech=mosspro.SpeechSpans(source, [(0.0, 245.5), (246.5, 540.0)]))
     assert {"tail": [259.5, 540.0]} in t.log and "w530" in {u.text for u in t.units()}
 
 
 def test_mai2_windows_are_cut_at_silero_pauses(source, tmp_path):
-    def fetch(self, name, call):
+    def fetch(self, name, call, *, seconds):
         return {"words": []}
 
     mp = pytest.MonkeyPatch()
@@ -955,7 +1089,7 @@ def test_mai2_windows_are_cut_at_silero_pauses(source, tmp_path):
 
 @pytest.mark.parametrize("mark, start", [(True, 7045.0), (False, 7035.0)])
 def test_mai2_the_next_window_starts_at_a_pause_the_words_before_break_at(source, tmp_path, mark, start):
-    def fetch(self, name, call):
+    def fetch(self, name, call, *, seconds):
         a = float(name.split("-")[1])
         words = [{"start": x - a, "end": x - a + 0.5, "word": "w" if x != 7044 or not mark else "w.", "speaker": 1}
                  for x in range(int(a) + 1, int(a) + 7139)]
@@ -1011,7 +1145,7 @@ def voices(total, people):
 def transcribe_moss(source, tmp_path, answers, total, *, voiced=(), language="ja", pcm=None, voiceprints=None):
     calls = []
 
-    def fetch(self, name, call):
+    def fetch(self, name, call, *, seconds):
         calls.append(name)
         if name not in answers:
             raise AssertionError(f"unexpected call {name}")
@@ -1138,6 +1272,54 @@ def test_moss_gap_is_rerequested_only_when_silero_hears_speech(source, tmp_path)
     t, calls = transcribe_moss(source, tmp_path, answers, 600.0, voiced=[(110, 120)])
     assert calls == ["s-0.0-600.0", "s-100.0-200.0"]
     assert [u.text for u in t.units()] == ["あ", "拾った", "い"]
+
+
+@pytest.mark.parametrize("sung, asked", [((110.0, 120.0), True), ((130.0, 132.0), False), ((130.0, 132.96), False)],
+                         ids=["song", "under-the-line", "rounds-to-the-line"])  # MOSS Pro's line is GATE_VOICED (3 s)
+def test_moss_gap_silero_misses_on_the_mix_is_rerequested_when_it_is_sung(source, tmp_path, monkeypatch, sung,
+                                                                         asked):
+    from finesub.speech.joint import singing
+
+    monkeypatch.setattr(singing, "sung_spans", lambda pcm: [sung])
+    answers = {"s-0.0-600.0": moss_answer([(0, 100, "あ", "S01"), (200, 590, "い", "S01")]),
+               "s-100.0-200.0": moss_answer([(10, 20, "歌", "S02")])}
+    t, calls = transcribe_moss(source, tmp_path, answers, 600.0)
+    assert calls == ["s-0.0-600.0", "s-100.0-200.0"][:1 + asked]
+    entry = next(e for e in t.log if e.get("gap") == [100.0, 200.0])
+    assert entry["voiced"] == 0.0 and entry["sung"] == round(sung[1] - sung[0], 1)
+    assert entry.get("skipped", False) != asked  # held to the seconds, not to the 3.0 the log rounds 2.96 to
+
+
+def test_moss_gap_is_held_to_the_mix_and_the_singing_together(source, tmp_path, monkeypatch):
+    """1.5 s of talk on the mix and 2 s sung: neither alone reaches GATE_VOICED, together they do."""
+    from finesub.speech.joint import singing
+
+    monkeypatch.setattr(singing, "sung_spans", lambda pcm: [(130.0, 132.0)])
+    answers = {"s-0.0-600.0": moss_answer([(0, 100, "あ", "S01"), (200, 590, "い", "S01")]),
+               "s-100.0-200.0": moss_answer([(10, 20, "歌", "S02")])}
+    t, calls = transcribe_moss(source, tmp_path, answers, 600.0,
+                               voiced=[(0.0, 100.0), (150.0, 151.5), (200.0, 590.0)])
+    assert calls == ["s-0.0-600.0", "s-100.0-200.0"]
+    entry = next(e for e in t.log if e.get("gap") == [100.0, 200.0])
+    assert (entry["voiced"], entry["sung"], entry["heard"]) == (1.5, 2.0, 3.5)
+
+
+def test_a_failed_moss_gap_call_is_given_up_and_the_transcript_kept(source, tmp_path, monkeypatch):
+    """An English song in a Japanese source: the gap's answer is English twice; the spot is given up, warned of and
+    logged, the main call's transcript delivered (owner 2026-11-02)."""
+    from finesub.speech.joint import singing
+
+    from .test_speech_joint_repair import warnings_of
+
+    warned = warnings_of(monkeypatch, mosspro)
+    monkeypatch.setattr(singing, "sung_spans", lambda pcm: [(110.0, 190.0)])
+    english = moss_answer([(10, 80, "counting stars tonight", "S02")])
+    answers = {"s-0.0-600.0": moss_answer([(0, 100, "あ", "S01"), (200, 590, "い", "S01")]),
+               "s-100.0-200.0": english, "s-100.0-200.0-retry": english}
+    t, calls = transcribe_moss(source, tmp_path, answers, 600.0)
+    assert [u.text for u in t.units()] == ["あ", "い"]
+    entry = next(e for e in t.log if e.get("gap") == [100.0, 200.0])
+    assert entry["failed"].startswith("MossProError") and [w[0] for w in warned] == ["cloud-repair-failed"]
 
 
 def test_moss_speakers_after_a_capped_answer_are_merged_by_voice(source, tmp_path):
@@ -1381,7 +1563,7 @@ def test_mai2_keeps_the_window_its_cached_answers_were_cut_with(source, tmp_path
 
 
 def test_mai2_long_source_is_windowed_and_stitched(source, tmp_path):
-    def fetch(self, name, call):
+    def fetch(self, name, call, *, seconds):
         _, a, b = name.split("-")
         a, b = float(a), float(b)
         return {"words": [{"start": x - a, "end": x - a + 0.3, "word": f"w{int(x)}", "speaker": 0}
@@ -1451,7 +1633,7 @@ class FakeClient:
         return False
 
     def post(self, url, **_):
-        if url == gemini35t.UPLOAD:
+        if url == gemini_transcribe.UPLOAD:
             return FakeResponse(200, headers={"X-Goog-Upload-URL": "session"})
         if url == "session":
             return FakeResponse(200, {"file": {"uri": "files/1"}})
@@ -1464,25 +1646,25 @@ PER_DAY = ('{"error": {"code": 429, "message": "You exceeded your current quota.
            '"details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}]}]}}')
 
 
-def test_35t_per_minute_429_waits_and_keeps_the_key(ledger_path, tmp_path, monkeypatch):
+def test_gemini_per_minute_429_waits_and_keeps_the_key(ledger_path, tmp_path, monkeypatch):
     audio = tmp_path / "x.mp3"
     audio.write_bytes(b"mp3")
     client = FakeClient([FakeResponse(429, text=PER_MINUTE), FakeResponse(200, {"status": "completed"})])
-    monkeypatch.setattr(gemini35t, "_client", lambda: client)
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: client)
     waits = []
     ledger = KeyLedger("g", "m", PACIFIC, state_path=ledger_path)
-    caller = gemini35t.Caller(ledger=ledger, entries=entries("a"), sleep=waits.append)
+    caller = gemini_transcribe.Caller(ledger=ledger, entries=entries("a"), sleep=waits.append)
     assert caller(audio, language=None, seconds=540) == {"status": "completed"}
     assert waits == [12.0] and not ledger.usage(entries("a")[0])["exhausted"]
 
 
-def test_35t_per_day_429_spends_the_key(ledger_path, tmp_path, monkeypatch):
+def test_gemini_per_day_429_spends_the_key(ledger_path, tmp_path, monkeypatch):
     audio = tmp_path / "x.mp3"
     audio.write_bytes(b"mp3")
-    monkeypatch.setattr(gemini35t, "_client", lambda: FakeClient([FakeResponse(429, text=PER_DAY)]))
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: FakeClient([FakeResponse(429, text=PER_DAY)]))
     ledger = KeyLedger("g", "m", PACIFIC, state_path=ledger_path)
     with pytest.raises(QuotaExhausted):
-        gemini35t.Caller(ledger=ledger, entries=entries("a"), sleep=lambda s: None)(audio, language=None, seconds=540)
+        gemini_transcribe.Caller(ledger=ledger, entries=entries("a"), sleep=lambda s: None)(audio, language=None, seconds=540)
     assert ledger.usage(entries("a")[0])["exhausted"]
 
 
@@ -1501,8 +1683,8 @@ def test_mai2_retries_a_transient_error(tmp_path, monkeypatch):
 DAILY_AS_200 = {"error": {"message": "You exceeded your current quota, please check your plan and billing details."}}
 
 
-def test_35t_daily_wall_as_200_error_moves_to_the_next_key(ledger_path, tmp_path, monkeypatch):
-    # docs/gemini35-transcribe.md: the daily wall can come back as HTTP 200 with only this sentence
+def test_gemini_daily_wall_as_200_error_moves_to_the_next_key(ledger_path, tmp_path, monkeypatch):
+    # docs/gemini-transcribe.md: the daily wall can come back as HTTP 200 with only this sentence
     audio = tmp_path / "x.mp3"
     audio.write_bytes(b"mp3")
     answers = {"key-a": [FakeResponse(200, DAILY_AS_200), FakeResponse(200, DAILY_AS_200)],
@@ -1510,23 +1692,23 @@ def test_35t_daily_wall_as_200_error_moves_to_the_next_key(ledger_path, tmp_path
 
     class ByKey(FakeClient):
         def post(self, url, headers=None, **kw):
-            if url in (gemini35t.UPLOAD, "session"):
+            if url in (gemini_transcribe.UPLOAD, "session"):
                 return super().post(url)
             return answers[headers["x-goog-api-key"]].pop(0)
 
-    monkeypatch.setattr(gemini35t, "_client", lambda: ByKey([]))
-    caller = gemini35t.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a", "b"),
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: ByKey([]))
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a", "b"),
                               sleep=lambda s: None)
     assert caller(audio, language=None, seconds=540) == {"status": "completed"}
     assert caller.ledger.usage(entries("a")[0])["exhausted"]
 
 
-def test_35t_an_error_answer_is_never_returned_to_be_cached(ledger_path, tmp_path, monkeypatch):
+def test_gemini_an_error_answer_is_never_returned_to_be_cached(ledger_path, tmp_path, monkeypatch):
     audio = tmp_path / "x.mp3"
     audio.write_bytes(b"mp3")
     client = FakeClient([FakeResponse(200, {"error": {"message": "internal"}}), FakeResponse(200, {"status": "completed"})])
-    monkeypatch.setattr(gemini35t, "_client", lambda: client)
-    caller = gemini35t.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: client)
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
                               sleep=lambda s: None)
     assert caller(audio, language=None, seconds=540) == {"status": "completed"}
 
@@ -1601,7 +1783,7 @@ def test_mai2_vercel_sends_the_azure_options_and_returns_the_azure_answer(tmp_pa
     url, headers, body = sent[0]
     assert url == mai2.VERCEL_API
     assert headers == {"Authorization": "Bearer vck-key", "ai-gateway-protocol-version": "0.0.1",
-                       "ai-transcription-model-specification-version": "4", "ai-model-id": "microsoft/mai-transcribe-2"}
+                       "ai-transcription-model-specification-version": "4", "ai-model-id": "microsoft/mai-transcribe-2.5"}
     assert body["mediaType"] == "audio/mpeg" and body["audio"] == "bXAz"
     assert body["providerOptions"] == {"azure": {"timestamps": "word", "diarization": {"enabled": True},
                                                  "locales": ["ja"]}}
@@ -1610,6 +1792,16 @@ def test_mai2_vercel_sends_the_azure_options_and_returns_the_azure_answer(tmp_pa
     words = mai2.answer_words(answer, 100.0)
     assert [w["text"] for w in words] == ["The", "stale", "smell."]
     assert words[0] == {"start": 101.36, "end": pytest.approx(101.479), "speaker": "S1", "text": "The"}
+
+
+def test_mai2_routes_ask_the_same_model(tmp_path):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    assert mai2.azure_definition("ja")["enhancedMode"]["model"] == "MAI-Transcribe-2.5"
+    assert mai2.openrouter_body(audio, "ja")["model"] == "microsoft/mai-transcribe-2.5"
+    assert mai2.VERCEL_HEADERS["ai-model-id"] == "microsoft/mai-transcribe-2.5"
+    assert mai2.identity(audio, "vercel", "ja")["model"] == "mai-transcribe-2.5"
+    assert stage._PROVIDER_NAMES[joint.MAI2] == "MAI-Transcribe-2.5"
 
 
 def test_mai2_vercel_answer_without_azure_phrases_is_an_error(tmp_path, monkeypatch):
@@ -1629,7 +1821,7 @@ def test_mai2_vercel_answer_without_azure_phrases_is_an_error(tmp_path, monkeypa
     assert caller(audio, locale=None) == {"phrases": []}
 
 
-def test_35t_retries_a_5xx_a_dropped_connection_and_a_body_that_is_not_json(ledger_path, tmp_path, monkeypatch):
+def test_gemini_retries_a_5xx_a_dropped_connection_and_a_body_that_is_not_json(ledger_path, tmp_path, monkeypatch):
     audio = tmp_path / "x.mp3"
     audio.write_bytes(b"mp3")
 
@@ -1647,24 +1839,183 @@ def test_35t_retries_a_5xx_a_dropped_connection_and_a_body_that_is_not_json(ledg
     client = Dropping([FakeResponse(502, text="Bad Gateway"), httpx.ConnectError("[Errno 111] Connection refused"),
                        NotJson(200, text="<html>proxy page</html>"), FakeResponse(500, text="internal"),
                        FakeResponse(200, {"status": "completed"})])
-    monkeypatch.setattr(gemini35t, "_client", lambda: client)
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: client)
     waits = []
-    caller = gemini35t.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
                               sleep=waits.append)
     # Four tries per window request: the fifth answer is never asked for.
-    with pytest.raises(gemini35t.Gemini35tError, match="no answer after retries"):
+    with pytest.raises(gemini_transcribe.GeminiTranscribeError, match="no answer after retries"):
         caller(audio, language=None, seconds=540)
-    assert waits == [gemini35t.TRANSIENT_WAIT] * 3
+    assert waits == [gemini_transcribe.TRANSIENT_WAIT] * 3
 
 
-def test_35t_does_not_retry_a_bad_request(ledger_path, tmp_path, monkeypatch):
+def test_gemini_does_not_retry_a_bad_request(ledger_path, tmp_path, monkeypatch):
     audio = tmp_path / "x.mp3"
     audio.write_bytes(b"mp3")
-    monkeypatch.setattr(gemini35t, "_client", lambda: FakeClient([FakeResponse(400, text="invalid argument")]))
-    caller = gemini35t.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: FakeClient([FakeResponse(400, text="invalid argument")]))
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
                               sleep=lambda s: pytest.fail("waited"))
-    with pytest.raises(gemini35t.Gemini35tError, match="HTTP 400"):
+    with pytest.raises(gemini_transcribe.GeminiTranscribeError, match="HTTP 400"):
         caller(audio, language=None, seconds=540)
+
+
+def _gemini_by_key(monkeypatch, answers: dict[str, list]) -> list[str]:
+    """Window requests answered per key from `answers`; returns the keys asked, in order."""
+    asked = []
+
+    class ByKey(FakeClient):
+        def post(self, url, headers=None, **kw):
+            if url in (gemini_transcribe.UPLOAD, "session"):
+                return super().post(url)
+            asked.append(headers["x-goog-api-key"])
+            return answers[headers["x-goog-api-key"]].pop(0)
+
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: ByKey([]))
+    return asked
+
+
+def _warnings(monkeypatch) -> list[tuple]:
+    warned = []
+    monkeypatch.setattr(gemini_transcribe, "current_reporter",
+                        lambda: type("R", (), {"warning": lambda self, *a, **k: warned.append(a)})())
+    return warned
+
+
+def test_gemini_paid_pool_is_untouched_unless_switched_on(ledger_path, tmp_path, monkeypatch):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    asked = _gemini_by_key(monkeypatch, {"key-a": [FakeResponse(429, text=PER_DAY)]})
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=entries("a"),
+                                      paid_entries=entries("p"), paid=False, sleep=lambda s: None)
+    with pytest.raises(QuotaExhausted, match=r"gemini_transcribe_paid = true"):
+        caller(audio, language=None, seconds=540)
+    assert asked == ["key-a"]
+
+
+def test_gemini_goes_on_with_the_paid_pool_once_the_free_keys_are_spent(ledger_path, tmp_path, monkeypatch):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    done = {"status": "completed"}
+    asked = _gemini_by_key(monkeypatch, {"key-a": [FakeResponse(429, text=PER_DAY)],
+                                         "key-a2": [FakeResponse(200, done), FakeResponse(200, done)]})
+    warned = _warnings(monkeypatch)
+    ledger = KeyLedger("g", "m", PACIFIC, state_path=ledger_path)
+    # A paid key named like a free one keeps its own row in the account (the resolved pool is renamed `paid:<name>`).
+    caller = gemini_transcribe.Caller(ledger=ledger, entries=entries("a"), paid_entries=[ApiKeyEntry("paid:a", "key-a2")],
+                                      paid=True, sleep=lambda s: None)
+    assert caller(audio, language=None, seconds=540) == done
+    assert caller(audio, language=None, seconds=540) == done
+    assert asked == ["key-a", "key-a2", "key-a2"]
+    assert [w[0] for w in warned] == ["gemini-transcribe-paid"]  # once, not per window
+    assert ledger.usage(entries("a")[0])["exhausted"]
+    assert ledger.usage(caller.paid_entries()[0]) == {"calls": 2, "seconds": 1080.0, "exhausted": False}
+
+
+def test_gemini_paid_pool_is_renamed_apart_from_the_free_pool(monkeypatch):
+    monkeypatch.setattr(gemini_transcribe.api_keys, "read_dotenv", lambda: {})
+    monkeypatch.setattr(gemini_transcribe.api_keys, "resolve_pool",
+                        lambda pool, env: [ApiKeyEntry("main", "k1"), ApiKeyEntry("", "k2", named=False)])
+    caller = gemini_transcribe.Caller(entries=entries("main"), paid=True)
+    renamed = caller.paid_entries()
+    assert [e.key_id for e in renamed] == ["paid:main", ApiKeyEntry("", "k2", named=False).key_id]
+    assert gemini_transcribe.Caller(entries=entries("main"), paid=False).paid_entries() == []
+
+
+def test_gemini_paid_key_refused_with_402_is_left_out_for_the_run_only(ledger_path, tmp_path, monkeypatch):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    asked = _gemini_by_key(monkeypatch, {"key-p": [FakeResponse(402, text="Payment Required")],
+                                         "key-q": [FakeResponse(402, text="Payment Required")]})
+    _warnings(monkeypatch)
+    ledger = KeyLedger("g", "m", PACIFIC, state_path=ledger_path)
+    caller = gemini_transcribe.Caller(ledger=ledger, entries=[], paid_entries=entries("p", "q"), paid=True,
+                                      sleep=lambda s: pytest.fail("waited"))
+    with pytest.raises(QuotaExhausted, match="HTTP 402") as raised:
+        caller(audio, language=None, seconds=540)
+    assert not isinstance(raised.value, NoKeyConfigured)
+    assert asked == ["key-p", "key-q"]
+    # Not spent for the day: topped up, the keys serve a rerun at once.
+    assert not any(ledger.usage(e)["exhausted"] for e in entries("p", "q"))
+
+
+def test_gemini_paid_switch_reads_the_config_file(tmp_path, monkeypatch):
+    config = tmp_path / "config.toml"
+    monkeypatch.setenv("FINESUB_CONFIG_FILE", str(config))
+    config.write_text("", encoding="utf-8")
+    assert gemini_transcribe.Caller(entries=[]).paid is False  # the default
+    config.write_text("[asr]\ngemini_transcribe_paid = true\n", encoding="utf-8")
+    assert gemini_transcribe.Caller(entries=[]).paid is True
+
+
+@pytest.mark.parametrize("before", [[], [FakeResponse(503, text="busy")] * 3], ids=["first", "last-attempt"])
+def test_gemini_402_moves_to_the_next_key_even_on_the_last_try_or_in_quota_words(before, ledger_path, tmp_path,
+                                                                                    monkeypatch):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    quota_words = '{"error": {"code": 402, "status": "RESOURCE_EXHAUSTED", "message": "prepaid credits exhausted"}}'
+    asked = _gemini_by_key(monkeypatch, {"key-p": [*before, FakeResponse(402, text=quota_words)],
+                                         "key-q": [FakeResponse(200, {"status": "completed"})]})
+    _warnings(monkeypatch)
+    ledger = KeyLedger("g", "m", PACIFIC, state_path=ledger_path)
+    caller = gemini_transcribe.Caller(ledger=ledger, entries=[], paid_entries=entries("p", "q"), paid=True,
+                                      sleep=lambda s: None)
+    assert caller(audio, language=None, seconds=540) == {"status": "completed"}
+    assert asked == ["key-p"] * (len(before) + 1) + ["key-q"]
+    assert not ledger.usage(entries("p")[0])["exhausted"]
+
+
+def test_gemini_402_on_upload_moves_to_the_next_key(ledger_path, tmp_path, monkeypatch):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    uploads = []
+
+    class Refused(FakeResponse):
+        def raise_for_status(self):  # as httpx raises it
+            raise httpx.HTTPStatusError("402", request=httpx.Request("POST", url=gemini_transcribe.UPLOAD),
+                                        response=httpx.Response(self.status_code))
+
+    class RefusingUpload(FakeClient):
+        def post(self, url, headers=None, **kw):
+            if url == gemini_transcribe.UPLOAD:
+                uploads.append(headers["x-goog-api-key"])
+                if headers["x-goog-api-key"] == "key-p":
+                    return Refused(402, text="Payment Required")
+            return super().post(url)
+
+    monkeypatch.setattr(gemini_transcribe, "_client", lambda: RefusingUpload([FakeResponse(200, {"status": "completed"})]))
+    _warnings(monkeypatch)
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=[],
+                                      paid_entries=entries("p", "q"), paid=True, sleep=lambda s: pytest.fail("waited"))
+    assert caller(audio, language=None, seconds=540) == {"status": "completed"}
+    assert uploads == ["key-p", "key-q"]
+
+
+def test_gemini_402_key_stays_out_for_the_run_and_serves_a_new_one(ledger_path, tmp_path, monkeypatch):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    done = {"status": "completed"}
+    asked = _gemini_by_key(monkeypatch, {"key-p": [FakeResponse(402, text="Payment Required"), FakeResponse(200, done)],
+                                         "key-q": [FakeResponse(200, done), FakeResponse(200, done)]})
+    _warnings(monkeypatch)
+    ledger = KeyLedger("g", "m", PACIFIC, state_path=ledger_path)
+
+    def caller():
+        return gemini_transcribe.Caller(ledger=ledger, entries=[], paid_entries=entries("p", "q"), paid=True,
+                                        sleep=lambda s: None)
+
+    run = caller()
+    assert run(audio, language=None, seconds=540) == done
+    assert run(audio, language=None, seconds=540) == done
+    assert asked == ["key-p", "key-q", "key-q"]
+    assert caller()(audio, language=None, seconds=540) == done  # topped up: the next run tries it again
+    assert asked[-1] == "key-p"
+
+
+def test_gemini_with_no_key_in_either_pool_is_a_setup_error(ledger_path, tmp_path):
+    caller = gemini_transcribe.Caller(ledger=KeyLedger("g", "m", PACIFIC, state_path=ledger_path), entries=[],
+                                      paid_entries=entries("p"), paid=False)
+    with pytest.raises(NoKeyConfigured, match="gemini_transcribe_paid"):
+        caller(tmp_path / "x.mp3", language=None, seconds=540)
 
 
 def test_relink_failure_while_comparing_makes_everyone_new(source, tmp_path, monkeypatch):

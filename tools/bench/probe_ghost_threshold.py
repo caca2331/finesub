@@ -13,11 +13,11 @@ than pattern-matching neighbouring text. So every candidate drop can be checked:
 if the referee hears speech there, the drop is wrong.
 
 ⚠ This needs `end`, which the drop telemetry only started recording on
-2026-09-01 (`bench-baselines.md` 20.6). On older artifacts a dropped ghost's
+2026-09-01 (`docs/experiments/bench-baselines.md` 20.6). On older artifacts a dropped ghost's
 span is unrecoverable and the widened window bleeds neighbouring speech into
 the clip, which is what made 20.3's criterion (1) unanswerable.
 
-**The criterion is pre-registered** (`bench-baselines.md` 20.7) and this file
+**The criterion is pre-registered** (`docs/experiments/bench-baselines.md` 20.7) and this file
 does not get to move it: loosening any threshold is REFUSED if a single one of
 the newly dropped segments has the referee hearing speech. Tightening is judged
 on the drops it gives up.

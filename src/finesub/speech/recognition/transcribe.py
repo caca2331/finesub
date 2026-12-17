@@ -1182,7 +1182,7 @@ def _is_known_phrase_stack_only(
     decodes are wasted GPU that at best converts the squeeze form into a
     stretched one and re-rolls the healthy remainder (400-window audit: the
     only pure-phrase-anomaly windows were real speech plus a 0-0.02s phrase
-    tail, docs/wt-refine-validation.md)."""
+    tail, docs/experiments/wt-refine-validation.md)."""
 
     if not issues or not all(
         issue.startswith("collapse_word_stack") for issue in issues
@@ -1290,7 +1290,7 @@ class DecodePrefetch:
     of the group is then a different slice of audio, and one 97 s group came
     back with 24 of its segments changed. The pre-registered gate prices
     per-window numeric noise, not that cascade, so long groups stay on the
-    sequential path (docs/bench-baselines.md 二十二).
+    sequential path (docs/experiments/bench-baselines.md 二十二).
 
     Misses are by design, not failures: a group whose plan changed (a rescued
     tail handed back and re-grouped), a rescue re-decode with other options,
@@ -1300,7 +1300,7 @@ class DecodePrefetch:
 
     Output is not byte-identical to the sequential decode (fp16 reduction
     order differs with the batch), which is why the knob is off by default and
-    the acceptance is the pre-registered one in `docs/bench-baselines.md` 第十.
+    the acceptance is the pre-registered one in `docs/experiments/bench-baselines.md` 第十.
     """
 
     def __init__(self, model, batch_size: int, decode_fn=None) -> None:
@@ -2808,7 +2808,8 @@ def align_segments(
     # Group boundaries are the natural checkpoint: `out`, `remaining`,
     # `prev_tail_segments` and `auto_language_history` are the complete state
     # there. Written once `checkpoint_store.WRITE_INTERVAL_SECONDS` have passed
-    # rather than after every group, and not after the last one (cleared below).
+    # rather than after every group, and not after the last one. Left in place at the end: the caller clears it
+    # once what it feeds is published (`checkpoint_store.clear`).
     checkpoint = Path(checkpoint_path) if checkpoint_path is not None else None
     fingerprint: Dict[str, object] = {}
     backend_history = [getattr(model, "backend_name", "fw-refine")]
@@ -3064,8 +3065,6 @@ def align_segments(
     if prefetch is not None:
         prefetch.close()
     _stats_local.prefetch = None
-    if checkpoint is not None:
-        checkpoint_store.clear(checkpoint)
     return out
 
 
@@ -3155,6 +3154,7 @@ def main() -> int:
                 json.dumps(payload, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            checkpoint_store.clear(checkpoint_store.path_for_output(output_path))
             print(f"Wrote {output_path}")
             return 0
 
@@ -3182,6 +3182,7 @@ def main() -> int:
                 json.dumps(payload, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
+            checkpoint_store.clear(checkpoint_store.path_for_output(output_path))
             print(f"Wrote {output_path}")
             return 0
 
@@ -3247,6 +3248,7 @@ def main() -> int:
             json.dumps(payload, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
+        checkpoint_store.clear(checkpoint_store.path_for_output(output_path))
         print(f"Wrote {output_path}")
         print("Timing:")
         print(f"  prepare_audio_sec: {t_prepare:.3f}")

@@ -1,0 +1,16 @@
+{
+  "name": "finesub-telemetry",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "d1_databases": [
+    // The database `wrangler d1 create finesub-telemetry` made (2026-12-14); a new one: see README.md.
+    { "binding": "DB", "database_name": "finesub-telemetry", "database_id": "e2bdd65b-c891-4509-b85f-6d8565872d9b" }
+  ],
+  "ratelimits": [
+    // Per connecting address, for the moment of the request. A client sends once a day, at most 10 POSTs
+    // (200 records, 20 each) in one burst, and a 429 only defers the rest to the next day.
+    { "name": "RATE_LIMITER", "namespace_id": "1201", "simple": { "limit": 5, "period": 60 } }
+  ],
+  // No request logs: they would hold the senders' IP addresses.
+  "observability": { "enabled": false }
+}

@@ -38,6 +38,7 @@ _PIPELINE_FILES: tuple[str, ...] = (
     # The provisioning layer both front ends stand on. Its docstring above says
     # why it counts as pipeline: a run cannot start without paths, a runtime and
     # the models fetched into them.
+    "bootstrap/test_addons.py",
     "bootstrap/test_archive.py",
     "bootstrap/test_cn_lock.py",
     "bootstrap/test_asset_resolve.py",
@@ -94,6 +95,9 @@ _PIPELINE_FILES: tuple[str, ...] = (
     "test_resource_usage.py",
     "test_run_metadata.py",
     "test_run_telemetry.py",
+    "test_telemetry.py",
+    "test_telemetry_collect.py",
+    "test_telemetry_worker.py",
     "test_batch_state.py",
     "test_scheduler.py",
     "test_runtime_device.py",
@@ -123,9 +127,14 @@ _ASR_FILES: tuple[str, ...] = (
     "test_speech_joint_stage.py",
     "test_speech_joint_moss_local.py",
     "test_speech_joint_diar_aligner.py",
+    "test_speech_joint_voice_marks.py",
     "test_speech_joint_repair.py",
+    "test_speech_joint_retime.py",
+    "test_speech_joint_singing.py",
     "test_speech_joint_scribe.py",
     "test_speech_joint_scribe_keys.py",
+    "test_speech_joint_langfix.py",
+    "test_speech_joint_qwen.py",
     "test_speech_joint_whisper_align.py",
     "test_vad_stage_guards.py",
     "test_phase_timing.py",
@@ -158,6 +167,7 @@ _ASR_FILES: tuple[str, ...] = (
     "test_spk_cell_example.py",
     "test_speaker_judge_stage.py",
     "test_speaker_judge_shape.py",
+    "test_speaker_judge_line_merges.py",
     "test_speaker_judge_merges.py",
     "test_speaker_judge_track_people.py",
     "test_speaker_judge_repair.py",
@@ -166,6 +176,7 @@ _ASR_FILES: tuple[str, ...] = (
     "test_speaker_judge_voice_guard.py",
     "test_speaker_judge_relink.py",
     "test_speaker_judge_prepared.py",
+    "test_speaker_judge_voice_marks.py",
     "test_product_rows.py",
     "test_llm_grouped_pass2.py",
     "test_diarization_annotate.py",
@@ -173,10 +184,8 @@ _ASR_FILES: tuple[str, ...] = (
     "test_diarization_export.py",
     "test_diarization_backends.py",
     "test_diarization_nemotron3.py",
-    "test_diarizen_port.py",
-    "test_diarizen_chunking.py",
+    "test_vbx_port.py",
     "test_diarization_evidence.py",
-    "test_diarization_features.py",
     "test_diarization_many_tracks.py",
     "test_diarization_row_split.py",
     "test_stable_rows.py",
@@ -388,6 +397,11 @@ def managed_data_root(tmp_path_factory, monkeypatch):
     # resolves a download region would reach the network. Forcing it keeps the
     # suite offline.
     monkeypatch.setenv("FINESUB_DOWNLOAD_REGION", "global")
+    # A developer's own per-class overrides would change which source a test sees.
+    from finesub_bootstrap.download_routes import OVERRIDES
+
+    for variable in OVERRIDES.values():
+        monkeypatch.delenv(variable, raising=False)
 
     from finesub.llm.agent import agent_quota
 
@@ -429,21 +443,43 @@ def _no_installed_cards(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(device, "is_apple_silicon", lambda: False)
 
 
-@pytest.fixture(autouse=True)
-def _no_hosted_diarizen(monkeypatch: pytest.MonkeyPatch):
-    """Tests must not fetch the hosted DiariZen build, nor see a copy this machine already has.
+#: The date every rendered prompt states (`prompt_compose.search_date_note`).
+PINNED_SEARCH_DATE = "2026-01-15"
 
-    `--diarize acoustics` defaults to DiariZen and downloads about 300 MB on first use. Without this a
-    test that reaches `ensure` would start that download on a clean machine -- and on a developer
-    machine that ran it once would find the cached copy, so "a half export is refused" passed or
-    failed depending on what was in `~/.cache`. Tests about the fetch stub it themselves.
+
+@pytest.fixture(autouse=True)
+def _no_singing_detector(monkeypatch: pytest.MonkeyPatch):
+    """Tests must not fetch or run the singing detector (`SpeechSpans.sung`): here nothing is sung, so a test written
+    before the detector was asked keeps its answer. Tests about singing install their own `singing.sung_spans`."""
+
+    from finesub.speech.joint import singing
+
+    monkeypatch.setattr(singing, "sung_spans", lambda pcm: [])
+
+
+@pytest.fixture(autouse=True)
+def _pinned_search_date(monkeypatch: pytest.MonkeyPatch):
+    """Prompts that let a session search state today's date; tests see a fixed one, or the prompt goldens and
+    every comparison of two renders would hold only on the day they were written."""
+
+    from finesub.llm import prompt_compose
+
+    monkeypatch.setattr(prompt_compose, "_today", lambda: PINNED_SEARCH_DATE)
+
+
+@pytest.fixture(autouse=True)
+def _no_hosted_weights(monkeypatch: pytest.MonkeyPatch):
+    """Tests must not fetch a hosted model directory, nor see a copy this machine already has.
+
+    Without this a test that reaches a backend's `ensure` would start a download on a clean machine
+    -- and on a developer machine that ran it once would find the cached copy, so a test about a
+    missing build passed or failed depending on what was in `~/.cache`. Tests about the fetch stub
+    it themselves.
     """
 
-    from finesub.speech.diarization import diarizen_backend
     from finesub.speech.runtime import hf_weights
 
     monkeypatch.setattr(hf_weights, "prepare_directory", lambda manifest_id: None)
-    monkeypatch.setattr(diarizen_backend, "_already_fetched", lambda build: True)
 
 
 @pytest.fixture(autouse=True)

@@ -20,6 +20,7 @@ import contextlib
 import json
 import logging
 import os
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -30,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+from finesub_bootstrap.fsops import remove_tree
 from finesub_bootstrap.processes import no_window
 
 from ...runtime.device import gpu_arch_tag, gpu_name, gpu_runtime_version
@@ -632,14 +634,18 @@ def load_packages(model_instance: Any, package_dir: Path) -> int:
             # link against one libtorch.
             raise RuntimeError(f"AOTI {field} mismatch: {recorded!r} != {actual!r}")
 
+    _sweep_stale_extractions()
     packages = manifest["packages"]
     payloads = {
         name: (package_dir / entry["file"]).read_bytes()
         for name, entry in packages.items()
     }
-    # 2.9's loader extracts to a directory keyed on the archive's top-level
-    # prefix, so reusing one package across blocks needs a distinct prefix each.
+    # The loader extracts to a directory keyed on the archive's top-level
+    # prefix, so reusing one package across blocks needs a distinct prefix
+    # each, and on Windows a distinct one per process and per load too: see
+    # `_extraction_name`.
     scratch = tempfile.TemporaryDirectory(prefix="separator_aoti_")
+    load_token = secrets.token_hex(4)
     model_run = model_instance.model_run
     installed = 0
     # Every module whose forward has been replaced, in order. The original is
@@ -651,7 +657,7 @@ def load_packages(model_instance: Any, package_dir: Path) -> int:
 
     def install(name: str, target: torch.nn.Module, suffix: str) -> None:
         nonlocal installed
-        runner = Path(scratch.name) / f"{name}_{suffix}.pt2"
+        runner = Path(scratch.name) / f"{_extraction_name(name, suffix, load_token)}.pt2"
         _write_package_with_prefix(payloads[name], runner)
         compiled = torch._inductor.aoti_load_package(runner)
         compiled.load_constants(
@@ -685,6 +691,95 @@ def load_packages(model_instance: Any, package_dir: Path) -> int:
     # The extracted runners have to outlive this call.
     model_instance._separator_aoti_scratch = scratch
     return installed
+
+
+# On Windows torch's package loader extracts into the system temp directory
+# itself, under the archive's top-level name -- not into a fresh directory as on
+# Linux -- and never removes it. With a fixed name a second process overwrote
+# files the first still had mapped ("device kernel image is invalid") or failed
+# to (error 32, file in use), and the load failure was then recorded as this
+# machine being unable to use AOTI. The process id in the name keeps processes
+# apart, and a per-load token keeps a process that rebuilds its separator from
+# overwriting the runners it still has loaded; `_sweep_stale_extractions`
+# removes what exited processes left.
+_EXTRACTION_PREFIX = "finesub_aoti_"
+
+
+def _extraction_name(name: str, suffix: str, load_token: str) -> str:
+    return f"{_EXTRACTION_PREFIX}{os.getpid()}_{load_token}_{name}_{suffix}"
+
+
+def _sweep_stale_extractions(
+    root: Path | None = None,
+    alive: Any = None,
+) -> None:
+    """Remove extraction directories whose process has exited. Windows only.
+
+    A live process's directory stays even though its loaded library would
+    refuse deletion anyway: the GPU kernels beside it are read later, so a
+    half-deleted directory breaks the run that owns it.
+    """
+
+    if root is None:
+        if os.name != "nt":
+            return
+        try:
+            root = _windows_temp_dir()
+        except Exception:
+            return
+    alive = alive or _process_alive
+    try:
+        entries = list(root.glob(f"{_EXTRACTION_PREFIX}*"))
+    except OSError:
+        return
+    for entry in entries:
+        pid_text = entry.name[len(_EXTRACTION_PREFIX):].split("_", 1)[0]
+        if not pid_text.isdigit():
+            continue
+        pid = int(pid_text)
+        if pid == os.getpid() or alive(pid):
+            continue
+        try:
+            remove_tree(entry)
+        except OSError:
+            # Best-effort: whatever stays is retried at the next load.
+            pass
+
+
+def _windows_temp_dir() -> Path:
+    # What the loader uses (std::filesystem::temp_directory_path, i.e.
+    # GetTempPathW): TMP first, unlike Python's tempfile, which reads TEMP first.
+    import ctypes
+
+    buffer = ctypes.create_unicode_buffer(32768)
+    length = ctypes.windll.kernel32.GetTempPathW(len(buffer), buffer)
+    if not length:
+        raise OSError("GetTempPathW failed")
+    return Path(buffer.value)
+
+
+def _process_alive(pid: int) -> bool:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.GetExitCodeProcess.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    process_query_limited_information = 0x1000
+    handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
+    if not handle:
+        # Access denied means the process exists and is someone else's.
+        return ctypes.get_last_error() == 5
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return True
+        still_active = 259
+        return code.value == still_active
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def _write_package_with_prefix(package_bytes: bytes, destination: Path) -> None:

@@ -11,7 +11,9 @@ Layout, under the checkout so it is visible and deletable:
         aoti/       weightless .pt2 packages plus their manifest
         inductor/   TORCHINDUCTOR_CACHE_DIR
         probe.json  per-backend verdicts: whether an AOTI build or a JIT
-                    compile has been tried here, and what happened
+                    compile has been tried here, and what happened; an
+                    ``unavailable`` verdict is retried after
+                    ``PROBE_RETRY_SEC``
 
 ``<key>`` carries every version this artefact is bound to, so invalidation is
 the key changing: a new torch, a new CUDA, a different GPU or a different
@@ -44,6 +46,15 @@ BUILD_FORMAT = "2"
 # instead to match the block_seconds constant rather than introduce a second
 # number, which costs a few seconds on inputs right at the threshold.
 JIT_MIN_DURATION_SEC = 600.0
+
+# How long an ``unavailable`` verdict holds before the backend is tried again.
+# The verdict exists so a machine that cannot build does not pay the build on
+# every run, but the same record also catches one-off failures (a busy GPU, a
+# full disk, a file another process held), and a verdict that never expired
+# kept one such failure silently in force for three months. Two weeks bounds
+# that, at the price of one failed attempt per fortnight where the failure is
+# real.
+PROBE_RETRY_SEC = 14 * 24 * 3600.0
 
 _ENV_DISABLE = "FINESUB_SEPARATOR_ACCEL"
 
@@ -211,8 +222,26 @@ def read_probe(paths: AccelPaths) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def ruled_out(probe: dict, backend: str, *, now: Optional[float] = None) -> bool:
+    """Whether a recorded ``unavailable`` verdict still keeps `backend` off.
+
+    A verdict without a readable time reads as expired: retrying costs one
+    attempt, trusting it could cost the tier for good. So does one from the
+    future (a clock set back since), which would otherwise hold until the
+    clock caught up.
+    """
+
+    if probe.get(backend) != "unavailable":
+        return False
+    checked_at = probe.get(f"{backend}_checked_at")
+    if not isinstance(checked_at, (int, float)):
+        return False
+    return 0.0 <= (time.time() if now is None else now) - checked_at < PROBE_RETRY_SEC
+
+
 def write_probe(paths: AccelPaths, backend: str, verdict: str, reason: str = "") -> None:
-    """Record one backend's verdict so a failed build or compile is not retried.
+    """Record one backend's verdict so a failed build or compile is not retried
+    for `PROBE_RETRY_SEC`.
 
     Read-modify-write: ``aoti`` and ``jit`` each own ``<backend>``,
     ``<backend>_reason`` and ``<backend>_checked_at``, so recording one never
@@ -490,7 +519,8 @@ def apply_acceleration(
                 shutil.rmtree(paths.aoti, ignore_errors=True)
                 # The verdict is cached so the next run does not pay the build
                 # again, which also means a one-off failure (a busy GPU, a full
-                # disk) sticks. Name the directory that clears it.
+                # disk) holds until `PROBE_RETRY_SEC` runs out. Name the
+                # directory that clears it sooner.
                 current_reporter().warning(
                     "separator-compile-unavailable",
                     f"separator compilation unavailable ({exc}); continuing "
@@ -514,6 +544,7 @@ def apply_acceleration(
                 f"separator package unusable ({exc}); discarded, continuing "
                 "without it.",
                 impact="分离会慢一些",
+                action=f"想再试一次就删掉 {paths.root}",
             )
             return degraded(exc)
         write_probe(paths, "aoti", "ok")
@@ -564,7 +595,7 @@ def select_backend(
         # NVIDIA-only build, so eager is the whole tier list there.
         if os.name == "nt":
             return "eager"
-        if duration_sec >= JIT_MIN_DURATION_SEC and read_probe(paths).get("jit") != "unavailable":
+        if duration_sec >= JIT_MIN_DURATION_SEC and not ruled_out(read_probe(paths), "jit"):
             return "jit"
         return "eager"
     if aoti_package_ready(paths):
@@ -572,10 +603,10 @@ def select_backend(
     if buildable is None:
         buildable = aoti_buildable()
     probe = read_probe(paths)
-    if buildable and probe.get("aoti") != "unavailable":
+    if buildable and not ruled_out(probe, "aoti"):
         # No package yet and nothing says building one will fail: worth the
         # one-off build, which pays off at every input length.
         return "aoti"
-    if duration_sec >= JIT_MIN_DURATION_SEC and probe.get("jit") != "unavailable":
+    if duration_sec >= JIT_MIN_DURATION_SEC and not ruled_out(probe, "jit"):
         return "jit"
     return "eager"

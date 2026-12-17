@@ -189,7 +189,7 @@ if "--version" in args:
     print("1.1.13")
     raise SystemExit(0)
 if "--help" in args:
-    print("--print --output-format stream-json --new-project --project --agent "
+    print("--print --output-format stream-json --agent --settings "
           "--sandbox --effort --model --print-timeout --log-file --conversation")
     raise SystemExit(0)
 if "/hooks" in args:
@@ -197,9 +197,7 @@ if "/hooks" in args:
     if "--log-file" in args:
         log = Path(args[args.index("--log-file") + 1])
         log.write_text(
-            "I server.go:1663] Language server version: 1.1.13\n"
-            'project: created project "runtime" '
-            '(id=11111111-2222-3333-4444-555555555555) at fake.json\n',
+            "I server.go:1663] Language server version: 1.1.13\n",
             encoding="utf-8",
         )
     hook = {
@@ -210,7 +208,9 @@ if "/hooks" in args:
             "event": "PreToolUse",
             "matcher": "*",
             "type": "command",
-            "command": "python scripts/guard_read_file.py",
+            # What the project's hooks.json says, as the real agy reports it.
+            "command": json.loads((root / ".agents" / "hooks.json").read_text(encoding="utf-8"))
+            ["finesub-view-boundary"]["PreToolUse"][0]["hooks"][0]["command"],
             "timeout_seconds": 10,
         }],
     }
@@ -227,7 +227,16 @@ if "/hooks" in args:
     raise SystemExit(0)
 
 sys.stdin.buffer.read()
-messages = json.loads((Path.cwd() / "input" / "messages.json").read_text(encoding="utf-8"))
+# Like the real agy, the hook comes from the cwd: a model call anywhere but
+# the controlled project the `/hooks` check ran in would have no boundary.
+if not (Path.cwd() / ".agents" / "hooks.json").is_file():
+    print("fake agy: no .agents/hooks.json in the cwd", file=sys.stderr)
+    raise SystemExit(7)
+# The capsule is where the prompt's task parts live.
+prompt = args[args.index("--print") + 1]
+first_part = Path(prompt.split("The task files, in order:\n", 1)[1].splitlines()[0].split(" to ")[0])
+capsule = next(p for p in first_part.parents if (p / "input" / "messages.json").is_file())
+messages = json.loads((capsule / "input" / "messages.json").read_text(encoding="utf-8"))
 print(json.dumps({"event": "init", "conversation_id": "agy-conv", "init": {
     "cwd": str(Path.cwd()), "tools": ["run_command", "read_file"],
     "permission_mode": "request-review",
@@ -333,8 +342,6 @@ def _agy_driver(tmp_path: Path) -> AgyLocalAgentDriver:
             max_stderr_bytes=8192,
         )
     )
-    # The fake CLI writes no project record; grants have their own tests.
-    driver._grant_permissions = lambda *a, **k: None  # type: ignore[assignment]
     return driver
 
 

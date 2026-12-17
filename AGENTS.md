@@ -27,7 +27,7 @@ pip install -e ".[asr,cloud,harness,dev]"  # 全部运行时 + pytest + ruff
 
 # 一个源；产物默认在 out/<stem>/
 python -m finesub.pipeline data/input.wav --model large-v3-turbo --language en --gpu-tier standard
-# 多个源走同一个入口（队列、控制面、--resume-batch 见 docs/manual/batch.md）
+# 多个源走同一个入口（队列、控制面、--resume-batch 见 docs/manual/guide/batch.md）
 python -m finesub.pipeline --manifest tasks.jsonl
 
 # LLM 纠错 / 翻译：默认 dry-run，只产计划与 prompt
@@ -75,20 +75,20 @@ python -m compileall -q src test && ruff check && python -m pytest -q && git sta
 - **依赖只写 `pyproject.toml`**，不建 `requirements.txt`；生产入口直接调函数，不起子进程。
 - **prompt 文本不硬编码在 Python 里**，模板在 `src/finesub/llm/prompt_templates/`。
 - **知识库 `knowledge/` 不被主仓跟踪**；真相源是 `knowledge/knowledge.sqlite`，`knowledge/rendered/` 是可编辑的投影
-  （下次纠错运行时收割），见 `docs/manual/knowledge.md`。
+  （下次纠错运行时收割），见 `docs/manual/guide/knowledge.md`。
 - **从 checkout 运行用 checkout 自己的数据**（`knowledge/`、`.env`、`.state`），不碰 `%LOCALAPPDATA%`；
   `FINESUB_CHECKOUT_DATA=0` 关掉。git worktree 解析回主 checkout，worktree 里的知识库自动写入默认跳过
   （`FINESUB_KNOWLEDGE_WRITE=1` 才写）——要从 worktree 更新主仓知识库，先问开发者。
 - **不背向后兼容**（1.0.0 之前；之后改接口或产物格式先问）：接口直接改，旧产物重跑即可；但 prompt 升版不作废未完成任务已提交的窗口与阶段产物，续跑照用并告警，只重做渲染出的输入变了、或当前校验器不再放行的窗。
 - **改管线或 LLM 行为时，测试与 owner 文档同一次改**（owner 文档见 [`docs/architecture.md`](docs/architecture.md)）。
-  改了用户看得见的行为，在 `CHANGELOG.md` 写一条；加了用户能给的选项，在 `docs/manual/tuning.md` 落一行；
+  改了用户看得见的行为，在 `CHANGELOG.md` 写一条；加了用户能给的选项，在 `docs/manual/reference/cli-options.md` 落一行；
   只给开发用的开关（环境变量）不进 manual，写进它所属的开发者文档。
 
 ## 项目约定
 
 - **目录**：产物只进四个被忽略的目录，不散在仓库根——`assets/`（原始媒体，清单在本地 `assets/index.md`）、`data/`
   （人工标注、精修字幕、缓存，**重跑不清理**；规则在 `docs/data-index.md`）、`out/`（生成物）、`tmp/`（草稿）。
-  从 checkout 运行时仓库根还会有运行时状态（`.state`、`.env`、`agent-sessions.jsonl`、`.task-activity/`、`cache/`、Codex 的登录目录 `.agent-codex-home/`），
+  从 checkout 运行时仓库根还会有运行时状态（`.state`、`.env`、`agent-sessions.jsonl`、`.task-activity/`、`cache/`、遥测的待发目录 `.telemetry/`、Codex 的登录目录 `.agent-codex-home/`），
   那是 checkout 代替了 `%LOCALAPPDATA%\FineSub`，也被忽略。`tools/` 只按需维护，不作为别的改动的副作用去更新；
   它的测试不进默认套件。一次性实验放 `explore/<名字>/`：跟踪，发布时剥离（脚本常写死本机路径、点名素材），公开文档只点名 `explore/` 这个目录、不点名里面的条目；清单在它自己的 README。
 - **路径**只经 `src/finesub/paths.py` 解析；`src/` 里别处不用 `parents[N]` 找仓库根。
@@ -107,17 +107,17 @@ python -m compileall -q src test && ruff check && python -m pytest -q && git sta
 | 要做的事 | 先读 | 判断提示 |
 | --- | --- | --- |
 | 改某个模块 | [`docs/architecture.md`](docs/architecture.md) 对应一行 | 那一行写着 owner 文档与改之前必须知道的；✱ 的约束有测试钉着 |
-| 改用户看得见的行为或选项 | `docs/manual/index.md` → 对应 manual | 用户向描述以 manual 为准；新增或改名一份 manual 要同步 `index.md`（覆盖面有测试，那句话说得对不对没有）；`troubleshooting.md` 只做路由，别把内容搬进去 |
-| 让 agent 替用户办事 | `agent-tasks/`：`run-audit/`（审一次 run 的产物与知识库，离线只读）、`knowledge-ingest/`（把资料收进知识库）、`feedback-pack/`（打反馈包）；约定在 `agent-tasks/README.md` | 一个子目录一件事，主文件 `SKILL.md`；**没有 harness 会把它们注入上下文**，任务对得上就自己整份读完再动手 |
-| 找数据、跑实验 | `docs/data-index.md`，逐条清单在本地 `data/index.md` | 动性能前先读 `docs/bench-discipline.md`（短）；`docs/bench-baselines.md` 的节号一律不重编号；重转、覆盖或删别的实验当输入用过的 ASR 产物（`data/` 里的，或 `out/`、`tmp/` 里常用测试窗口的任务目录）前，读 `docs/data-index.md`「使用前必读的三条」 |
-| 语音链路（VAD / ASR / 分句 / 分离器） | `docs/vad-energy.md` `docs/vad-asr.md` `docs/asr-align.md` `docs/asr-stabilize.md` `docs/segmentation-split.md` | 动分离器性能 / 并发前读 `docs/separator-optimization.md`；审分割质量前读 `docs/segmentation-gold.md`；单文件 WT 分片**已移除**（回溯点 `dev` 的 `1fcc4e1`），别按 `docs/wt-parallelism.md` 实现；设计长音频的救援启发式（幻觉、复读、对齐坍塌、VAD 兜底、块拼接去重）前先查 [CrispASR](https://github.com/CrispStrobe/CrispASR) 的 `docs/LEARNINGS-INDEX.md`，每条标题即结论 |
-| speech 侧还没做的事 | `docs/speech-followups.md` | 状态只写在这里、只改这里 |
-| 已经定了的事（不做的、取舍） | `docs/decisions.md`（speech、评测与跨层）；`docs/llm_design_notes.md`（LLM 层） | 重开或改之前先读那条的理由与重开条件；follow-up 里只留指过去的一行 |
+| 改用户看得见的行为或选项 | `docs/manual/index.md` → 对应 manual | 用户向描述以 manual 为准；选项表、契约、边界规则只写 `docs/manual/reference/`，guide 只留说明并链过去；新增或改名一份 manual 要同步 `index.md`（覆盖面有测试，那句话说得对不对没有）；`troubleshooting.md` 只做路由，别把内容搬进去 |
+| 让 agent 替用户办事 | 常规操作 FineSub（含 `knowledge ingest` 资料吸收）读 `docs/manual/reference/index.md`；带脚本的重型任务包在 `agent-tasks/`：`run-audit/`（审一次 run 的产物与知识库，离线只读）、`feedback-pack/`（打反馈包）；约定在 `agent-tasks/README.md` | `agent-tasks/` 一个子目录一件事，主文件 `SKILL.md`；**没有 harness 会把它们注入上下文**，任务对得上就自己整份读完再动手 |
+| 找数据、跑实验 | `docs/data-index.md`，逐条清单在本地 `data/index.md` | 动性能前先读 `docs/bench-discipline.md`（短）；`docs/experiments/bench-baselines.md` 的节号一律不重编号；重转、覆盖或删别的实验当输入用过的 ASR 产物（`data/` 里的，或 `out/`、`tmp/` 里常用测试窗口的任务目录）前，读 `docs/data-index.md`「使用前必读的三条」 |
+| 语音链路（VAD / ASR / 分句 / 分离器） | `docs/vad-energy.md` `docs/vad-asr.md` `docs/asr-align.md` `docs/asr-stabilize.md` `docs/segmentation-split.md` | 动分离器性能 / 并发前读 `docs/experiments/separator-optimization.md`；审分割质量前读 `docs/segmentation-gold.md`；单文件 WT 分片**已移除**（回溯点 `dev` 的 `1fcc4e1`），别按 `docs/experiments/wt-parallelism.md` 实现；设计长音频的救援启发式（幻觉、复读、对齐坍塌、VAD 兜底、块拼接去重）前先查 [CrispASR](https://github.com/CrispStrobe/CrispASR) 的 `docs/LEARNINGS-INDEX.md`，每条标题即结论 |
+| speech 侧还没做的事 | `docs/ledgers/speech-followups.md` | 状态只写在这里、只改这里 |
+| 已经定了的事（不做的、取舍） | `docs/ledgers/decisions.md`（speech、评测与跨层）；`docs/ledgers/llm_design_notes.md`（LLM 层） | 重开或改之前先读那条的理由与重开条件；follow-up 里只留指过去的一行 |
 | 说话人分离 | `docs/diarization-findings.md` | 能力边界只认 findings；过程记录已归档，别从那里推断现状 |
-| LLM 运行时 | `docs/llm_harness_behavior.md` | 总入口；纠错窗口的 CSV 输出契约在它的「Prompt 信息」一节 + `src/finesub/llm/output_protocol.py`；任务级并行的现行为在它的「任务级并行与 agent 槽位预算」与 `docs/llm_harness_research.md`「超长素材分块调查」；conversational 已冻结（`docs/llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」） |
+| LLM 运行时 | `docs/llm_harness_behavior.md` | 总入口（索引页：按触发词指到 `docs/llm_harness_behavior/` 下的主题文件）；纠错窗口的 CSV 输出契约在 `docs/llm_harness_behavior/window-io-and-thresholds.md`「各变体输出契约」+ `src/finesub/llm/output_protocol.py`；任务级并行的现行为在 `docs/llm_harness_behavior/concurrency-and-slots.md` 与 `docs/llm_harness_research.md`「超长素材分块调查」；conversational 已冻结（`docs/ledgers/llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」） |
 | Agent 执行后端 | `docs/llm_local_agent.md` [§12.1 会话形态](docs/llm_local_agent.md#121-会话形态四档已决定什么还差什么接在哪) | 「什么已接线」只看那一节；动 agent 传输前读 `docs/llm_agent_tool_protocol.md`（不碰用户全局设置、不为过度保守的安全策略加机制） |
-| LLM 侧还没做的事 | `docs/llm_followups.md` | 唯一入口；别从归档历史推断现状 |
-| 知识库 | `docs/knowledge.md` | 行文法 `[标记] 行体` 的 owner 锚点在 `docs/llm_design_notes.md`「知识库行文法 v3 的决策记录」，动结论前先看 |
+| LLM 侧还没做的事 | `docs/ledgers/llm_followups.md` | 唯一入口；别从归档历史推断现状 |
+| 知识库 | `docs/knowledge.md` | 行文法 `[标记] 行体` 的 owner 锚点在 `docs/ledgers/llm_design_notes.md`「知识库行文法 v3 的决策记录」，动结论前先看 |
 | 迭代纠错 prompt | `docs/prompt-iterate.md`、`docs/session_replay.md` | replay 默认调 API；`python -m tools.session_replay correction --dry-run` 只看计划 |
 | 分发、报告、下载 | `docs/reporting.md` `docs/download-routes.md` `docs/ct2-distribution.md` | 这几份是 owner 文档，契约细节以它们为准；动多前端并发前读 `docs/cross-frontend-lease.md` |
 | 产物哪些可删 | `README_DEV.md`「任务目录的清理与保留」 | 有两类故意不删；清单在 `src/finesub_bootstrap/artifacts.py` |
@@ -131,4 +131,4 @@ python -m compileall -q src test && ruff check && python -m pytest -q && git sta
   由于你实际位于主 checkout，因此请务必注意环境的区别：相对路径、Bash 的 cwd、Grep / Glob 的默认搜索范围和自动加载的入口文件，都是主 checkout 的。
   - 读改槽里的文件用槽内绝对路径；搜索给 `path=<槽>`。不给时，Grep 只搜主 checkout（`.worktrees/` 被 `.gitignore` 挡着，槽里的文件搜不到）；Glob 则把主 checkout 和槽里的同名文件一起列出来。两种情况下都别把主 checkout 的文件当成槽里的。
   - git 用 `git -C <槽>`。
-  - 要在槽里跑的命令写成 `(cd <槽> && …)`。括号让 `cd` 只在这一条命令里生效；不带括号时，harness 会把会话的主工作目录切进槽，之后删槽可能报 Permission denied。
+  - 要在槽里跑的命令写成 `(cd <槽> && …)`。括号让 `cd` 只在这一条命令里生效，任何环境下都对。不带括号的 `cd` 看环境变量 `CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR`：设了（例如写在用户级 `~/.claude/settings.json` 的 `env` 里），下一次调用回到起始目录；没设，harness 会把会话的主工作目录切进槽，之后删槽可能报 Permission denied。

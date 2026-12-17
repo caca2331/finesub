@@ -18,7 +18,7 @@ def _nvidia_runtime(monkeypatch) -> None:
     """
 
     monkeypatch.setattr(torch.version, "hip", None, raising=False)
-    monkeypatch.setattr(torch.version, "cuda", "12.8", raising=False)
+    monkeypatch.setattr(torch.version, "cuda", "13.0", raising=False)
 
 
 def _paths(tmp_path: Path) -> accel.AccelPaths:
@@ -67,7 +67,7 @@ def _fake_card(
     monkeypatch,
     device: str = "NVIDIA GeForce RTX 5070 Ti",
     *,
-    runtime: str = "cuda12.8",
+    runtime: str = "cuda13.0",
     arch: str = "sm120",
 ) -> None:
     """Pin what the cache key reads: torch's version and `device`'s answers."""
@@ -77,7 +77,7 @@ def _fake_card(
     monkeypatch.setitem(
         __import__("sys").modules,
         "torch",
-        type("T", (), {"__version__": "2.11.0+cu128"})(),
+        type("T", (), {"__version__": "2.11.0+cu130"})(),
     )
     monkeypatch.setattr(device_module, "cuda_usable", lambda: True)
     # `cache_key` asks `gpu_device()`, which falls back to Intel when CUDA is
@@ -96,8 +96,8 @@ def test_cache_key_binds_every_version_the_artefact_depends_on(monkeypatch) -> N
     assert key is not None
     # A mismatch on any of these makes the package unloadable, so each has to
     # land in a different directory rather than be silently reused.
-    assert "2.11.0+cu128" in key
-    assert "cu128" in key
+    assert "2.11.0+cu130" in key
+    assert "cu130" in key
     assert "sm120" in key
     assert key.startswith(f"v{accel.BUILD_FORMAT}-")
     assert accel.cache_key("other.ckpt") != key
@@ -570,6 +570,7 @@ def test_aoti_install_failure_midway_restores_every_forward(tmp_path, monkeypatc
 
     monkeypatch.setattr(separator_aoti, "_device_arch", lambda: "sm00")
     monkeypatch.setattr(separator_aoti, "_write_package_with_prefix", lambda data, dest: None)
+    monkeypatch.setattr(separator_aoti, "_sweep_stale_extractions", lambda: None)
     monkeypatch.setattr(separator_aoti, "_populate_rotary_cache", lambda module, length: None)
     monkeypatch.setattr(separator_aoti, "_constant_map", lambda compiled, target: {})
     loads = {"n": 0}
@@ -742,3 +743,88 @@ def test_an_aoti_build_attends_as_asked_and_puts_the_safe_method_back(monkeypatc
         with separator_aoti._pinned_attention_backend(run, backend):
             raise RuntimeError("export failed")
     assert _routes_axis_attention(run.attend)
+
+
+def test_unavailable_verdict_expires_so_a_one_off_failure_is_retried(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(accel, "triton_available", lambda: True)
+    paths = _paths(tmp_path)
+    accel.write_probe(paths, "aoti", "unavailable", "load: error code: 32")
+    assert accel.select_backend(paths, duration_sec=10.0, buildable=True) == "eager"
+
+    probe = accel.read_probe(paths)
+    probe["aoti_checked_at"] = probe["aoti_checked_at"] - accel.PROBE_RETRY_SEC - 1
+    paths.probe.write_text(json.dumps(probe), encoding="utf-8")
+    assert accel.select_backend(paths, duration_sec=10.0, buildable=True) == "aoti"
+
+    # A verdict with no readable time is retried rather than trusted for good.
+    assert not accel.ruled_out({"jit": "unavailable"}, "jit")
+    assert accel.ruled_out(
+        {"jit": "unavailable", "jit_checked_at": 100.0}, "jit", now=101.0
+    )
+    # Nor one stamped in the future by a clock that has since been set back.
+    assert not accel.ruled_out(
+        {"jit": "unavailable", "jit_checked_at": 200.0}, "jit", now=101.0
+    )
+
+
+def test_unusable_package_warning_names_the_way_back(tmp_path, monkeypatch) -> None:
+    paths = _paths(tmp_path)
+    _install_package(paths)
+
+    def load(instance, path):
+        raise RuntimeError("error code: 32")
+
+    _fake_builder(monkeypatch, load=load)
+    warnings: list = []
+    monkeypatch.setattr(
+        accel,
+        "current_reporter",
+        lambda: SimpleNamespace(
+            warning=lambda code, message, **kw: warnings.append((code, kw)),
+            progress=lambda *a, **kw: None,
+        ),
+    )
+
+    accel.apply_acceleration(object(), "aoti", paths)
+    assert warnings[-1][0] == "separator-package-unusable"
+    assert str(paths.root) in warnings[-1][1]["action"]
+
+
+def test_extraction_names_are_per_process_and_stale_ones_are_swept(
+    tmp_path, monkeypatch
+) -> None:
+    import os
+
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    name = separator_aoti._extraction_name("time", "b0", "k3x9")
+    assert name == f"finesub_aoti_{os.getpid()}_k3x9_time_b0"
+
+    own = tmp_path / name
+    live = tmp_path / "finesub_aoti_111_ab12_time_b0"
+    dead = tmp_path / "finesub_aoti_222_ab12_time_b0"
+    unrelated = tmp_path / "time_b0"
+    for directory in (own, live, dead, unrelated):
+        (directory / "data").mkdir(parents=True)
+
+    separator_aoti._sweep_stale_extractions(tmp_path, alive=lambda pid: pid == 111)
+    assert own.exists() and live.exists() and unrelated.exists()
+    assert not dead.exists()
+
+
+def test_process_alive_on_windows() -> None:
+    import os
+    import subprocess
+    import sys
+
+    if os.name != "nt":
+        pytest.skip("Windows-only sweep")
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    assert separator_aoti._process_alive(os.getpid())
+    child = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
+                           capture_output=True, text=True, check=True)
+    assert not separator_aoti._process_alive(int(child.stdout))
+    assert separator_aoti._windows_temp_dir().is_dir()

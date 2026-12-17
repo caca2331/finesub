@@ -1,6 +1,6 @@
 """Task graph: which business tasks one correction run dispatches, with what grants.
 
-Owner doc: ``docs/llm_harness_behavior.md`` -- 「开关组合 → 实际会跑的会话」 is the
+Owner doc: ``docs/llm_harness_behavior/switches-and-task-graph.md`` -- 「任务图与执行策略」 is the
 main matrix (execution strategy × normal/fast) and the capability
 matrix (search × knowledge). Stage A of the 2026-09 task-flow rework landed here: the graph is a
 pure function of the strategy and the fast decision, and a capability only

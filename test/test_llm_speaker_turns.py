@@ -1,5 +1,5 @@
 """The correction's speaker turns: where a line's speaker differs from the line before it, the correction
-must not merge the two (`chunking.SubtitleSegment.seam`, docs/llm_harness_behavior.md 「Prompt 信息」)."""
+must not merge the two (`chunking.SubtitleSegment.seam`, docs/llm_harness_behavior/window-io-and-thresholds.md「输入块与接缝语义」)."""
 
 from __future__ import annotations
 

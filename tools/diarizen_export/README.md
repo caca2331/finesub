@@ -11,17 +11,14 @@ python tools/diarizen_export/export_diarizen.py --device cpu  --out tmp/diarizen
 ⚠ **每个设备一份导出。** trace 把设备记进了图里，两个方向都不通：CUDA 上 trace 的件在 CPU 上
 从 TorchScript 内部报错，CPU 上 trace 的件在 CUDA 上也报（2026-09-21 实测）。两份的前向各自与 eager 逐位相同。
 
-**用户不跑这一步**（owner 2026-09-21）：`--diarize` 按设备下载我们托管的两份
-（[`spurtcarl/finesub-diarizen-cuda`](https://huggingface.co/spurtcarl/finesub-diarizen-cuda)、
-[`-cpu`](https://huggingface.co/spurtcarl/finesub-diarizen-cpu)，manifest 里的 `diarizen-ts-cuda` / `-cpu`，
-钉 commit、按 sha256 校验）。重新导出之后用 `release.py` 发布：它按 `release_card.md.tmpl` 写模型卡
-（⚠ CC-BY-NC 4.0，逐个组件写来源与许可），`--upload` 需要有写权限的 HF 登录，并打印要贴回 manifest 的条目。
+⚠ **分割那一半的生产后端（DiariZen）2026-12-13 已删**（tag `archive/diarizen-sortformer/last`），连同它托管件的发布脚本
+`release.py`；HF 上的 `spurtcarl/finesub-diarizen-cuda` / `-cpu` 只剩旧版本在用。**现役只有声纹那一半**：
 默认后端 nemotron3 只用这里导出的**声纹**那一件加 PLDA，而这两样本身是 CC BY 4.0：`release_embedding.py` 把两个设备的
 `diarizen_embedding.ts` 与 PLDA 发到单独的 [`spurtcarl/finesub-speaker-embedding`](https://huggingface.co/spurtcarl/finesub-speaker-embedding)
 （manifest 的 `speaker-embedding`，模型卡是 `embedding_card.md.tmpl`；PLDA 先核对与 pyannote community-1 逐字节相同才发）。
 `FINESUB_DIARIZATION_ARTIFACTS` 指到本地导出目录时优先用本地的，不下载——⚠ 它必须是**本机设备**那一份：生产在加载前从图本身读出它是在哪个设备上 trace 的（CUDA 版的代码里带 `cuda:0` 常量），对不上就提示并跳过。
 
-产物三件（本地导出与托管的都是这三件）：
+产物三件（本地导出的是这三件；现役托管的 `spurtcarl/finesub-speaker-embedding` 只取后两件，改名见 `release_embedding.py`）：
 
 | 件 | 大小 | 是什么 |
 | --- | ---: | --- |
@@ -30,12 +27,12 @@ python tools/diarizen_export/export_diarizen.py --device cpu  --out tmp/diarizen
 | `plda/` | 小 | `plda.npz` + `xvec_transform.npz`，聚类要的两张表 |
 
 ⚠ **`plda/` 不是导出来的，是从 checkpoint 里拷过来的**，脚本顺手做了。
-它放在这里而不是留给 `hf_weights.prepare()`，是因为**一次运行永远不碰 Hub 权重**——
-manifest 里 `diarizen` / `wespeaker` 那两条存在的理由是让这个脚本取得到 checkpoint，不是让跑的时候取。
+它放在这里而不是留给 `hf_weights.prepare()`，是因为**一次运行永远不碰原始 checkpoint**，只加载导出件。
+脚本从本地的 `tmp/diarization-models` 读 checkpoint，不经模型清单（清单里原来的 `diarizen` / `wespeaker` 两条已随后端删掉）。
 
 ⚠ **WeSpeaker 只导了一半。** 它的前端是 `torch.vmap` 包 `torchaudio.compliance.kaldi.fbank`，
 tracer 进去即死；而 `forward` 恰好就是 `compute_fbank` → `resnet(fbank, weights)[1]` 两步。
-所以 fbank 在生产侧用 torchaudio 的公开 API 重算（`diarizen_features.py`，本来就是声明依赖）。
+所以 fbank 在生产侧用 torchaudio 的公开 API 重算（`speaker_fbank.py`，本来就是声明依赖）。
 拆成两半正是「bug 藏在没人验的那半」的形状 ⇒ **两半都验**，`_check_production_fbank` 比对生产 fbank 与
 `model.compute_fbank`，两种长度上逐位相同。
 
@@ -43,8 +40,8 @@ tracer 进去即死；而 `forward` 恰好就是 `compute_fbank` → `resnet(fba
 
 1. ⚠ **不要 `torch.jit.freeze`。** 它把 BatchNorm 折进前面的卷积，答案移动 **4.5e-4 ~ 7.3e-4**
    （三个批次实测，而 eager 与自身逐位相同）。不 freeze 的 trace 在每个批次上都**逐位相同**。
-   本仓早就知道这个坑的形状——`tools/sortformer_export/README.md` 对 NeMo 的 `model.export()`
-   写着同一句话，那个也是 freeze。知道了还是走了进去。
+   本仓早就知道这个坑的形状——`tools/sortformer_export/README.md`（已删，在 tag `archive/diarizen-sortformer/last` 上）
+   对 NeMo 的 `model.export()` 写着同一句话，那个也是 freeze。知道了还是走了进去。
 2. **要先清掉 `@torch.jit.export` 标记**（脚本里做了）。WavLM 那层的 `extract_features_mc` 带着它，
    一个标记就会让 `torch.jit.trace` 去 script 整个类，连我们从不走的死分支
    （`normalize_waveform` 带显式 lengths 的那条）也要编，而那条编不过。
@@ -84,5 +81,4 @@ tracer 进去即死；而 `forward` 恰好就是 `compute_fbank` → `resnet(fba
 这条链上没有「小到无所谓」的数值差——硬 powerset argmax 把末位浮点差放大成离散标签翻转，
 四个开关都实测改过答案。机制与三条纪律在 `docs/diarization-findings.md` 5.2。
 
-⚠ 权重是 **CC-BY-NC 4.0**，我们托管的转换版同样是。manifest 里 `diarizen` / `wespeaker` 两条是给导出脚本取
-checkpoint 的，`diarizen-ts-cuda` / `-cpu` 两条是运行时下载的。用户向的许可说明在 `docs/manual/diarization.md`。
+⚠ DiariZen 分割模型的权重是 **CC-BY-NC 4.0**；默认后端用的声纹与 PLDA 是 CC BY 4.0，用户向的许可说明在 `docs/manual/guide/diarization.md`。

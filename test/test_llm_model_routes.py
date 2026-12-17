@@ -9,7 +9,7 @@ import pytest
 from finesub.llm.routing.config import LLMRole, default_role_configs, role_config_for
 from finesub.llm.routing.model_routes import (
     DIFFICULTIES,
-    TASK_GROUP_IDS,
+    GENERATIVE_TASK_GROUP_IDS,
     ModelRouteConfigError,
     default_model_routes,
     load_model_routes,
@@ -45,6 +45,12 @@ EXPECTED_GROUPS = {
     "gemini-native-search": [
         "gemini-free-2_5-flash",
         "gemini-paid-3_8-flash",
+    ],
+    "decisions-default": [
+        "gemini-free-decision-1",
+        "gemini-paid-decision-1",
+        "openai-decision-gpt-6-luna",
+        "typesafe-jev-1_14",
     ],
     # The `agy-hybrid` preset's two groups. Opus is text-only on purpose: it sits
     # ahead of the media target so text windows prefer it and multimodal ones
@@ -94,6 +100,7 @@ EXPECTED_GROUPS = {
         "local-codebuddy-hy4flash",
         "local-codebuddy-deepseek-v4_1-flash",
     ],
+    "condense-llm-default": ["gemini-free-3_5-flash-lite", "gemini-paid-3_5-flash-lite"],
     # Reserved and bound by nothing: a conversational worker claims tasks
     # instead of being called, so it may only ever be alone here.
     "conversational-agent": ["conversational-agent"],
@@ -357,8 +364,10 @@ def test_capability_is_advisory_data_on_every_fact() -> None:
         is routes.target_fact("gemini-paid-3_8-flash").capability
         is Capability.MEDIUM
     )
-    # Every shipped row states one: blank is for rows nobody has judged.
-    assert [f for f, fact in routes.facts.items() if fact.capability is None] == []
+    # Every shipped generative row states one: blank is for rows nobody has judged. A decision model writes no
+    # text, so there is nothing to judge.
+    assert [f for f, fact in routes.facts.items()
+            if fact.capability is None and routes.targets[f].backend != "decisions"] == []
     # Owner 2026-11-08: Gemma 4 is the only very-low model.
     assert [
         fact_id
@@ -446,7 +455,7 @@ def test_route_policies_are_only_a_backend_gate() -> None:
 
     # api-only means "no local agent"; user-declared API backends ride along.
     assert routes.policies["api-only"].allowed_backends == frozenset(
-        {"gemini_rest", "openai_compat", "anthropic"}
+        {"gemini_rest", "openai_compat", "anthropic", "decisions"}
     )
     # Both agent policies admit a person's own agent too (docs §12.1.4).
     assert routes.policies["agent-only"].allowed_backends == frozenset(
@@ -454,7 +463,7 @@ def test_route_policies_are_only_a_backend_gate() -> None:
     )
     # The mixed default gates nothing away: the group ordering decides.
     assert routes.policies["agent-text-preferred"].allowed_backends == frozenset(
-        {"gemini_rest", "local_agent", "conversational_agent", "openai_compat", "anthropic"}
+        {"gemini_rest", "local_agent", "conversational_agent", "openai_compat", "anthropic", "decisions"}
     )
     assert [field.name for field in fields(routes.policies["api-only"])] == [
         "id",
@@ -512,12 +521,14 @@ def test_default_preset_binds_all_cells_and_matches_the_plan() -> None:
         "correction-text",
         "research",
         "knowledge",
+        "chat-condense-decisions",
+        "chat-condense-llm",
     }
-    # 8 bindings: every group binds quality; only correction -- which
+    # 10 bindings: every group binds quality; only correction -- which
     # deliberately steps down to the lites at efficiency -- binds more, its
     # intermediate written out on the capable group.
     default = routes.presets["default"]
-    assert len(default.bindings) == 8
+    assert len(default.bindings) == 10
     # Unbound cells walk up: research intermediate/efficiency reuse quality's
     # group; requested knobs stay. Correction (owner 2026-10-30): the first two
     # tiers on the capable group, efficiency on the lites with low thinking.
@@ -707,7 +718,7 @@ def test_an_unselected_presets_test_target_cannot_break_your_config() -> None:
                 "name": "我的默认",
                 "test_target": "gemini-free-3_6-flash",
                 "bindings": {
-                    f"{task_group}/quality": "mine" for task_group in TASK_GROUP_IDS
+                    f"{task_group}/quality": "mine" for task_group in GENERATIVE_TASK_GROUP_IDS
                 },
             }
         },
@@ -1109,7 +1120,7 @@ def test_default_thinking_knobs_resolve_as_tuned() -> None:
         (task_group_id, difficulty): routes.resolve_thinking(
             "default", task_group_id, difficulty
         )
-        for task_group_id in TASK_GROUP_IDS
+        for task_group_id in GENERATIVE_TASK_GROUP_IDS
         for difficulty in DIFFICULTIES
     }
 
@@ -1121,11 +1132,11 @@ def test_default_thinking_knobs_resolve_as_tuned() -> None:
     }
     assert all(
         resolved[(task_group_id, "efficiency")] == "low"
-        for task_group_id in TASK_GROUP_IDS
+        for task_group_id in GENERATIVE_TASK_GROUP_IDS
     )
     assert all(
         resolved[(task_group_id, "intermediate")] == "medium"
-        for task_group_id in TASK_GROUP_IDS
+        for task_group_id in GENERATIVE_TASK_GROUP_IDS
         if task_group_id not in ("research", "knowledge")
     )
 
@@ -1359,7 +1370,7 @@ def test_a_binding_may_name_a_target_instead_of_a_group() -> None:
                     "test_target": "gemini-free-3_5-flash-lite",
                     "bindings": {
                         f"{task_group}/quality": "gemini-free-3_5-flash-lite"
-                        for task_group in TASK_GROUP_IDS
+                        for task_group in GENERATIVE_TASK_GROUP_IDS
                     },
                 }
             }
@@ -1386,7 +1397,7 @@ def test_a_group_id_wins_over_a_target_of_the_same_name() -> None:
                     "test_target": "gemini-free-3_8-flash",
                     "bindings": {
                         f"{task_group}/quality": "gemini-free-3_5-flash-lite"
-                        for task_group in TASK_GROUP_IDS
+                        for task_group in GENERATIVE_TASK_GROUP_IDS
                     },
                 }
             },
@@ -1418,7 +1429,7 @@ def test_a_binding_that_names_nothing_says_so() -> None:
                         "test_target": "gemini-free-3_5-flash-lite",
                         "bindings": {
                             f"{task_group}/quality": "gemini-free-3_5-flash-lit"
-                            for task_group in TASK_GROUP_IDS
+                            for task_group in GENERATIVE_TASK_GROUP_IDS
                         },
                     }
                 }
@@ -1449,7 +1460,7 @@ def test_user_config_overrides_packaged_groups_and_presets() -> None:
                 "test_target": "gemini-free-3_6-flash",
                 "bindings": {
                     f"{task_group}/quality": "mine"
-                    for task_group in TASK_GROUP_IDS
+                    for task_group in GENERATIVE_TASK_GROUP_IDS
                 },
             }
         },
@@ -1768,8 +1779,12 @@ def test_runtime_overlay_reaches_default_routes_and_planning() -> None:
         install_runtime_preferred({"default": "local-agy-sonnet-5_5"})
         routes = default_model_routes()
         preset = routes.presets[routes.active_preset_id]
-        for group_id in set(preset.bindings.values()):
-            assert routes.model_groups[group_id].target_ids == ("local-agy-sonnet-5_5",)
+        for (task_group_id, _difficulty), group_id in preset.bindings.items():
+            # The condensation cells answer only to a pin that names them.
+            expected = {"chat-condense-decisions": routes.model_groups["decisions-default"].target_ids,
+                        "chat-condense-llm": routes.model_groups["condense-llm-default"].target_ids,
+                        }.get(task_group_id, ("local-agy-sonnet-5_5",))
+            assert routes.model_groups[group_id].target_ids == expected
         assert routes.routing_identity_digest != baseline_identity
     finally:
         install_runtime_preferred(None)

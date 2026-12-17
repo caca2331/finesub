@@ -1,7 +1,7 @@
 """Score a segmentation by what the downstream merge stage can and cannot repair.
 
 Exact-match F1 against the refined subtitles is the wrong yardstick twice over: the refined
-cues are re-timed (docs/merge-calibration.md says timing judgements go by raw ASR gaps), and
+cues are re-timed (docs/experiments/merge-calibration.md says timing judgements go by raw ASR gaps), and
 many boundaries are genuinely optional. What is *not* optional is the cost asymmetry the merge
 contract already encodes:
 
@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 from subtitle_metrics import weighted_char_count  # noqa: E402
 
-# docs/merge-calibration.md 机械信号
+# docs/experiments/merge-calibration.md 机械信号
 GAP_MERGE_CONSIDER = 0.35      # <0.35s 才考虑合并
 GAP_MERGE_REFUSE = 0.48        # >=0.48s 默认不合并 -> 段内含此 gap = merge 绝不会产出的形态
 GAP_FORCED = 1.00              # segment_split: g=1 起近乎强制切分
@@ -35,7 +35,7 @@ MERGE_CHAR_CAP = 20.0
 MERGE_SPAN_ABS = 7.0           # 绝对门槛
 MERGE_CHAR_ABS = 36.0
 
-# docs/merge-calibration.md 语义闸门「宜分开」：话题/情绪转折、问答轮替、换人。
+# docs/experiments/merge-calibration.md 语义闸门「宜分开」：话题/情绪转折、问答轮替、换人。
 # Matched against whole words, never as substrings: 「いつまでも」 contains でも,
 # 「思い出せないや」 contains いや, 「集まってる」 contains まって — substring matching flagged
 # all of those as missed turns and made this metric useless.

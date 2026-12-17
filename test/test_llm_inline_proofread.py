@@ -161,3 +161,9 @@ def test_a_patch_that_slides_the_translations_off_their_rows_keeps_the_draft() -
     kept = inline_proofread.apply(shifted, patch(slid[:10] + ["改过的" + text for text in slid[10:20]] + slid[20:]),
                                   window, CAPABLE_C, validate)
     assert validate(shifted).translation_shift is not None and kept.status == inline_proofread.APPLIED
+
+
+def test_the_turn_record_keeps_the_codes_of_why_it_fell_back() -> None:
+    outcome = inline_proofread.Outcome(inline_proofread.FALLBACK, _draft(), errors=(inline_proofread._DRAFT_FAILS,))
+    record = outcome.to_record(_window())
+    assert record["error_codes"] == ["draft_fails"] and record["errors"] == [inline_proofread._DRAFT_FAILS]

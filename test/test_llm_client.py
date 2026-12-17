@@ -1062,12 +1062,23 @@ def test_a_pair_that_times_out_is_one_timeout_toward_the_abort(monkeypatch) -> N
     from finesub.llm import llm_runtime
 
     calls = 0
+    lock = threading.Lock()
+    backup_sent = [threading.Event(), threading.Event()]
 
     def times_out(progress):
         nonlocal calls
-        calls += 1
-        # Not `time.sleep`: the backoff patch below silences it process-wide.
-        threading.Event().wait(0.15)
+        with lock:
+            calls += 1
+            index = calls - 1
+        pair, is_backup = divmod(index, 2)
+        if is_backup:
+            backup_sent[pair].set()
+        else:
+            # Stay silent until this pair's backup is out. A fixed sleep raced
+            # the hedge's timer thread: on a loaded CI runner the first request
+            # gave up before the backup was sent (3 calls, not 4). Not
+            # `time.sleep` either way: the backoff patch below silences it.
+            backup_sent[pair].wait(5.0)
         raise TimeoutError("request timed out")
 
     _silent_pair(llm_runtime, monkeypatch, times_out, times_out)
@@ -1089,7 +1100,10 @@ def test_a_pair_that_times_out_is_one_timeout_toward_the_abort(monkeypatch) -> N
     assert getattr(raised.value, "_harness_consecutive_timeout_abort") is True
     attempts = getattr(raised.value, "_harness_api_attempts")
     assert [item["return_code"] for item in attempts] == ["NO_RESPONSE_TIMEOUT"] * 4
-    assert [bool(item.get("backup")) for item in attempts] == [False, True] * 2
+    # Rows are booked as requests end, and which of a pair ends first is the
+    # threads' business: each pair is one first request and one backup.
+    backups = [bool(item.get("backup")) for item in attempts]
+    assert [sorted(backups[i : i + 2]) for i in (0, 2)] == [[False, True]] * 2
 
 
 def test_a_failed_call_keeps_the_text_it_had_received(monkeypatch) -> None:
@@ -1127,6 +1141,67 @@ def test_a_failed_call_keeps_the_text_it_had_received(monkeypatch) -> None:
         text = kept.read_text(encoding="utf-8")
         assert "code: STREAM_INTERRUPTED" in text and "key: free-main" in text
         assert text.endswith("\n\nhalf of the ")
+
+
+def _anthropic_refusal(category: str, *, text: str = "", explanation: str = "why") -> dict:
+    """An Anthropic refusal as `provider_transports._normalize_anthropic_response` hands it back."""
+
+    return {
+        "choices": [{"message": {"content": text}, "finish_reason": "refusal"}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 0},
+        "provider_raw": {"stop_reason": "refusal", "content": [],
+                         "stop_details": {"type": "refusal", "category": category, "explanation": explanation}},
+    }
+
+
+def test_a_reasoning_extraction_refusal_walks_on_to_the_next_model(monkeypatch) -> None:
+    """Not the content-filter ladder (`is_prompt_blocked`): trimming injected blocks cannot change it."""
+
+    from finesub.llm.client import ModelRefusedError
+    from finesub.reporting import reporting_to
+
+    calls: list[str] = []
+
+    def fake_chat_complete(messages, *, model, **kwargs):
+        calls.append(model)
+        if len(calls) == 1:
+            return _anthropic_refusal("reasoning_extraction")
+        return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 1}}
+
+    monkeypatch.setattr("finesub.llm.llm_runtime.chat_complete", fake_chat_complete)
+    client = RoleClient(max_retries=0, rate_limiter=ModelRateLimiter(enabled=False))
+    recorder = WarningCodeRecorder()
+    with reporting_to(recorder):
+        result = client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}])
+    assert result.content == "ok" and result.fallback_used and len(calls) == 2
+    assert recorder.codes == ["model-refused"]
+
+    # Refused down the whole chain: the call fails, with the category and explanation.
+    monkeypatch.setattr("finesub.llm.llm_runtime.chat_complete",
+                        lambda messages, *, model, **kwargs: _anthropic_refusal("reasoning_extraction"))
+    with reporting_to(WarningCodeRecorder()), pytest.raises(ModelRefusedError, match="reasoning_extraction: why"):
+        client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}])
+
+    # Cut off partway, or explained in words the IP-risk check keys on: still the next model, not an answer or
+    # the end of the group.
+    for refusal in (_anthropic_refusal("reasoning_extraction", text="sub|1|"),
+                    _anthropic_refusal("reasoning_extraction", explanation="possible abuse of the model")):
+        calls.clear()
+        monkeypatch.setattr("finesub.llm.llm_runtime.chat_complete",
+                            lambda messages, *, model, refusal=refusal, **kwargs: (
+                                calls.append(model) or (refusal if len(calls) == 1 else {
+                                    "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                                    "usage": {"prompt_tokens": 10, "completion_tokens": 1}})))
+        with reporting_to(WarningCodeRecorder()):
+            result = client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}])
+        assert result.content == "ok" and len(calls) == 2
+
+    # Any other refusal is still the prompt-blocked shape the stages' ladder handles.
+    monkeypatch.setattr("finesub.llm.llm_runtime.chat_complete",
+                        lambda messages, *, model, **kwargs: _anthropic_refusal("cyber"))
+    other = client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}])
+    assert is_prompt_blocked(other.content, other.raw_response)
 
 
 def test_complete_does_not_fallback_after_consecutive_timeout_abort(monkeypatch) -> None:
@@ -2827,7 +2902,7 @@ def test_cancel_during_a_polling_wait_returns_at_once(tmp_path, monkeypatch) -> 
 def test_agent_transport_usage_never_trips_the_output_limit_heuristic() -> None:
     """Agent CLIs report SESSION-CUMULATIVE usage in the result event; comparing
     it against a per-turn cap misreads healthy calls as truncated and triggers a
-    needless split-in-half rerun (docs/llm_harness_behavior.md 重试与拼接; 2026-08-28: 61,446/65,536
+    needless split-in-half rerun (docs/llm_harness_behavior/validation-retry-and-merge.md「两档重试与单层拆窗」; 2026-08-28: 61,446/65,536
     observed with zero truncated turns). The agent-shaped raw_response — the
     dict the LOCAL dispatch branch builds with an "agent" key — is exempt; the
     REST path keeps the proximity heuristic."""

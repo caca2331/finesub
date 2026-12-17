@@ -17,11 +17,6 @@
     "index on a moving branch, so pinning it would fail every machine the day",
     "upstream edits it. It is fetched once and not verified.",
     "",
-    "whisper-ja was added on 2026-09-02 from the same Hub file-metadata API,",
-    "and is the one entry that has NOT been through a release drill: no",
-    "default run fetches it, so the first machine to pass --model",
-    "TransWithAI/whisper-ja-1.5B-ct2 is the one that exercises it.",
-    "",
     "nemotron3 was added on 2026-09-25: the safetensors digest is the Hub's",
     "LFS oid, config.json was hashed from the bytes at the pinned URL.",
     "listedOnly fetches just these two files: the repository also carries a",
@@ -33,7 +28,7 @@
     "LFS digests are the Hub's lfs.oid, the other files were hashed from the bytes",
     "at the pinned URLs. listedOnly fetches what from_pretrained opens, the three",
     "remote-code .py files included (trust_remote_code runs them); the repository",
-    "also carries a README, a figure and eval results. Like whisper-ja, no default",
+    "also carries a README, a figure and eval results. No default",
     "run fetches it.",
     "",
     "qwen-aligner was added on 2026-11-09 for --asr-aligner (auto: local MOSS): the two",
@@ -42,9 +37,14 @@
     "run fetches it; a run that aligns does.",
     "",
     "sentence-boundary was added on 2026-11-11 for the word backends' line building",
-    "(--asr mai2, gemini-35t, scribe): the two LFS digests are the Hub's lfs.oid at the",
+    "(--asr mai2, gemini-transcribe, scribe): the two LFS digests are the Hub's lfs.oid at the",
     "pinned revision, the one the 2026-10 experiment ran. listedOnly: the repository also",
-    "carries a 1.1 GB .nemo the ONNX port never opens. No default run fetches it."
+    "carries a 1.1 GB .nemo the ONNX port never opens. No default run fetches it.",
+    "",
+    "fireredvad-aed was added on 2026-12-10 for the joint backends' singing detector",
+    "(--song-rescue): model.pth.tar's digest is the Hub's lfs.oid at the pinned revision,",
+    "cmvn.ark (not in LFS) was hashed from the bytes at the pinned URL. listedOnly: the",
+    "repository also carries the VAD and Stream-VAD models. No default run fetches it."
   ],
   "models": {
     "separator": {
@@ -89,18 +89,6 @@
         "sha256": "951ed3fc1203e6a62467abb2144a96ce7eafca8fa77e3704fdb8635ff3e7f8a6"
       }]
     },
-    "whisper-ja": {
-      "repo": "TransWithAI/whisper-ja-1.5B-ct2",
-      "revision": "1527314b14da5bdf0d14e7328649d4fa26840188",
-      "files": [
-        {
-          "name": "model.bin",
-          "url": "https://huggingface.co/TransWithAI/whisper-ja-1.5B-ct2/resolve/1527314b14da5bdf0d14e7328649d4fa26840188/model.bin",
-          "size": 3087284237,
-          "sha256": "01041dbc312122f6f0f5ef6dd89f2ad7dc0bba7b746e8e1bc3c4f04f0af0befd"
-        }
-      ]
-    },
     "qwen-referee": {
       "repo": "Qwen/Qwen3-ASR-0.6B-hf",
       "revision": "7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c",
@@ -116,114 +104,6 @@
           "url": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B-hf/resolve/7f1569a48a89f3e3f4dc3a5c9d28bddd903bc76c/tokenizer.json",
           "size": 11429653,
           "sha256": "fe1fad59be22a41ee293363fcf95fdedbc7c93f3b49270b1d2e18bd1399a7a05"
-        }
-      ]
-    },
-    "diarizen": {
-      "repo": "BUT-FIT/diarizen-wavlm-large-s80-md-v2",
-      "revision": "027b3e221b9d81dce2be794084f1dbd3ba2da403",
-      "files": [
-        {
-          "name": "config.json",
-          "url": "https://huggingface.co/BUT-FIT/diarizen-wavlm-large-s80-md-v2/resolve/027b3e221b9d81dce2be794084f1dbd3ba2da403/config.json",
-          "size": 37,
-          "sha256": "633e7186b0040f09a929161607dce933fb956e738b78b31dcb18fdb159f219d9"
-        },
-        {
-          "name": "config.toml",
-          "url": "https://huggingface.co/BUT-FIT/diarizen-wavlm-large-s80-md-v2/resolve/027b3e221b9d81dce2be794084f1dbd3ba2da403/config.toml",
-          "size": 657,
-          "sha256": "6eb3dab9c3892efc4a271ef5f88b5453e6e96789961084a15e88ca352de98503"
-        },
-        {
-          "name": "plda/plda.npz",
-          "url": "https://huggingface.co/BUT-FIT/diarizen-wavlm-large-s80-md-v2/resolve/027b3e221b9d81dce2be794084f1dbd3ba2da403/plda/plda.npz",
-          "size": 133852,
-          "sha256": "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255"
-        },
-        {
-          "name": "plda/xvec_transform.npz",
-          "url": "https://huggingface.co/BUT-FIT/diarizen-wavlm-large-s80-md-v2/resolve/027b3e221b9d81dce2be794084f1dbd3ba2da403/plda/xvec_transform.npz",
-          "size": 134376,
-          "sha256": "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f"
-        },
-        {
-          "name": "pytorch_model.bin",
-          "url": "https://huggingface.co/BUT-FIT/diarizen-wavlm-large-s80-md-v2/resolve/027b3e221b9d81dce2be794084f1dbd3ba2da403/pytorch_model.bin",
-          "size": 278071526,
-          "sha256": "689a10f0cbde6345b4bf9b1670cf3196488634b34e5b07bea0fe40d508e1196b"
-        }
-      ]
-    },
-    "wespeaker": {
-      "repo": "pyannote/wespeaker-voxceleb-resnet34-LM",
-      "revision": "837717ddb9ff5507820346191109dc79c958d614",
-      "files": [
-        {
-          "name": "pytorch_model.bin",
-          "url": "https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM/resolve/837717ddb9ff5507820346191109dc79c958d614/pytorch_model.bin",
-          "size": 26645418,
-          "sha256": "366edf44f4c80889a3eb7a9d7bdf02c4aede3127f7dd15e274dcdb826b143c56"
-        }
-      ]
-    },
-    "diarizen-ts-cuda": {
-      "repo": "spurtcarl/finesub-diarizen-cuda",
-      "revision": "bc0cf6e316658713bceac6db3183cd667f21c4b6",
-      "files": [
-        {
-          "name": "diarizen_segmentation.ts",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cuda/resolve/bc0cf6e316658713bceac6db3183cd667f21c4b6/diarizen_segmentation.ts",
-          "size": 278871333,
-          "sha256": "77da8135a8868013520fbe3ab68c234df18e8560d3b4b4a70f0b15118b5d0c55"
-        },
-        {
-          "name": "diarizen_embedding.ts",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cuda/resolve/bc0cf6e316658713bceac6db3183cd667f21c4b6/diarizen_embedding.ts",
-          "size": 26811768,
-          "sha256": "0e1bdd0f81a368f2e47ec7951937278c83a55de4cd29d5dfffb2c5b12ef51a96"
-        },
-        {
-          "name": "plda/plda.npz",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cuda/resolve/bc0cf6e316658713bceac6db3183cd667f21c4b6/plda/plda.npz",
-          "size": 133852,
-          "sha256": "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255"
-        },
-        {
-          "name": "plda/xvec_transform.npz",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cuda/resolve/bc0cf6e316658713bceac6db3183cd667f21c4b6/plda/xvec_transform.npz",
-          "size": 134376,
-          "sha256": "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f"
-        }
-      ]
-    },
-    "diarizen-ts-cpu": {
-      "repo": "spurtcarl/finesub-diarizen-cpu",
-      "revision": "5b6014b682fd75b9cd9caf366a2a692a8d73654d",
-      "files": [
-        {
-          "name": "diarizen_segmentation.ts",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cpu/resolve/5b6014b682fd75b9cd9caf366a2a692a8d73654d/diarizen_segmentation.ts",
-          "size": 278863909,
-          "sha256": "46c52d47a0b7755e715e5ef0cc3633e32ed561b863548a0fe079fcb5df06e95f"
-        },
-        {
-          "name": "diarizen_embedding.ts",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cpu/resolve/5b6014b682fd75b9cd9caf366a2a692a8d73654d/diarizen_embedding.ts",
-          "size": 26810488,
-          "sha256": "0a3e9baaa186ffffb6b5a7e5d4899549f3beafb1e87724638b449eda623e86da"
-        },
-        {
-          "name": "plda/plda.npz",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cpu/resolve/5b6014b682fd75b9cd9caf366a2a692a8d73654d/plda/plda.npz",
-          "size": 133852,
-          "sha256": "9b77bcd840692710dd3496f62ecfeed8d8e5f002fd991b785079b244eab7d255"
-        },
-        {
-          "name": "plda/xvec_transform.npz",
-          "url": "https://huggingface.co/spurtcarl/finesub-diarizen-cpu/resolve/5b6014b682fd75b9cd9caf366a2a692a8d73654d/plda/xvec_transform.npz",
-          "size": 134376,
-          "sha256": "325f1ce8e48f7e55e9c8aa47e05d2766b7c48c4b25b8de8dd751e7a4cc5fbe8f"
         }
       ]
     },
@@ -413,6 +293,25 @@
           "url": "https://huggingface.co/1-800-BAD-CODE/xlm-roberta_punctuation_fullstop_truecase/resolve/d1769a597ce8dfaa070d436bc67d4ee761f58884/sp.model",
           "size": 5069059,
           "sha256": "7f944d0be93b275f62e1913fd409f378ddbba108e57fe4a9cb47e8c047f6bef1"
+        }
+      ]
+    },
+    "fireredvad-aed": {
+      "repo": "FireRedTeam/FireRedVAD",
+      "revision": "7990aaccc6b7aec1e527743bd30201f2c4a03b8c",
+      "listedOnly": true,
+      "files": [
+        {
+          "name": "AED/model.pth.tar",
+          "url": "https://huggingface.co/FireRedTeam/FireRedVAD/resolve/7990aaccc6b7aec1e527743bd30201f2c4a03b8c/AED/model.pth.tar",
+          "size": 2370097,
+          "sha256": "ad08a4e05b58ca328154e158d24cff57a2fe796ceabb63bb701544c3f7d4f7ad"
+        },
+        {
+          "name": "AED/cmvn.ark",
+          "url": "https://huggingface.co/FireRedTeam/FireRedVAD/resolve/7990aaccc6b7aec1e527743bd30201f2c4a03b8c/AED/cmvn.ark",
+          "size": 1311,
+          "sha256": "c87f6f13edf0f0ec7535ddfc9cc3387d9268cb234b70182d566c5e2edf3ca473"
         }
       ]
     }

@@ -1,6 +1,6 @@
 """Pseudo-conversational sessions: one CLI serving a run's tasks in turn.
 
-docs/llm_local_agent.md §12.1.3 (frozen since 2026-10-01: docs/llm_design_notes.md
+docs/llm_local_agent.md §12.1.3 (frozen since 2026-10-01: docs/ledgers/llm_design_notes.md
 「`pseudo-conversational` 与 conversational 冻结」):
 
 * a **host** owns one long-lived CLI invocation and one unsealed assignment
@@ -100,8 +100,8 @@ CONVERSATIONAL_SEAL_GRACE_SECONDS = 5.0
 # How long a conversational call waits with nobody holding its task before it
 # gives up. Not a setting: its only job is to stop a run hanging for ever, and
 # every value a person might reach for it is worse than the answer that already
-# exists -- run the speech stages first and the correction once you are at the
-# keyboard (docs/manual/agent.md). Generous, because the cost of waiting is
+# exists -- run the speech stages first (`--stage raw-srt`) and the correction
+# once you are at the keyboard (`--stage final-srt`). Generous, because the cost of waiting is
 # nothing and the cost of giving up early is the run.
 CONVERSATIONAL_JOIN_WAIT_SECONDS = 3600.0
 # How many times one task may be claimed without ever being accepted. An agent

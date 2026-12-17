@@ -8,7 +8,7 @@ task's summary instead of a per-material scene; the task's title instead of 「�
 the list allowed; and, since owner 2026-10-09, the candidate list itself instead of a cast another call
 picked from it per window (the preparation task already lists who speaks in the file).
 
-Three passes (`docs/llm_harness_behavior.md`「说话人裁判」) add pass 1's shape section to this prompt: per
+Three passes (`docs/llm_harness_behavior/speaker-judge.md`「三个 pass 的 Pass 1 与音频补行」) add pass 1's shape section to this prompt: per
 row, whether it joins the line before it into one subtitle (`join`), may be merged with it by the correction
 (`may_join`), or is left out (`drop`); the rows then carry their duration and the gap before them. Ported from
 `tools/diarization_explore/judge_shape.py`, as tried on the test windows.
@@ -32,18 +32,22 @@ from ....speech.diarization.judgments import segment_ids
 from ....speech.diarization.labels import SegmentSpeaker, filled_track, speaker_of
 from ....speech.joint.model import UNKNOWN_SPEAKER
 from ....subtitles import line_groups
+from ....subtitles.stable_rows import cue_pieces
+from ....text import words_to_text
 from ...prompt_compose import load_prompt_template, task_mode_texts
+from ...prompt_tables import prompt_phrases
 from ...shape_criteria import shape_criteria
+from ...side_tracks.tracks import AUDIO_PARTIAL, SideTracks, render_window_tracks
 from .windows import JudgeWindow
 
 SYSTEM_TEMPLATE = "speaker_judge_system_v4.md"
 USER_TEMPLATE = "speaker_judge_user_v3.md"
 #: A cloud judge shown the person table, where every track is a person and is identified only on evidence, instead
 #: of candidates and example lines (`people_io`)
-PEOPLE_SYSTEM_TEMPLATE = "speaker_judge_system_tracks_v6.md"
+PEOPLE_SYSTEM_TEMPLATE = "speaker_judge_system_tracks_v10.md"
 #: The same when a candidate carries the preparation task's description: its 「候选」 and 「人物表」 bullets say what
 #: the description on a candidate's line is (`Candidate.note`, `people_io.PHRASES["prepared"]`)
-PREPARED_SYSTEM_TEMPLATE = "speaker_judge_system_tracks_v7.md"
+PREPARED_SYSTEM_TEMPLATE = "speaker_judge_system_tracks_v11.md"
 PEOPLE_USER_TEMPLATE = "speaker_judge_user_people_v1.md"
 SHAPE_TEMPLATE = "speaker_judge_shape_v1.md"
 SHAPE_AUDIO_TEMPLATE = "speaker_judge_shape_audio_v1.md"
@@ -51,11 +55,24 @@ SHAPE_AUDIO_TEMPLATE = "speaker_judge_shape_audio_v1.md"
 SHAPE_TASK_TEMPLATE = "speaker_judge_shape_task_v1.md"
 AUDIO_NOTE_TEMPLATE = "speaker_judge_audio_note_v1.md"
 MARKS_NOTE_TEMPLATE = "speaker_judge_marks_note_v1.md"
+#: A row's voiceprint confidence (`extras["voice"]`: `{tier: low, alternative}`, from `moss-diarization-aligner`'s
+#: `speech.joint.moss_local.voice_marks`), the note on its brackets, shown where a shown row carries one.
+VOICE_NOTE_TEMPLATE = "speaker_judge_voice_marks_note_v3.md"
 SUMMARY_TEMPLATE = "speaker_judge_summary_v1.md"
 #: The person table's voice section, a cut track compared as its latest piece
-VOICES_PEOPLE_TEMPLATE = "speaker_judge_voices_people_v2.md"
+VOICES_PEOPLE_TEMPLATE = "speaker_judge_voices_people_v3.md"
 AUDIO_LAYOUT_TEMPLATE = "speaker_judge_audio_layout_v1.md"
 AUDIO_SILENT_TEMPLATE = "speaker_judge_audio_silent_v1.md"
+#: A task with a `present` side track: the section on the side tracks and each row's category, and the user message's
+#: `<side_tracks>` block; their short pieces are `phrases_v1.toml`'s `speaker_judge_side`.
+SIDE_TEMPLATE = "speaker_judge_side_tracks_v1.md"
+SIDE_INPUT_TEMPLATE = "speaker_judge_side_tracks_input_v1.md"
+#: A cloud task's pass 1 also merges one person's two lines split by someone's interjection and may cut a rule cue back
+#: at its seams (`merging`): the section closing the system prompt (the experiment's Fa arm, tag `archive/cross-merge/llm-cross-merge`),
+#: and the job list, the output blocks and the user message's reminder (`phrases_v1.toml`'s `speaker_judge_merge`).
+MERGE_SECTION_TEMPLATE = "speaker_judge_merge_section_v1.md"
+#: What a rule cue's text shows at each of its seams (`Row.pieces`)
+SEAM = "／"
 
 #: Example lines per track profile, voice samples per track, and what qualifies (round 3).
 EXAMPLE_LINES = 3
@@ -70,6 +87,8 @@ PHRASES = {
     "unassigned": "??",
     "low": "（低）",
     "low_alternative": "（低，备选 s{alternative}）",
+    "voice_low": "（声纹置信度低）",
+    "voice_low_alternative": "（声纹置信度低，像 s{alternative}）",
     "filled": "s{track}（补）",
     "profile_line": "- s{track}：占语音 {share:.0f}%。例句：{examples}",
     "relayed_note": "，说这个人是：{note}",
@@ -101,7 +120,9 @@ PHRASES = {
     "voice_pair": "- {a} 与 {b}：{tier}",
     "voice_pair_off": "- {a} 与 {b}（不在这一段，{status}）：{tier}",
     "voice_tiers": {"high": "高", "mid": "中"},
-    "no_voice_pairs": "（没有达到「中」的两条轨）",
+    # which tiers the voice section lists: the backend's (`speech.joint.voices.TIERS`), with or without 中
+    "voice_tier_list": {True: "只列高、中两档，「高」在前", False: "只列「高」一档"},
+    "no_voice_pairs": "（没有达到「{lowest}」的两条轨）",
     "unprinted": "；说话太少、没比声音的轨：{tracks}",
     "carried_line": "- s{track}：前面的窗口里新建的轨（{who}）。例句：{examples}",
     "carried_named": "前面的窗口猜是{name}{note}，未确认",
@@ -130,9 +151,10 @@ SHAPE_SAME_PERSON_TEMPLATES = {"acoustic": "speaker_judge_shape_same_person_v1.m
                                "people": "speaker_judge_shape_same_person_tracks_v2.md"}
 
 #: What the judge is told about where the tracks come from: the acoustic layer (a local task), or a cloud task's
-#: transcription (its lines' `line_speaker`), which splits a person more often than it merges people, has no
-#: `??` or `s5+s4` cells and no samples mixed from two people. A cloud task's judge is always shown the person
-#: table (`run.unit_prompt`), so its words are keyed `people`. Template files; None leaves the slot empty.
+#: transcription (its lines' `line_speaker`), which has no `??` or `s5+s4` cells and no samples mixed from two
+#: people. Its errors are listed without saying which is more common: that depends on the backend (MOSS Pro splits
+#: a person, `moss-diarization-aligner` mostly merges two), so the judge reads which one a track shows. A cloud
+#: task's judge is always shown the person table (`run.unit_prompt`), so its words are keyed `people`. Template files; None leaves the slot empty.
 SOURCE_WORDS = {
     "acoustic": {
         "tracks_intro": "speaker_judge_source_acoustic_intro_v1.md",
@@ -146,7 +168,7 @@ SOURCE_WORDS = {
     # a cloud task's judge, with the person table
     "people": {
         "tracks_intro": "speaker_judge_source_cloud_intro_v1.md",
-        "tracks_errors": "speaker_judge_source_cloud_errors_people_v2.md",
+        "tracks_errors": "speaker_judge_source_cloud_errors_people_v3.md",
         "tracks_cells": None,
         "tracks_trust": "speaker_judge_source_cloud_trust_v1.md",
         "keep_cells": None,
@@ -179,6 +201,13 @@ class Row:
     speaker: SegmentSpeaker
     #: the group key (`subtitles.line_groups.key_of`): a cloud task's `line_speaker`, or the overlap lane
     group_key: str | None = None
+    #: a rule cue's pieces' texts (`subtitles.stable_rows.cue_pieces`), empty for any other row
+    pieces: tuple[str, ...] = ()
+
+    @property
+    def seamed(self) -> str:
+        """The text with `SEAM` where the rule joined its pieces (the text itself for any other row)."""
+        return SEAM.join(self.pieces) if self.pieces else self.text
 
     @property
     def seconds(self) -> float:
@@ -196,11 +225,33 @@ class Row:
         mark = self.speaker.extras.get("mark")
         return isinstance(mark, Mapping) and mark.get("tier") == "low"
 
+    @property
+    def voice(self) -> Mapping[str, Any] | None:
+        """The voiceprint confidence mark (`extras["voice"]`), when it is `low`."""
+        mark = self.speaker.extras.get("voice")
+        return mark if isinstance(mark, Mapping) and mark.get("tier") == "low" else None
+
+    @property
+    def voice_alternative(self) -> int | None:
+        mark = self.voice
+        return int(mark["alternative"]) if mark and mark.get("alternative") is not None else None
+
 
 def rows_of(segments: Sequence[Mapping[str, Any]]) -> list[Row]:
     return [Row(key, float(segment.get("start", 0.0)), float(segment.get("end", 0.0)),
-                str(segment.get("text", "")).strip(), speaker_of(segment), line_groups.key_of(segment))
+                str(segment.get("text", "")).strip(), speaker_of(segment), line_groups.key_of(segment),
+                _pieces(segment))
             for key, segment in zip(segment_ids(segments), segments)]
+
+
+def _pieces(segment: Mapping[str, Any]) -> tuple[str, ...]:
+    """A rule cue's pieces' texts, each from its own words."""
+    pieces = cue_pieces(segment)
+    if pieces is None:
+        return ()
+    words = segment["words"]
+    bounds = [int(piece["word"]) for piece in pieces] + [len(words)]
+    return tuple(words_to_text(words[low:high]) for low, high in zip(bounds, bounds[1:]))
 
 
 def cell(row: Row, *, marks: bool) -> str:
@@ -215,6 +266,10 @@ def cell(row: Row, *, marks: bool) -> str:
         alternative = row.speaker.extras["mark"].get("alternative")
         return base + (PHRASES["low"] if alternative is None
                        else PHRASES["low_alternative"].format(alternative=int(alternative)))
+    if row.voice:
+        alternative = row.voice_alternative
+        return base + (PHRASES["voice_low"] if alternative is None
+                       else PHRASES["voice_low_alternative"].format(alternative=alternative))
     return base
 
 
@@ -225,7 +280,14 @@ def cell_tracks(row: Row, *, marks: bool) -> list[int]:
     if filled is not None:
         return [int(filled)]
     alternative = row.speaker.extras["mark"].get("alternative") if marks and row.low else None
+    if alternative is None and marks and row.voice:
+        alternative = row.voice_alternative
     return [*row.tracks, *([int(alternative)] if alternative is not None else [])]
+
+
+def voice_note(shown: bool) -> str:
+    """The voice-mark note when a row the window shows carries a mark, else `""`."""
+    return load_prompt_template(VOICE_NOTE_TEMPLATE) if shown else ""
 
 
 @dataclass(frozen=True)
@@ -388,9 +450,11 @@ def voice_lines(rows: Sequence[Row], tracks: Sequence[int], voices: Mapping[str,
     printed = {label for label, value in (voices.get("labels") or {}).items() if value.get("printed")}
     unprinted = [name(track) for track in tracks
                  if (prints[track] is None if track in prints else track in labels and labels[track] not in printed)]
+    has_mid = (voices.get("tiers") or {}).get("mid") is not None
+    lowest = PHRASES["voice_tiers"]["mid" if has_mid else "high"]
     return "\n\n" + load_prompt_template(
-        VOICES_PEOPLE_TEMPLATE, strict=True,
-        pairs="\n".join(pairs) or PHRASES["no_voice_pairs"],
+        VOICES_PEOPLE_TEMPLATE, strict=True, tiers=PHRASES["voice_tier_list"][has_mid], lowest=lowest,
+        pairs="\n".join(pairs) or PHRASES["no_voice_pairs"].format(lowest=lowest),
         silent=PHRASES["unprinted"].format(tracks="、".join(unprinted)) if unprinted else "").rstrip("\n")
 
 
@@ -503,8 +567,9 @@ def profiles(rows: Sequence[Row], window: JudgeWindow, carried: Sequence[Carried
         own = [index for index, row in enumerate(rows) if row.tracks == [track] and not row.low]
         examples = sorted(sorted((index for index in own if len(re.sub(r"[\W_]", "", rows[index].text)) >= MIN_EXAMPLE_CHARS),
                                  key=rank)[:EXAMPLE_LINES])
+        # nor a row whose voice sounds like another track's (`Row.voice`): most of those are on the wrong track
         samples[track] = sorted(sorted((index for index in own if SAMPLE_SECONDS[0] <= rows[index].seconds <= SAMPLE_SECONDS[1]
-                                        and not crossed[index]),
+                                        and not crossed[index] and not rows[index].voice),
                                        key=rank)[:SAMPLES_PER_TRACK])
         quoted = " / ".join(f"「{rows[index].text}」" for index in examples) or PHRASES["no_examples"]
         if people and no_one(rows, track):
@@ -612,6 +677,17 @@ def _summary(summary: str) -> str:
         if summary.strip() else ""
 
 
+def side_tracks_block(rows: Sequence[Row], window: JudgeWindow, side: SideTracks, audio: AudioLayout | None) -> str:
+    """The user message's `<side_tracks>` block: the items the shown rows' span overlaps (with the audio
+    recording's margin), timed as the rows are shown -- the task's seconds, or the audio file's."""
+    shown = window.shown(rows)
+    start = max(0.0, rows[shown[0]].start - EDGE_PAD)
+    end = line_groups.run_end([rows[index] for index in shown]) + EDGE_PAD
+    origin = 0.0 if audio is None else audio.origin - audio.offset
+    return load_prompt_template(SIDE_INPUT_TEMPLATE, strict=True,
+                                side_tracks=render_window_tracks(side, start, end, origin=origin)).rstrip("\n") + "\n\n"
+
+
 def judge_prompt(
     rows: Sequence[Row],
     window: JudgeWindow,
@@ -626,6 +702,8 @@ def judge_prompt(
     correct_only: bool = False,
     people: str | None = None,
     prepared: bool = False,
+    side: SideTracks | None = None,
+    merging: bool = False,
 ) -> tuple[str, str, list[str]]:
     """`(system, user, ids)` for one window; `ids` are the judged rows' `q<row id>`. `profile` is
     `profiles(rows, window)`, and `audio` the layout built from its samples. `shape` adds pass 1's shape
@@ -635,28 +713,48 @@ def judge_prompt(
     cloud task's rows (`run.unit_prompt`): the judge is shown it instead of the candidates, reads the cloud wording of
     where the tracks come from, and writes the people's `<tracks>` and `<people>`; without it the rows are a local
     task's acoustic tracks. `prepared`
-    picks its system prompt that says what the preparation task's descriptions in the table are."""
+    picks its system prompt that says what the preparation task's descriptions in the table are. `side`: the task's
+    side tracks where the judge reads them (L): their section, each row's `cat`, and the `<side_tracks>` block.
+    `merging` (a cloud task's pass 1, with `people` and `shape`) adds the cross-interjection merge step: its section
+    closing the system prompt, the third job and the two blocks it writes, and a rule cue's text showing `SEAM` where
+    the rule joined it."""
+    if merging and (people is None or not shape):
+        raise ValueError("the merge step is a cloud task's pass 1's: it needs the person table and the shape")
+    merge_words = prompt_phrases("speaker_judge_merge")["merging" if merging else "alone"]
     row_format = PHRASES["shaped_row_format" if shape else "row_format"]
     split = shape and audio is not None
     source = "people" if people is not None else "acoustic"
     words = {key: _phrase(name) for key, name in SOURCE_WORDS[source].items()}
     # The marks note explains the brackets only a window that shows one needs.
-    marked = marks and any(cell(rows[index], marks=True) != cell(rows[index], marks=False) for index in window.shown(rows))
+    marked = marks and any(rows[index].low or filled_track(rows[index].speaker) is not None
+                           for index in window.shown(rows))
+    voiced = marks and any(rows[index].voice for index in window.shown(rows))
+    side_words = prompt_phrases("speaker_judge_side") if side is not None else None
     system = load_prompt_template(
         (PREPARED_SYSTEM_TEMPLATE if prepared else PEOPLE_SYSTEM_TEMPLATE) if people is not None else SYSTEM_TEMPLATE,
         strict=True, summary=_summary(summary),
-        marks=load_prompt_template(MARKS_NOTE_TEMPLATE) if marked else "",
+        marks=(load_prompt_template(MARKS_NOTE_TEMPLATE) if marked else "") + voice_note(voiced),
         audio=load_prompt_template(AUDIO_NOTE_TEMPLATE, strict=True, audio_mix=words["audio_mix"],
                                    insert_hint=_phrase(INSERT_HINT_TEMPLATE) if split else "",
                                    conflict_answer=_phrase(CONFLICT_TEMPLATES["shaped" if shape else "alone"]))
         if audio is not None else "",
         row_format=row_format,
-        fields=_phrase(FIELDS_TEMPLATES["heard" if split else "shaped" if shape else "alone"]),
+        fields=_phrase(FIELDS_TEMPLATES["heard" if split else "shaped" if shape else "alone"])
+        + (side_words["cat_field"] if side_words else ""),
         shape=(shape_section(source, correct_only=correct_only)
                + (load_prompt_template(SHAPE_AUDIO_TEMPLATE, strict=True) if split else ""))
         if shape else "",
         split_hint=_phrase(SPLIT_HINT_TEMPLATE) if split else "",
         shape_task=_phrase(SHAPE_TASK_TEMPLATE) if shape else "",
+        side=load_prompt_template(SIDE_TEMPLATE, strict=True,
+                                  heard_evidence=side_words["heard"] + (
+                                      side_words["heard_partial"] if AUDIO_PARTIAL in side.audios else "")
+                                  if audio is not None else side_words["unheard"],
+                                  heard_fields=side_words["heard_fields"] if split else "").rstrip("\n")
+        if side_words else "",
+        # the person table's templates only (a local task's prompt has no merge step)
+        jobs=merge_words["jobs"], merge_task=merge_words["merge_task"], blocks=merge_words["blocks"],
+        merge=load_prompt_template(MERGE_SECTION_TEMPLATE).rstrip("\n") if merging else "",  # it opens with a blank line
         **{key: value for key, value in words.items() if key != "audio_mix"},
     )
     when = (lambda row: audio.offset + row.start - audio.origin) if audio is not None else (lambda row: row.start)
@@ -667,12 +765,16 @@ def judge_prompt(
         if judged:
             ids.append(f"q{row.id}")
         timing = f"{_timing(rows, index)}|" if shape else ""
-        lines.append((f"▶ q{row.id} " if judged else "") + f"{when(row):.1f}|{timing}{cell(row, marks=marks)}|{row.text}")
+        text = row.seamed if merging else row.text
+        lines.append((f"▶ q{row.id} " if judged else "") + f"{when(row):.1f}|{timing}{cell(row, marks=marks)}|{text}")
     user = load_prompt_template(
         PEOPLE_USER_TEMPLATE if people is not None else USER_TEMPLATE, strict=True, title=title,
         cast="、".join(candidate.display for candidate in cast) or PHRASES["no_cast"], people=people or "",
         profiles=profile.text + (audio.table if audio is not None else ""), rows="\n".join(lines), count=len(ids),
         row_format=row_format,
+        side_tracks_block=side_tracks_block(rows, window, side, audio) if side is not None else "",
+        cat_reminder=side_words["cat_reminder"] if side_words else "",
+        merge_reminder=merge_words["reminder"],
     )
     return system, user, ids
 

@@ -100,7 +100,7 @@ def test_video_run_carries_one_clip(tmp_path, monkeypatch) -> None:
 
     profile = resolve_profile("video", "local", "quality")
     stable_json = _stable_json(tmp_path)
-    audio_path = tmp_path / "a.flac"
+    audio_path = audio_path_given = tmp_path / "a.flac"
     video_path = tmp_path / "v.mp4"
     audio_extracts: list[Path] = []
     video_extracts: list[Path] = []
@@ -110,8 +110,8 @@ def test_video_run_carries_one_clip(tmp_path, monkeypatch) -> None:
         audio_extracts.append(Path(out))
         return Path(out)
 
-    def fake_video_extract(src, start, end, out):
-        assert Path(src) == video_path
+    def fake_video_extract(src, start, end, out, *, audio_path):
+        assert Path(src) == video_path and Path(audio_path) == audio_path_given  # the transcribed audio's sound
         video_extracts.append(Path(out))
         return Path(out)
 

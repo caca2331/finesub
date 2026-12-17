@@ -14,10 +14,11 @@ What the adapter fixes in the answer: a stretch of talk returned as one word tok
 own characters (`unglued`); a mark's time is not the word's (`_closing_marks`), a bracketed note for what Scribe
 could not make out is dropped (`without_notes`; both in `answer_units`). Repair (`--asr-repair on`,
 `docs/joint-asr.md`「退化的修补」): a timestamp collapse (`collapses`) and a glued word are asked of Scribe again for
-their span only (`reask`), REASK_PAD s of audio either side out to a Silero pause (`cuts.padded`); the span's words are replaced by what the re-ask hears
+their span only (`reask`), `repair.REASK_PAD` s of audio either side out to a Silero pause (`cuts.padded`); the span's words are replaced by what the re-ask hears
 between the words either side, its speakers matched by voice as MAI2's re-asks are (a glued word's label matched
 to no one but with RESCUE_MIN s of voice is a new person, `c<k>:`). A glued word not re-asked keeps the split
-and its one speaker label, with a warning.
+and its one speaker label, with a warning. Then, over the stitched words, a gap a voice is heard in (a miss, a song
+above all) is asked again as MAI2's are (`repair.reask`), at most a piece (LONGEST) a span.
 """
 
 from __future__ import annotations
@@ -53,7 +54,6 @@ LIMIT = 15 * 3600.0
 LONGEST = LIMIT - 60.0
 #: The cache directory of the repair's re-asks, beside the call's.
 REPAIR_CACHE = f"{SCRIBE}-repair"
-REASK_PAD = 10.0
 #: How far a re-asked word's start may be off the same word in the first answer (hina-73: up to 0.08 s).
 EDGE_SLACK = 0.1
 #: Scribe's own segmentation (`additional_formats`), kept in the cached answer for comparison only.
@@ -370,35 +370,35 @@ def transcribe(source: str | Path, *, cache_root: str | Path, language: str | No
                           whole=whole)
 
     log: list[dict] = []
-    repair_cache = None
+    on = R.mode(repair) != "off"
+    repair_cache = CallCache(cache_root, REPAIR_CACHE, offline=offline,
+                             identity=dict(identity(src, language), provider=REPAIR_CACHE, pad=R.REASK_PAD))
+    voiceprints = voiceprints or VOICEPRINTS
+
+    # Named to 0.1 s: a detection change that moves `lo` by less reuses the answer, offset by the new `lo`.
+    def ask(lo: float, hi: float) -> list[dict]:
+        got = repair_cache.fetch(f"r-{lo:.1f}-{hi:.1f}", lambda: call((lo, hi), False),
+                                 seconds=hi - lo).get("words") or []
+        if any(is_glued(w) for w in got):
+            raise ScribeError("the re-ask glued a stretch of talk into one word again")
+        return answer_units(got, lo)[0]
 
     def repaired(units: list[dict], found: list[tuple[float, float]], glued: list[Glued]) -> list[dict]:
         """`units` with their collapses and glued words asked again (`reask`), or as they are, logged."""
-        nonlocal repair_cache, speech
-        if not (found or glued) or R.mode(repair) == "off":
+        nonlocal speech
+        if not (found or glued) or not on:
             if found:
                 log.append({"collapses": [[round(a, 2), round(b, 2)] for a, b in found]})
             log.extend({"glued": [round(g.first, 2), round(g.last, 2)], "chars": g.chars, "via": "split"} for g in glued)
             return units
-        if repair_cache is None:
-            repair_cache = CallCache(cache_root, REPAIR_CACHE, offline=offline,
-                                     identity=dict(identity(src, language), provider=REPAIR_CACHE, pad=REASK_PAD))
         speech = speech or SpeechSpans(src)
-
-        # Named to 0.1 s: a detection change that moves `lo` by less reuses the answer, offset by the new `lo`.
-        def ask(lo: float, hi: float) -> list[dict]:
-            got = repair_cache.fetch(f"r-{lo:.1f}-{hi:.1f}", lambda: call((lo, hi), False)).get("words") or []
-            if any(is_glued(w) for w in got):
-                raise ScribeError("the re-ask glued a stretch of talk into one word again")
-            return answer_units(got, lo)[0]
-
-        units, fixes = reask(units, found, glued, total=total, ask=ask, speech=speech,
-                             voiceprints=voiceprints or VOICEPRINTS, known=cuts.spans_named(repair_cache.names(), "r"))
+        units, fixes = reask(units, found, glued, total=total, ask=ask, speech=speech, voiceprints=voiceprints,
+                             known=cuts.spans_named(repair_cache.names(), "r"))
         log.extend(fixes)
         return units
 
     if total <= LIMIT or answer is not None:
-        raw = answer if answer is not None else cache.fetch(CALL, lambda: call(None, True))
+        raw = answer if answer is not None else cache.fetch(CALL, lambda: call(None, True), seconds=total)
         words, glued = unglued(raw.get("words") or [])
         units, events = answer_units(words)
         if events:
@@ -411,7 +411,7 @@ def transcribe(source: str | Path, *, cache_root: str | Path, language: str | No
         while True:  # every main call before any repair, each answer kept as units and defects only
             (lo, hi), last = cuts.window(0.0, total, LONGEST, pauses, after, breaks=breaks, known=known,
                                              cached_reach=cuts.CACHED_REACH)
-            raw = cache.fetch(f"p-{lo:.1f}-{hi:.1f}", lambda: call((lo, hi), True))
+            raw = cache.fetch(f"p-{lo:.1f}-{hi:.1f}", lambda: call((lo, hi), True), seconds=hi - lo)
             words, glued = unglued(shifted(raw.get("words") or [], lo))
             got, dropped = answer_units(words)
             events += dropped
@@ -425,6 +425,13 @@ def transcribe(source: str | Path, *, cache_root: str | Path, language: str | No
             log.append({"audio_events_dropped": events})
         # repaired on its own words: a repair across a seam replaces none of the other piece's
         units = stitch([(lo, hi, repaired(got, found, glued)) for lo, hi, got, found, glued in read], segments=False)
+    # after the collapses (before, the stretch a collapse moved its words out of looks like a miss); over the
+    # stitched words, as a miss replaces none
+    if on:
+        speech = speech or SpeechSpans(src)
+        units, fixes = R.reask(units, via=SCRIBE, name="Scribe", total=total, ask=ask, speech=speech,
+                               voiceprints=voiceprints, window=LONGEST, known=cuts.spans_named(repair_cache.names(), "r"))
+        log.extend(fixes)
     _warn_split(log)
     return Transcript(SCRIBE, MODEL, total, "word", turns_from_units(Unit.from_dict(u) for u in units), log)
 
@@ -484,7 +491,7 @@ def reask(units: list[dict], found: list[tuple[float, float]], glued: list[Glued
     pauses = cuts.pauses_of(speech.spans()) if spans else []
     breaks = cuts.word_breaks(units) if spans else []
     for k, (first, last, gs) in enumerate(spans, 1):
-        lo, hi = cuts.padded(first, last, REASK_PAD, pauses, total, known, breaks=breaks)
+        lo, hi = cuts.padded(first, last, R.REASK_PAD, pauses, total, known, breaks=breaks)
         entry = _entry(first, last, gs, lo, hi)
         log.append(entry)
         try:

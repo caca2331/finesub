@@ -56,7 +56,7 @@ def one_pass(ident, handle):
     import soundfile
     import torch
 
-    from finesub.speech.diarization import diarizen_assemble, diarizen_cluster, diarizen_embed
+    from finesub.speech.diarization import chunk_assemble, vbx_cluster, speaker_embed
     from finesub.speech.diarization import nemotron3_backend as nb
     from finesub.speech.diarization import nemotron3_model
     from finesub.speech.preprocessing.audio import TARGET_SR, resample_if_needed
@@ -66,9 +66,9 @@ def one_pass(ident, handle):
     probs = nb.frame_activity(waveform, handle=handle, device="cuda")
     probs = probs.detach().cpu().numpy() if hasattr(probs, "detach") else np.asarray(probs)
     local = nb.windows(nb.rasterised(probs, samples=int(waveform.shape[-1]), source_step=nemotron3_model.FRAME_SECONDS))
-    embeddings = diarizen_embed.embed(handle.embedding, waveform, local, device="cuda", only_active=True)
-    clustered = diarizen_cluster.cluster(embeddings, local, handle.plda_dir)
-    native = diarizen_assemble.assemble(local, clustered.hard).astype(np.float32)
+    embeddings = speaker_embed.embed(handle.embedding, waveform, local, device="cuda", only_active=True)
+    clustered = vbx_cluster.cluster(embeddings, local, handle.plda_dir)
+    native = chunk_assemble.assemble(local, clustered.hard).astype(np.float32)
     np.savez_compressed(OUT / f"{ident}.npz", probs=probs, frame_seconds=nemotron3_model.FRAME_SECONDS,
                         local=local, embeddings=embeddings, hard=clustered.hard, soft=clustered.soft,
                         centroid_of_track=clustered.centroid_of_track, native=native)

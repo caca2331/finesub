@@ -37,4 +37,4 @@ s2 = 佐藤一郎
 @山田花子 = 山田花子
 @甲 = 不明
 </tracks>
-$shape
+$shape$side

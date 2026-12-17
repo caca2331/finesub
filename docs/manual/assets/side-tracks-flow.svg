@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 300" width="1120" height="300" role="img" aria-label="旁轨（作品字幕与直播弹幕）工作原理">
+  <rect width="1120" height="300" rx="16" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', sans-serif">
+    <text x="36" y="40" fill="#f8fafc" font-size="18" font-weight="700">陪看直播怎么处理：旁轨（作品字幕 + 弹幕）+ 说话人分离</text>
+    <text x="36" y="62" fill="#94a3b8" font-size="13">为模型提供作品字幕与浓缩弹幕作参考，辅助区分作品台词、对齐专名与理解弹幕梗</text>
+
+    <!-- Left 3 inputs -->
+    <rect x="36" y="88" width="260" height="54" rx="10" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="54" y="112" fill="#e0f2fe" font-size="14" font-weight="700">主音轨：主播陪看录像</text>
+    <text x="54" y="130" fill="#93c5fd" font-size="11.5">含主播声音 + 背景动画声音</text>
+
+    <rect x="36" y="154" width="260" height="54" rx="10" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="54" y="178" fill="#e0e7ff" font-size="14" font-weight="700">旁轨 1：作品字幕（SRT/ASS）</text>
+    <text x="54" y="196" fill="#a5b4fc" font-size="11.5">用 --offset 对齐时间线 + 写明可信度</text>
+
+    <rect x="36" y="220" width="260" height="54" rx="10" fill="#2e1065" stroke="#c084fc" stroke-width="1.5"/>
+    <text x="54" y="244" fill="#f3e8ff" font-size="14" font-weight="700">旁轨 2：直播弹幕（XML/JSON）</text>
+    <text x="54" y="262" fill="#d8b4fe" font-size="11.5">自动去刷屏并浓缩每分钟关键弹幕</text>
+
+    <!-- Arrows -->
+    <line x1="296" y1="115" x2="366" y2="165" stroke="#38bdf8" stroke-width="1.8"/>
+    <line x1="296" y1="181" x2="366" y2="181" stroke="#818cf8" stroke-width="1.8"/>
+    <line x1="296" y1="247" x2="366" y2="197" stroke="#c084fc" stroke-width="1.8"/>
+
+    <!-- Center processing box -->
+    <rect x="374" y="106" width="320" height="150" rx="12" fill="#1e293b" stroke="#475569" stroke-width="1.5"/>
+    <text x="534" y="136" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="700">quality 档多阶段联合处理</text>
+    <text x="396" y="166" fill="#bae6fd" font-size="12.5">• 准备任务：提取作品角色名与官方译名</text>
+    <text x="396" y="192" fill="#c7d2fe" font-size="12.5">• 说话人裁判：标出哪些行是作品台词（media）</text>
+    <text x="396" y="218" fill="#e9d5ff" font-size="12.5">• 纠错翻译：结合弹幕接梗、统一全片人名</text>
+    <text x="396" y="242" fill="#94a3b8" font-size="11.5">（旁轨仅只读参考，不污染语音时间轴）</text>
+
+    <line x1="694" y1="181" x2="750" y2="181" stroke="#34d399" stroke-width="2"/>
+    <polygon points="750,175 762,181 750,187" fill="#34d399"/>
+
+    <!-- Output box -->
+    <rect x="768" y="106" width="316" height="150" rx="12" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+    <text x="926" y="136" text-anchor="middle" fill="#ecfdf5" font-size="15" font-weight="700">清晰的陪看成品字幕</text>
+    <text x="790" y="168" fill="#d1fae5" font-size="12.5">✓ 纠错翻译可参考作品专名与浓缩弹幕</text>
+    <text x="790" y="194" fill="#d1fae5" font-size="12.5">✓ 作品台词在 CSV 标为 media 行</text>
+    <text x="790" y="220" fill="#a7f3d0" font-size="12.5">✓ 风格里可设 [背景媒体台词] 不显示，</text>
+    <text x="804" y="240" fill="#a7f3d0" font-size="12.5">一键只留主播自己的话</text>
+  </g>
+</svg>

@@ -232,14 +232,14 @@ dur_ideal_hi · dur_ok_hi · chars_ideal_hi · chars_ok_hi · max_piece_sec   �
 
 读数、尺子与复现在维护者的本地报告里。
 
-一体转写没有 Whisper 的分段，中文的切点另由子句标点上的句末证据补上（词后端 MAI2、35t、Scribe 2026-11-11 起，MOSS 两家 2026-11-20 起）；它管切点、不碰长度上限，与上面「γ 不按语言分」不冲突，见 [`joint-asr.md`「设计取舍」](joint-asr.md#设计取舍)里中文子句证据那一行。
+一体转写没有 Whisper 的分段，中文的切点另由子句标点上的句末证据补上（词后端 MAI2、Gemini、Scribe 2026-11-11 起，MOSS 两家 2026-11-20 起）；它管切点、不碰长度上限，与上面「γ 不按语言分」不冲突，见 [`joint-asr.md`「设计取舍」](joint-asr.md#设计取舍)里中文子句证据那一行。
 
 ## 全文件的合规表
 
 `python -m finesub.subtitles.compliance <a.srt> [<b.srt>]` 对一份 SRT（或一个目录下全部 `*.srt` 合在一起）出一张表：
 读速、最长一行的字数、每条的行数、时长、间隙与重叠，口径照 Netflix 的时间轴指南与 IWSLT 字幕赛道的合规脚本，字数一律用加权字数
 （`subtitles/metrics.py`），`<i>`、`<font>`、`{\an8}` 这类格式标记不计。读速一行就是 pass 3 的判据（`字/秒` 超过 9、又在 10 字以上，见
-[`llm_harness_behavior.md`](llm_harness_behavior.md)），日语参考线是 4（`--cps-limit 4`）。给两份时多一列「后减前」，
+[`llm_harness_behavior/passes-and-proofread.md`「Pass 3 整片校对」](llm_harness_behavior/passes-and-proofread.md#pass-3-整片校对)），日语参考线是 4（`--cps-limit 4`）。给两份时多一列「后减前」，
 就是同一素材两臂的配对读数。它不判翻得好不好，只量时间轴与长度的形态，分句、合并门槛、长度档位、读速这几类改动都可以拿它当固定的尺子。
 
 表里的线是参照、不是目标：人工精修也会越线，所以和机器的读数比之前先看精修自己的分布。8 份中文精修（`四月一日`，
@@ -453,7 +453,7 @@ DP 求解跨**整个 clip**：ASR（whisper）分段的接缝是其中的普通�
 
 > ⚠ **接缝先验比它看起来强得多，所以它是任何新边界信号的比较基线。**
 > 2026-08-31 在 8 个 `BV*` clip 的 `g = 0` 桶上量过（2026 条边界，
-> `bench-baselines.md` 19.7）：「这个边界是不是 ASR 段接缝」**单独一个未拟合的二值
+> `experiments/bench-baselines.md` 19.7）：「这个边界是不是 ASR 段接缝」**单独一个未拟合的二值
 > 特征就有 AUC 0.922**，而词级停顿只有 0.596。
 >
 > 后果是一条**在评估上必须遵守的规则**：**任何「新的边界信号值不值得加」都要对着

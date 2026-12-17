@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from typing import Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
@@ -12,10 +13,10 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class AssetSource(StrictModel):
-    """The one thing every asset has: somewhere to fetch it from."""
-
+class DownloadAsset(StrictModel):
     url: str
+    size: int
+    sha256: str
 
     @field_validator("url")
     @classmethod
@@ -24,11 +25,6 @@ class AssetSource(StrictModel):
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("asset URL must use http or https")
         return value
-
-
-class DownloadAsset(AssetSource):
-    size: int
-    sha256: str
 
     @field_validator("size")
     @classmethod
@@ -48,28 +44,67 @@ class DownloadAsset(AssetSource):
         return normalized
 
 
-class ResolvableAsset(AssetSource):
-    """An asset whose bytes move, so its digest is asked for instead of pinned.
+#: `https://github.com/<owner>/<repo>/releases/tag/<tag>`
+_RELEASE_PAGE = re.compile(
+    r"^https://github\.com/(?P<owner>[^/]+)/(?P<repo>[^/]+)/releases/tag/(?P<tag>[^/]+)$"
+)
 
-    Some upstreams publish under a stable URL and replace the bytes behind it on
-    every build: BtbN's ffmpeg `latest` tag is rebuilt daily, release branches
-    included. Against one of those, a pinned `size`/`sha256` fails within a day,
-    and it fails expensively -- after the whole download, quarantining the
-    result. Pinning nothing instead would mean installing a 90 MB executable
-    with no integrity check.
 
-    So the digest is fetched from the host at install time and the downloaded
-    bytes are verified against it (`asset_resolve.resolve_asset`). What that
-    keeps is integrity and resume safety; what it gives up is reproducibility --
-    two machines installing a day apart get different builds, and neither is the
-    one we tested. That trade is only acceptable for a tool with a tiny, stable
-    interface. Anything whose behaviour we depend on in detail stays pinned;
+class ResolvableAsset(StrictModel):
+    """An asset whose name and bytes move, so both are asked for instead of pinned.
+
+    Some upstreams replace the bytes behind a stable name on every build, and
+    rename the file when their release line moves: BtbN's ffmpeg `latest` tag is
+    rebuilt daily, and keeps only the newest minor of each major, so
+    `ffmpeg-n9.0-...zip` vanished the day 9.1 appeared. Against that, a pinned
+    `size`/`sha256` fails within a day and a pinned name within months. Pinning
+    nothing instead would mean installing a 90 MB executable with no integrity
+    check.
+
+    So at install time the release is listed, the asset whose name matches
+    `name_pattern` is picked (the newest finished upload, if several do), and the
+    downloaded bytes are verified against the digest the host reports for it
+    (`asset_resolve.resolve_asset`). What that keeps is integrity and resume
+    safety; what it gives up is reproducibility -- two machines installing a day
+    apart get different builds, and neither is the one we tested. That trade is
+    only acceptable for a tool with a tiny, stable interface, and the pattern
+    still names the major line, so moving to a new major is a manifest edit.
+    Anything whose behaviour we depend on in detail stays pinned;
     `test_runtime_manifest_pins_every_asset_it_can` is what keeps that honest.
 
     Full reasoning: `docs/download-routes.md`, "会动的上游".
     """
 
+    #: The release page, `https://github.com/<owner>/<repo>/releases/tag/<tag>`.
+    release: str
+    #: Must match the whole asset name (`re.fullmatch`).
+    name_pattern: str
     digest_from: Literal["github-release-api"]
+
+    @field_validator("release")
+    @classmethod
+    def validate_release(cls, value: str) -> str:
+        if _RELEASE_PAGE.match(value) is None:
+            raise ValueError(
+                "release must be https://github.com/<owner>/<repo>/releases/tag/<tag>"
+            )
+        return value
+
+    @field_validator("name_pattern")
+    @classmethod
+    def validate_name_pattern(cls, value: str) -> str:
+        try:
+            re.compile(value)
+        except re.error as error:
+            raise ValueError(f"name_pattern is not a valid regex: {error}") from error
+        return value
+
+    def release_parts(self) -> tuple[str, str, str]:
+        """`(owner, repo, tag)`, the tag percent-decoded."""
+
+        match = _RELEASE_PAGE.match(self.release)
+        assert match is not None  # the validator guarantees it
+        return match["owner"], match["repo"], unquote(match["tag"])
 
 
 class DownloadProgress(StrictModel):
@@ -86,9 +121,16 @@ class ResourceSpec(StrictModel):
     archive_type: Literal["zip", "file"]
     required_files: list[str]
     # `extra="forbid"` is what discriminates the two: {url,size,sha256} can only
-    # be a DownloadAsset and {url,digest_from} can only be a ResolvableAsset, so
-    # a half-filled entry is a validation error rather than a silent choice.
+    # be a DownloadAsset and {release,name_pattern,digest_from} can only be a
+    # ResolvableAsset, so a half-filled entry is a validation error rather than a
+    # silent choice.
     asset: DownloadAsset | ResolvableAsset
+    # Extract the archive's single top-level directory's contents rather than the
+    # directory itself. For archives that wrap everything in a folder named after
+    # the build (BtbN's `ffmpeg-n9.1-latest-win64-gpl-9.1/`): without it the
+    # build's name would be part of every `required_files` path, so a resolvable
+    # asset could not change builds without the manifest changing too.
+    strip_top_directory: bool = False
 
     @field_validator("id", "version", "directory")
     @classmethod

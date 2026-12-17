@@ -46,10 +46,13 @@ EXEMPT_MODULES = {
     # belongs in `stages`/`speech` and under the reporter, not under this line.
     "batch_state.py",
     "workflows/reference_ingest.py",
+    # `finesub telemetry status|on|off|show|send|reset-id`: a command of its own whose printed lines are its answer;
+    # nothing on the pipeline path imports it.
+    "telemetry/__main__.py",
     # The stall watchdog dumps stacks when a run has stopped responding. It
     # writes to its own sink on purpose: a reporter takes a lock, which is the
     # one thing that must not happen in the code that runs when the process is
-    # already wedged. See docs/wt-parallelism.md on its GIL hazards.
+    # already wedged. See docs/experiments/wt-parallelism.md on its GIL hazards.
     "speech/runtime/stall_watchdog.py",
 }
 

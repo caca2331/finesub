@@ -563,7 +563,7 @@ def test_missing_gemm_backend_names_the_device_and_the_remedy() -> None:
     assert "ct2-patches" in str(raised)
     # The remedy has to be one that still exists: this line used to point at
     # `--asr-backend wt`, an option removed with the single-file WT path.
-    assert "ct2-wheel.md" in str(raised)
+    assert "source-install.md" in str(raised)
     assert "--asr-backend" not in str(raised)
 
 

@@ -299,7 +299,9 @@ def test_agy_fast_is_agy_plus_its_efficiency_cells_and_never_an_api() -> None:
 
 def test_fast_runs_on_the_default_presets_lites() -> None:
     routes = _routes()
-    assert dict(routes.presets["fast"].bindings) == {("correction-text", "efficiency"): "correction-basic"}
+    assert dict(routes.presets["fast"].bindings) == {("correction-text", "efficiency"): "correction-basic",
+                                                     ("chat-condense-decisions", "quality"): "decisions-default",
+                                                     ("chat-condense-llm", "quality"): "condense-llm-default"}
     assert routes.presets["fast"].test_target_id == routes.presets["default"].test_target_id
     # What `default` itself falls back to at that cell.
     group, _cell = routes.resolve_binding("default", "correction-text", "efficiency")

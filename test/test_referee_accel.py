@@ -1,5 +1,5 @@
 """Qwen referee efficiency: batched decode, the compiled step's gate, and the
-load that hides under the Whisper decode (docs/bench-baselines.md 二十一).
+load that hides under the Whisper decode (docs/experiments/bench-baselines.md 二十一).
 
 No model is loaded here. The referee's model and processor are replaced by
 fakes that record what generate was asked for, so the contracts under test are

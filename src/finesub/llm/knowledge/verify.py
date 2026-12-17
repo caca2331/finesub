@@ -16,7 +16,7 @@ from typing import Any, Mapping
 import json
 
 from ..output_tags import find_top_level_tag_blocks
-from ..prompt_compose import load_prompt_template
+from ..prompt_compose import load_prompt_template, search_date_note
 from .node.model import payload_group_hash
 from .node.render import format_line, node_aliases
 from .node.signals import record_evidence
@@ -137,6 +137,7 @@ def render_verify_prompt(claims: list[Mapping[str, Any]]) -> str:
         "kb_verify_v1.md",
         strict=True,
         judgment=load_prompt_template("fragment_kb_judgment_v1.md", strict=True),
+        search_date=search_date_note(),
         claims_text="\n".join(rows),
     )
 

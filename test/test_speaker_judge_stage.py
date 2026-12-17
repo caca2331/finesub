@@ -455,7 +455,8 @@ def test_a_finished_task_gets_the_judge_and_only_its_spk_column_rewritten(tmp_pa
         ANNOTATED_CSV_HEADER + "\nsub|1,2|1.0|0.0|甲|甲|high|1|s1+s0|n|o\nsub|3|1.0|0.0|乙|乙|high|1|s1|\n", encoding="utf-8")
     orchestration.run_correction_task(task_request(tmp_path, stable, mode="execute"))
     rows = (out / "clip-annotated.csv").read_text(encoding="utf-8").splitlines()
-    assert rows[1] == "sub|1,2|1.0|0.0|甲|甲|high|1|s1<s1~+s0|n|o", "the note's raw pipes stay"
+    # raw track 1, which the lines end on, reads s1; raw 0, left only on the acoustic side, s2
+    assert rows[1] == "sub|1,2|1.0|0.0|甲|甲|high|1|s1<s1~+s2|n|o", "the note's raw pipes stay"
     assert rows[2] == "sub|3|1.0|0.0|乙|乙|high|1|s1|", "row 3 was s1 already"
     assert (out / "clip-translated.srt").read_text(encoding="utf-8") == "kept"
     assert jd.covers(stable)

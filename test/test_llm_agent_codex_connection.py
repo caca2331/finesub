@@ -943,8 +943,10 @@ def test_every_call_drops_the_sections_a_worker_has_no_use_for(
 
     for argv in (plain, native):
         assert set(CODEX_INSTRUCTION_OVERRIDES) <= set(configs(argv))
+        # A search round too: its date is in FineSub's own prompt.
+        assert "include_environment_context=false" in configs(argv)
     assert set(CODEX_NON_NATIVE_OVERRIDES) <= set(configs(plain))
-    # The native round keeps its search tool and its only date.
+    # The native round keeps its search tool.
     assert not set(CODEX_NON_NATIVE_OVERRIDES) & set(configs(native))
     assert "--search" in native
 

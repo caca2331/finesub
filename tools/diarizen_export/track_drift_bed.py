@@ -128,9 +128,9 @@ def drift_signal(soft, hard, track: int, column: int) -> dict | None:
 def episode_rows(key: int) -> list[dict]:
     import backend_cost as bc
     import relabel_eval as ev
-    from finesub.speech.diarization import diarizen_assemble as assembler
+    from finesub.speech.diarization import chunk_assemble as assembler
     from frame_grid import to_frame_grid
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
     from finesub.speech.diarization.assign import assign_all
     from finesub.speech.diarization.segments import segments_from_activity

@@ -15,6 +15,7 @@ from finesub import settings
 
 from .profiles import PRESET_PARALLEL_WINDOWS_KEY, PRESET_SWITCH_VALUES
 from .model_catalog import (
+    DECISION_KINDS,
     LOCAL_AGENT_KIND,
     PACKAGED_PROVIDER_KINDS,
     QUALITY_CAP_KEYS,
@@ -39,8 +40,11 @@ ROUTES_FILENAME = "model_routes.toml"
 # CLI, and a tier that must never be launched would have had to be remembered
 # at each of them. An unknown backend is refused everywhere by construction.
 CONVERSATIONAL_BACKEND = "conversational_agent"
+#: A decision model (`model_catalog.DECISION_KINDS`): every one is a target of its own on this backend, whatever its
+#: dialect; the row says the dialect, the endpoint and the key.
+DECISIONS_BACKEND = "decisions"
 ALLOWED_BACKENDS = frozenset(
-    {"gemini_rest", "local_agent", "openai_compat", "anthropic", CONVERSATIONAL_BACKEND}
+    {"gemini_rest", "local_agent", "openai_compat", "anthropic", CONVERSATIONAL_BACKEND, DECISIONS_BACKEND}
 )
 CUSTOM_PROVIDER_KINDS = frozenset({"openai_compat", "anthropic"})
 
@@ -60,7 +64,7 @@ def target_search_tool(fact: ModelCatalogEntry) -> str:
 def _renamed_hint(names: Iterable[str]) -> str:
     """The new names for target names this version renamed or dropped, if any.
 
-    Until 1.0.0, together with `migrate_catalog` (docs/llm_followups.md).
+    Until 1.0.0, together with `migrate_catalog` (docs/ledgers/llm_followups.md).
     """
 
     from .migrate_catalog import RENAMED_TARGETS
@@ -82,6 +86,8 @@ def _wire_unclaimed_catalog_target(
 
     if fact.provider_kind == LOCAL_AGENT_KIND:
         backend, enabled_by = "local_agent", "local_agent"
+    elif fact.provider_kind in DECISION_KINDS:
+        backend, enabled_by = DECISIONS_BACKEND, fact.provider_tier
     elif fact.provider_kind in CUSTOM_PROVIDER_KINDS:
         backend, enabled_by = fact.provider_kind, fact.provider_tier
     else:
@@ -186,7 +192,7 @@ class RoutePolicy:
     allowed_backends: frozenset[str]
 
 
-# --- v2 declarative layer (docs/manual/model-routing.md) --------------------
+# --- v2 declarative layer (docs/manual/guide/model-routing.md) --------------------
 
 # The four task groups are harness-defined: sessions map onto them (§6), so
 # the set is closed -- users compose model groups and presets, not new tasks.
@@ -195,7 +201,29 @@ TASK_GROUP_IDS = (
     "correction-text",
     "research",
     "knowledge",
+    "chat-condense-decisions",
+    "chat-condense-llm",
 )
+#: Chat condensation's two model routes (`chat_condense`): Decisions and the general LLM. Each answers only to pins
+#: that name it (`--llm-model chat-condense-llm=X`, `[llm.preferred_targets]`'s key), not the bare / `default` pin,
+#: which pin the correction's models (the test profile still swaps the general LLM's calls for its target, as every
+#: generative call's; Decisions keeps its rows); a preset that does not bind one leaves it
+#: unbound instead of falling back to the default preset's (owner 2026-11-23: `agy` and `agy-fast` send nothing to an
+#: API unless the user says so); and neither is part of the routing identity (the condensed chat records its own
+#: route, and a changed pin must not reopen delivered correction windows).
+CHAT_CONDENSE_DECISIONS = "chat-condense-decisions"
+CHAT_CONDENSE_LLM = "chat-condense-llm"
+CONDENSE_TASK_GROUPS = frozenset({CHAT_CONDENSE_DECISIONS, CHAT_CONDENSE_LLM})
+#: The Decisions cells take decision models only, and no other task group's take one.
+DECISION_TASK_GROUPS = frozenset({CHAT_CONDENSE_DECISIONS})
+#: The literal match as a model group's last member (owner 2026-11-24): a chat condensation bucket the group's models
+#: cannot answer takes it; a group without it stops the task instead, and a resume asks again (`side_tracks.condense.run`).
+#: Not a target: the router never walks it (`ModelGroup.ends_in_literal`), and only the condensation cells may bind a
+#: group that holds it.
+LITERAL_MEMBER = "literal"
+#: The task groups the correction and its preparation run on: what the window gates, envelopes and binding warnings
+#: are about, and what the default preset must bind.
+GENERATIVE_TASK_GROUP_IDS = tuple(g for g in TASK_GROUP_IDS if g not in CONDENSE_TASK_GROUPS)
 DIFFICULTIES = ("quality", "intermediate", "efficiency")
 # Within-preset difficulty fallback (owner decision 2026-08-11): an unbound
 # cell walks up toward high before crossing over to the default preset.
@@ -225,6 +253,8 @@ class ModelGroup:
     # Per-entry variant override (D3): prompt iteration / user groups only;
     # the default preset never sets it.
     variant_overrides: Mapping[str, str] = MappingProxyType({})
+    # Written with `LITERAL_MEMBER` last: not in `target_ids`.
+    ends_in_literal: bool = False
 
 
 # The namespace a binding's quick model selection lands in. Declared group ids
@@ -311,7 +341,7 @@ def add_routing_arguments(parser: Any) -> None:
         help=(
             "The LLM preset for this run, over config.toml's [llm] preset "
             "(e.g. default, agy-hybrid, agy, agy-fast, fast; see "
-            "docs/manual/model-routing.md). Process-local."
+            "docs/manual/guide/model-routing.md). Process-local."
         ),
     )
 
@@ -415,6 +445,8 @@ def _with_preferred_bindings(
 
     bindings = dict(preset.bindings)
     for (task_group_id, difficulty), _group_id in preset.bindings.items():
+        if task_group_id in CONDENSE_TASK_GROUPS:
+            continue
         bound = (
             runtime.get(task_group_id)
             or runtime.get("default")
@@ -424,6 +456,10 @@ def _with_preferred_bindings(
         if bound is None:
             continue
         bindings[(task_group_id, difficulty)] = bound
+    for task_group_id in CONDENSE_TASK_GROUPS:
+        bound = runtime.get(task_group_id) or config.get(task_group_id)
+        if bound is not None:
+            bindings[(task_group_id, "quality")] = bound
     return replace(preset, bindings=MappingProxyType(bindings))
 
 
@@ -456,7 +492,7 @@ DEFAULT_THINKING_LEVEL = "medium"
 #                        of a run (per worker lane under parallel continuity)
 #   pseudo-conversational several harness sessions inside one agent invocation
 # The vendors differ enough here -- cache thresholds, inheritance and idle TTLs
-# are all vendor-specific (docs/llm_local_agent_experiments.md §3.2) -- that this
+# are all vendor-specific (docs/experiments/llm_local_agent_experiments.md §3.2) -- that this
 # is set by the owner rather than tuned per install. A user who wants a
 # non-preset agent uses conversational mode instead of turning knobs here.
 AGENT_SESSION_MODES = ("api", "per-window", "resume", "pseudo-conversational")
@@ -557,9 +593,10 @@ class ModelRouteCatalog:
         intermediate/efficiency cell reuses the next-higher bound cell *of the same
         preset* -- difficulty only changes the prompt unless a preset says
         otherwise, so switching it must not silently swap in another
-        preset's group. Only when the preset binds nothing for the task
-        group at all does resolution cross over to the default preset
-        (users override just the cells they care about, §5.5). The returned
+        preset's group. When this preset binds neither the requested cell nor
+        any higher one -- a bound lower cell does not count -- resolution
+        crosses over to the default preset (users override just the cells they
+        care about, §5.5); the chat condensation groups never cross over. The returned
         cell is always the *requested* difficulty's (variant/thinking stay).
         """
 
@@ -571,7 +608,7 @@ class ModelRouteCatalog:
                     self.model_groups[group_id],
                     self.task_groups[task_group_id].cells[difficulty],
                 )
-        if preset_id != "default":
+        if preset_id != "default" and task_group_id not in CONDENSE_TASK_GROUPS:
             group, _cell = self.resolve_binding(
                 "default", task_group_id, difficulty
             )
@@ -580,6 +617,15 @@ class ModelRouteCatalog:
             f"No binding for {task_group_id}/{difficulty} in preset "
             f"{preset_id!r} (and no default fallback)"
         )
+
+    def binds(self, preset_id: str, task_group_id: str, difficulty: str = "quality") -> bool:
+        """Whether a call of this task group has a model group here (`resolve_binding` would not raise)."""
+
+        try:
+            self.resolve_binding(preset_id, task_group_id, difficulty)
+        except ModelRouteConfigError:
+            return False
+        return True
 
     def resolve_thinking(
         self, preset_id: str, task_group_id: str, difficulty: str
@@ -619,7 +665,7 @@ class ModelRouteCatalog:
         return DEFAULT_AGENT_SESSION_MODE
 
     def reachable_group_ids(self) -> tuple[str, ...]:
-        """Every model group a run under the active preset could dispatch to.
+        """Every generative model group a run under the active preset could dispatch to (not the Decisions ones).
 
         The active preset *and* the default one, because a task group the
         active preset binds nothing for falls back across to the default
@@ -633,7 +679,8 @@ class ModelRouteCatalog:
             dict.fromkeys(
                 group_id
                 for preset_id in dict.fromkeys(("default", self.active_preset_id))
-                for group_id in self.presets[preset_id].bindings.values()
+                for (task_group_id, _difficulty), group_id in self.presets[preset_id].bindings.items()
+                if task_group_id not in CONDENSE_TASK_GROUPS
             )
         )
 
@@ -742,7 +789,7 @@ class ModelRouteCatalog:
 
         messages: list[str] = []
         seen_groups: set[str] = set()
-        for task_group_id in TASK_GROUP_IDS:
+        for task_group_id in GENERATIVE_TASK_GROUP_IDS:
             # `avoid` speaks about the task, not its nominal quality, so unlike
             # the floor it covers every difficulty (owner 2026-11-09) -- once
             # per model, however many cells it answers.
@@ -833,7 +880,7 @@ class ModelRouteCatalog:
 
         messages: list[str] = []
         seen_groups: set[str] = set()
-        for task_group_id in TASK_GROUP_IDS:
+        for task_group_id in GENERATIVE_TASK_GROUP_IDS:
             for difficulty in DIFFICULTIES:
                 group, _cell = self.resolve_binding(preset_id, task_group_id, difficulty)
                 if group.id in seen_groups:
@@ -859,7 +906,7 @@ class ModelRouteCatalog:
         from .config import DEFAULT_LIMITS, QUALITY_CAPS
 
         caps_read: dict[str, set[str]] = {}
-        for task_group_id in TASK_GROUP_IDS:
+        for task_group_id in GENERATIVE_TASK_GROUP_IDS:
             for difficulty in DIFFICULTIES:
                 group, _cell = self.resolve_binding(preset_id, task_group_id, difficulty)
                 caps_read.setdefault(group.id, set()).update(
@@ -949,6 +996,72 @@ def _required_string(data: Mapping[str, Any], key: str, owner: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ModelRouteConfigError(f"{owner}.{key} must be a non-empty string")
     return value.strip()
+
+
+def _bound_groups(presets: Mapping[str, "Preset"], active_preset_id: str, *, generative: bool = False) -> set[str]:
+    """The model groups the active and the default preset bind (``generative``: not in the condensation cells)."""
+
+    return {
+        group_id
+        for preset_id in {"default", active_preset_id}
+        for (task_group_id, _difficulty), group_id in presets[preset_id].bindings.items()
+        if not (generative and task_group_id in CONDENSE_TASK_GROUPS)
+    }
+
+
+def _identity_bindings(preset: "Preset") -> dict[str, str]:
+    """A preset's bindings as the routing identity holds them: not the condensation cells (`CONDENSE_TASK_GROUPS`)."""
+
+    return {
+        f"{group}/{difficulty}": bound
+        for (group, difficulty), bound in sorted(preset.bindings.items())
+        if group not in CONDENSE_TASK_GROUPS
+    }
+
+
+def _without_literal(group_id: str, members: list[str]) -> tuple[list[str], bool]:
+    """A group's members without a last `LITERAL_MEMBER`, and whether it was there."""
+
+    ends_in_literal = members[-1] == LITERAL_MEMBER
+    if ends_in_literal:
+        members = members[:-1]
+    if LITERAL_MEMBER in members or (ends_in_literal and not members):
+        raise ModelRouteConfigError(
+            f"Model group {group_id!r}: {LITERAL_MEMBER!r} (the chat condensation's literal match) can only be the "
+            "last member, after at least one model"
+        )
+    return members, ends_in_literal
+
+
+def _check_condense_bindings(
+    presets: Mapping[str, "Preset"], model_groups: Mapping[str, ModelGroup], targets: Mapping[str, ExecutionTarget]
+) -> None:
+    """Decision models serve the Decisions task groups only, and only they do; the literal match ends only a
+    condensation cell's group (pins included), and no target takes its name."""
+
+    if LITERAL_MEMBER in targets:
+        raise ModelRouteConfigError(
+            f"target id {LITERAL_MEMBER!r} is reserved: a model group's last member {LITERAL_MEMBER!r} is the chat "
+            "condensation's literal match"
+        )
+    for preset in presets.values():
+        for (task_group_id, _difficulty), group_id in preset.bindings.items():
+            if model_groups[group_id].ends_in_literal and task_group_id not in CONDENSE_TASK_GROUPS:
+                raise ModelRouteConfigError(
+                    f"presets.{preset.id} binds {task_group_id} to {group_id!r}, which ends in {LITERAL_MEMBER!r}: "
+                    f"the literal match only ends a group bound for {', '.join(sorted(CONDENSE_TASK_GROUPS))}"
+                )
+            wants = task_group_id in DECISION_TASK_GROUPS
+            wrong = [
+                member for member in model_groups[group_id].target_ids
+                if (targets[member].backend == DECISIONS_BACKEND) != wants
+            ]
+            if wrong:
+                raise ModelRouteConfigError(
+                    f"presets.{preset.id} binds {task_group_id} to {group_id!r}, which holds "
+                    + ("models that are not decision models" if wants else "decision models")
+                    + f": {', '.join(wrong)} (decision models serve {CHAT_CONDENSE_DECISIONS} only, and only they do)"
+                )
 
 
 def load_model_routes(
@@ -1055,7 +1168,9 @@ def load_model_routes(
     declared_target_ids = frozenset(targets)
     for fact_id, fact in facts.items():
         declared = providers.get(fact.provider_tier)
-        if declared is None:
+        if fact.provider_kind in DECISION_KINDS:  # its own endpoint and key, maybe a tier's keys: no provider
+            pass
+        elif declared is None:
             if fact.provider_kind not in CUSTOM_PROVIDER_KINDS:
                 raise ModelRouteConfigError(
                     f"model_catalog {fact_id!r}: provider_kind="
@@ -1132,6 +1247,7 @@ def load_model_routes(
             raise ModelRouteConfigError(
                 f"Model group {group_id!r} contains duplicate targets"
             )
+        members, ends_in_literal = _without_literal(group_id, members)
         missing = [member for member in members if member not in targets]
         if missing:
             raise ModelRouteConfigError(
@@ -1177,10 +1293,7 @@ def load_model_routes(
                 "a fallback step -- give it a group of its own"
             )
         model_groups[group_id] = ModelGroup(
-            group_id,
-            tuple(members),
-            MappingProxyType(dict(raw_overrides)),
-        )
+            group_id, tuple(members), MappingProxyType(dict(raw_overrides)), ends_in_literal)
 
     task_groups: dict[str, TaskGroup] = {}
     raw_task_groups = _table(data, "task_groups")
@@ -1282,7 +1395,7 @@ def load_model_routes(
             # (§5.5 as amended by the 2026-08-11 fallback decision).
             missing_groups = [
                 group_id
-                for group_id in TASK_GROUP_IDS
+                for group_id in GENERATIVE_TASK_GROUP_IDS
                 if (group_id, "quality") not in bindings
             ]
             if missing_groups:
@@ -1394,14 +1507,11 @@ def load_model_routes(
         _RUNTIME_PREFERRED, targets, model_groups,
         declared_target_ids=declared_target_ids, source="--llm-model",
     )
-    # The test-target reachability check runs on the DECLARED composition,
-    # before any preferred pin overlays the bindings: the test endpoint is
-    # resolved directly from its target id (`routing/config.py`), never through
-    # the bound groups, so an exclusive pin covering every cell must not fail
-    # this composition-sanity check.
-    declared_group_ids = set(presets[active_preset_id].bindings.values()) | set(
-        presets["default"].bindings.values()
-    )
+    # The test-target reachability check runs on the DECLARED composition, before any preferred pin overlays the
+    # bindings: the test endpoint is resolved directly from its target id (`routing/config.py`), never through the
+    # bound groups, so an exclusive pin covering every cell must not fail this composition-sanity check. The
+    # condensation cells do not count: a group of theirs that holds the target says nothing about the correction's.
+    declared_group_ids = _bound_groups(presets, active_preset_id, generative=True)
     # Checking only the presets this run can actually use: a packaged preset
     # you never selected must not fail your config.
     reachable_targets = {
@@ -1425,12 +1535,14 @@ def load_model_routes(
                 presets[preset_id], runtime_preferred_map, config_preferred, model_groups
             )
 
+    _check_condense_bindings(presets, model_groups, targets)
+
     # What the active run can actually reach: the active preset's bindings and
     # the default preset's (per-cell fallback), pins included — these feed the
     # routing identity, so a changed pin invalidates stale resumes by design.
-    referenced_group_ids = set(presets[active_preset_id].bindings.values()) | set(
-        presets["default"].bindings.values()
-    )
+    # Not the condensation cells: the condensed chat records its own route, and
+    # a changed condensation pin must not reopen delivered correction windows.
+    referenced_group_ids = _bound_groups(presets, active_preset_id, generative=True)
     routing_target_ids = {
         target_id
         for group_id in referenced_group_ids
@@ -1508,12 +1620,7 @@ def load_model_routes(
             "presets": {
                 preset_id: {
                     "test_target": presets[preset_id].test_target_id,
-                    "bindings": {
-                        f"{group}/{difficulty}": bound
-                        for (group, difficulty), bound in sorted(
-                            presets[preset_id].bindings.items()
-                        )
-                    },
+                    "bindings": _identity_bindings(presets[preset_id]),
                     "thinking": {
                         f"{group}/{difficulty}": level
                         for (group, difficulty), level in sorted(

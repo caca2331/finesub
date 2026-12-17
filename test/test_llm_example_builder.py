@@ -567,7 +567,7 @@ def _example_blocks(name: str, grouped: bool, thresholds: Thresholds):
         yield spans, rows
 
 
-#: The three tiers' ratios (`docs/llm_harness_behavior.md`「合并门槛与任务的长度比例」), and the sets whose examples they render in.
+#: The three tiers' ratios (`docs/llm_harness_behavior/window-io-and-thresholds.md`「合并门槛与任务长度比例」), and the sets whose examples they render in.
 TIERS = (0.8, 1.0, 1.25)
 _SETS = (("capableC", False), ("capableC", True), ("basicA", False))
 

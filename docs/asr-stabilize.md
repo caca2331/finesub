@@ -147,7 +147,7 @@ very_low_energy 两条腿的实际误删形态是**时间轴坍缩/漂移的真�
 整段是「ありがとうございました」形状的 30 行（hina 29、onetonton 1），原判法删 7 行（0.6B）/ 9 行（1.7B），现判法 0 / 0；本机全部带证据产物里走证据腿的
 79 段套话形状段，原判法删 51、现判法删 25，多留的 26 段里 15 段 MAI2 证实有真话（9 段就是这句套话），另 11 段 Qwen 只听到语气词或笑声
 （有 MAI2 的 4 段里 3 段那里没有这句话，是现判法放过的幻觉）。不在这次回放里的同类代价：下文英文套话一节壁炉那份回退产物，接进英文套话时重跑过一次裁判
-（读数在 [`bench-baselines.md`](bench-baselines.md)「17.6c 修复：英文套话接进证据腿」的表里，「裁判回答『什么都没听到』」那行），送检的 80 段有 6 段被 Qwen 听成中文语气词，原判法删、现判法留。
+（读数在 [`experiments/bench-baselines.md`](experiments/bench-baselines.md)「17.6c 修复：英文套话接进证据腿」的表里，「裁判回答『什么都没听到』」那行），送检的 80 段有 6 段被 Qwen 听成中文语气词，原判法删、现判法留。
 
 ⚠ **因 Qwen 听到别的话而留下的套话段，产物里没有标签**，优化这套读法的分支要自己筛：整段是套话形状（`_closing_phrase_of` 非空）、
 语速腿没触发、`qwen_verify` 的文字非空却不含这句套话。`第二模型否决` 不覆盖它们，也不该覆盖——没有证据时套话段本来就保留，
@@ -268,7 +268,7 @@ profile 0 的删除阶梯与[时间轴格式契约](#时间轴格式契约2026-0
 
 ### 开关
 
-`--squeeze-repair`、`--gap-fill` 与 `--row-fill`，各 `auto | on | off`；前两个默认 `auto`，`--row-fill` 默认 `off`（用户向说明在 `docs/manual/tuning.md`）。stage 只在 stable 这一步真要跑时构造回调
+`--squeeze-repair`、`--gap-fill` 与 `--row-fill`，各 `auto | on | off`；前两个默认 `auto`，`--row-fill` 默认 `off`（用户向说明在 `docs/manual/guide/tuning.md`）。stage 只在 stable 这一步真要跑时构造回调
 （`stages._recall_repair`）：Whisper 的设备照 ASR 那一步的问法（`resolve_asr_device`，CTranslate2 回答、受 `--gpu-tier` 管），Qwen 由它推出
 （`tail_verify_device`），因为 stable 可能复用别的运行留下的 aligned，拿不到 ASR 那一步解析过的设备。
 

@@ -21,6 +21,7 @@ from ....speech.joint import voices
 from ....subtitles.stable_rows import read_rows
 from ...chunking import SubtitleWindow, load_product_segments
 from ...knowledge.base import append_task_artifact
+from ...side_tracks.tracks import SideTracks
 from ...token_budget import TokenCounter
 from .prompt import candidates, label_source, rows_of
 from .roster import roster_entries
@@ -28,6 +29,7 @@ from .run import (
     JudgeInputs,
     JudgeReport,
     entities_of,
+    folds_merges,
     judge_group,
     run_speaker_judge,
     speakers_of,
@@ -36,6 +38,7 @@ from .run import (
     vocal_audio_for,
 )
 from .windows import split_windows
+from ..three_pass import source_language
 
 #: The title when the request carries no description and the output has no name.
 UNTITLED = "（未提供标题）"
@@ -64,7 +67,7 @@ def audio_route_usable(difficulty: str) -> bool:
         return True
 
 
-#: What a judge that hears is told (owner 2026-11-15; the readings in docs/llm_design_notes.md「说话人裁判默认纯文本的
+#: What a judge that hears is told (owner 2026-11-15; the readings in docs/ledgers/llm_design_notes.md「说话人裁判默认纯文本的
 #: 决策记录」).
 AUDIO_JUDGE_NOTE = "带音频的说话人裁判（--diarize judge-audio）不一定比纯文本好，有时更差；一般用默认的 judge-text 就够"
 
@@ -107,13 +110,16 @@ def _limits(media: str, difficulty: str) -> Any:
 
 def judge_task(request: Any, correction_windows: Sequence[SubtitleWindow], context_pack: Any, *,
                client: Any, artifact_dir: Path, task_id: str, knowledge_root: Any, fallback_title: str,
-               warn: Any, counter: TokenCounter | None = None, shape: str | None = None) -> JudgeReport:
+               warn: Any, counter: TokenCounter | None = None, shape: str | None = None,
+               merge_step: bool = True) -> JudgeReport:
+    """The judge on a task's rows (`run_speaker_judge`) and its report among the task's artifacts.
+    ``merge_step=False``: no merge step (a finished task judged again, `run_speaker_judge`)."""
     if context_pack is not None:
         # A pack read back from disk (a resumed task, `--context-file`) has no source order, and a chunked one needs
         # it to place each window in its chunk; the same binding the correction stage does.
-        context_pack = context_pack.with_source_order(
-            [segment.id for segment in load_product_segments(request.stable_json)[0]])
+        context_pack = context_pack.with_source_order(load_product_segments(request.stable_json)[1].reading_order())
     media = judge_media(request, warn)
+    side = _media_tracks(correction_windows)
     inputs = judge_inputs(request, context_pack, knowledge_root=knowledge_root, fallback_title=fallback_title)
     if label_source(rows_of(read_rows(request.stable_json))) == "cloud":
         inputs = replace(inputs, voices=voices.ensure(request.stable_json, request.audio_path, warn=warn))
@@ -122,13 +128,15 @@ def judge_task(request: Any, correction_windows: Sequence[SubtitleWindow], conte
         client=client, inputs=inputs,
         media=media, audio=judge_audio(request, media, warn), task_artifact_dir=artifact_dir, task_id=task_id,
         parallel=request.parallel_windows, warn=warn, limits=_limits(media, request.profile.difficulty),
-        counter=counter, shape=shape)
+        counter=counter, shape=shape, side_tracks=side,
+        source_language=source_language(request.stable_json) if side is not None and side.media_heard else None,
+        length_scale=correction_windows[0].length_scale if correction_windows else None, merge_step=merge_step)
     judged = sidecar.read_judgments(request.stable_json, warn=warn)
     shaped = sidecar.read_acts(request.stable_json, shape=shape, warn=warn) if shape else None
     append_task_artifact(artifact_dir, kind="speaker_judge_report", task_id=task_id, payload={
         **asdict(report),
         "moved": len(judged.moved) if judged else 0,
-        "new_tracks": new_tracks_of(judged),
+        "new_tracks": new_tracks_of(judged, read_rows(request.stable_json)),
         **({"merged": [asdict(merge) for merge in judged.merges]} if judged and judged.merges else {}),
         **({"merge_refused": [{"a": a, "b": b, "why": why} for a, b, why in judged.refused]}
            if judged and judged.refused else {}),
@@ -136,6 +144,12 @@ def judge_task(request: Any, correction_windows: Sequence[SubtitleWindow], conte
                                      for act in sidecar.ACTS},
             "dropped": [{"row": row, "why": why} for row, why in shaped.dropped.items()],
             "without_pass1": sorted(shaped.missing_windows)} if shaped is not None else {}),
+        **({"line_merges": len(judged.line_merges), "cue_splits": sum(map(len, judged.cue_splits.values())),
+            "merges_unread": report.merges_unread} if judged is not None and merge_step
+           and folds_merges(rows_of(read_rows(request.stable_json)), bool(shape))
+           else {}),
+        **({"cats": {cat: sum(1 for value in judged.cats.values() if value == cat) for cat in sidecar.CATS}}
+           if judged is not None and side is not None and side.media_heard else {}),
         **({"fills": len(judged.fills) if judged else 0, "inserts": len(judged.inserts) if judged else 0,
             "deferred": sum(1 for insert in judged.inserts if insert.shown is None) if judged else 0}
            if shape == sidecar.SHAPE_TRACKED and media == "audio" else {}),
@@ -145,14 +159,26 @@ def judge_task(request: Any, correction_windows: Sequence[SubtitleWindow], conte
     return report
 
 
-def new_tracks_of(judged: Any) -> list[str]:
-    """The tracks the judge opened that some line leads: a track only a deferred inserted line would open is
-    not listed, as no subtitle is on it yet."""
+def _media_tracks(correction_windows: Sequence[SubtitleWindow]) -> SideTracks | None:
+    """The task's media tracks, what the judge reads (a chat track is not; plan phase 4a), or None."""
+    tracks = correction_windows[0].side_tracks if correction_windows else None
+    return tracks.media_only() if tracks is not None else None
+
+
+def new_tracks_of(judged: Any, segments: Sequence[Any]) -> list[str]:
+    """The tracks the judge opened that some line leads, as the products show them (`Product.track_labels`, so the
+    report reads like the `spk` column): a track only a deferred inserted line would open is not listed, as no
+    subtitle is on it yet, nor one merged into another track."""
     if not judged:
         return []
+    from ....speech.diarization.product import product
+
     used = {*judged.moved.values(), *(track for _at, track in judged.halves.values()),
+            *(track for seams in judged.cue_splits.values() for _seam, track in seams if track is not None),
             *(insert.track for insert in judged.inserts if insert.shown is not None)}
-    return [f"s{track}" for track in judged.new_tracks if track in used]
+    labels = product(segments, judged).track_labels()
+    return [labels[track] for track in judged.new_tracks
+            if track in used and track not in judged.merged and track in labels]
 
 
 def preview_task(request: Any, correction_windows: Sequence[SubtitleWindow], *, knowledge_root: Any,
@@ -163,6 +189,7 @@ def preview_task(request: Any, correction_windows: Sequence[SubtitleWindow], *, 
     segments = read_rows(request.stable_json)
     rows = rows_of(segments)
     windows = split_windows([row.id for row in rows], correction_windows)
+    side = _media_tracks(correction_windows)
     if not windows or not sidecar.judgeable(segments):
         return {"speaker_judge": {"windows": 0, "skipped": "no usable speaker labels"}}
     inputs = judge_inputs(request, None, knowledge_root=knowledge_root, fallback_title=fallback_title)
@@ -173,7 +200,8 @@ def preview_task(request: Any, correction_windows: Sequence[SubtitleWindow], *, 
     for index, window in enumerate(windows):
         # each window with no earlier verdicts, the person table only the candidates, numbered where it stands
         built = unit_prompt(rows, window, inputs, tracks=tracks, carried=(), heard=request.speaker_judge == "audio",
-                            shape=shape is not None, correct_only=request.profile.correct_only, segment=index + 1)
+                            shape=shape is not None, correct_only=request.profile.correct_only, segment=index + 1,
+                            side=side if side is not None and side.media_heard else None)
         system, user, layout = built.system, built.user, built.layout
         tokens += counter.count_text(system) + counter.count_text(user)
         if layout is not None:

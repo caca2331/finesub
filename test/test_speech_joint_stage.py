@@ -38,6 +38,31 @@ def test_units_keep_a_latin_word_or_number_inside_cjk_text_whole():
         "第", "一", "个", "bug。", "拿", "20", "分，", "3.5", "倍", "Hide", "Together"]
 
 
+def test_an_email_with_an_apostrophe_is_one_unit():
+    assert L.units_of("联系o'connor@example.com。") == ["联", "系", "o'connor@example.com。"]
+
+
+def test_units_keep_an_accented_word_an_email_and_a_url_whole():
+    assert L.units_of("我喝了café的naïve咖啡") == ["我", "喝", "了", "café", "的", "naïve", "咖", "啡"]
+    assert L.units_of("邮箱foo.bar@example.com，网址https://example.com/a?b=1。见www.x.org/p）好") == [
+        "邮", "箱", "foo.bar@example.com，", "网", "址", "https://example.com/a?b=1。", "见", "www.x.org/p）", "好"]
+
+
+def test_pieces_of_plain_ascii_and_plain_cjk_are_as_before():
+    """The accent/e-mail/URL widening (2026-12) changes nothing for text without them."""
+    import re
+
+    before = re.compile(r"[A-Za-z0-9]+(?:['.\-][A-Za-z0-9]+)*|.", re.S)
+    for text in ("rock'n'roll 3.8 non-heinous U.S. jstv.com A-1 (ok) 1,000 10:30 #tag",
+                 "第一个bug。拿20分，3.5倍", "出てギミクが作用する。斜め45度、OK？", "「長夜月」・ー《原神》"):
+        assert L._PIECE.findall(text) == before.findall(text)
+
+
+# The next two tests pin nagisa's split word by word ("ギミク" is out of its vocabulary), as x86 gives it. nagisa is
+# a BiLSTM, and CI's macOS job runs it on Apple Silicon: a word split differently there is float jitter, noise rather
+# than a defect (owner 2026-12-07). If that job goes red here alone, loosen the assertion to what jitter cannot move
+# (the groups spell the text, a particle stays with its word, as the te-form test below does) and note the
+# difference here; `L.groups` stays as it is.
 def test_japanese_words_split_by_nagisa_and_spell_the_text():
     pytest.importorskip("nagisa")
     ja = "出てギミクが作用する。斜め45度、OK？"
@@ -128,8 +153,8 @@ def _talk(speaker, start, n, step=0.35):
     return [unit(start + k * step, start + k * step + 0.3, f"{speaker}{start:g}.{k}", speaker) for k in range(n)]
 
 
-def test_35t_turns_each_run_their_own_dp_and_overlap_rather_than_interleave():
-    # 35t's output order: A's long turn, then B's backchannel that was said during it, then A again.
+def test_gemini_turns_each_run_their_own_dp_and_overlap_rather_than_interleave():
+    # Gemini's output order: A's long turn, then B's backchannel that was said during it, then A again.
     a, b, a2 = _talk("A", 0.0, 30), _talk("B", 3.0, 2), _talk("A", 12.0, 8)
     lines, _vad = L.word_lines(a + b + a2, duration=20, params=PARAMS, language="en", per_turn=True)
     turn_of = {u["text"]: k for k, turn in enumerate((a, b, a2)) for u in turn}
@@ -233,8 +258,8 @@ def test_mai2_and_scribe_lines_are_widened_and_chinese_takes_clause_evidence(clo
     real = L.widened
     monkeypatch.setattr(L, "widened", lambda lines, **kw: seen.append(len(lines)) or real(lines, **kw))
     records = {}
-    for backend, language in (("mai2", "en"), ("gemini-35t", "en"), ("scribe", "en"), ("scribe", "zh"),
-                              ("mai2", "zh"), ("gemini-35t", "zh")):
+    for backend, language in (("mai2", "en"), ("gemini-transcribe", "en"), ("scribe", "en"), ("scribe", "zh"),
+                              ("mai2", "zh"), ("gemini-transcribe", "zh")):
         paths = run_pipeline(cloud_source, output_path=tmp_path / f"{backend}-{language}" / "talk.srt",
                              stage="raw-srt", asr=backend, language=language)
         aligned = json.loads(paths.aligned_json.read_text(encoding="utf-8"))
@@ -246,9 +271,9 @@ def test_mai2_and_scribe_lines_are_widened_and_chinese_takes_clause_evidence(clo
     assert len(seen) == 4
     assert records["mai2", "en"]["edge_pad"] == [L.MAI2_EDGE_PAD, L.MAI2_EDGE_PAD]
     assert records["scribe", "en"]["edge_pad"] == [scribe.START_PAD, 0.0]
-    assert "edge_pad" not in records["gemini-35t", "en"]
+    assert "edge_pad" not in records["gemini-transcribe", "en"]
     assert all(record["sentence_boundary_model"] for record in records.values())
-    for backend in ("mai2", "gemini-35t", "scribe"):
+    for backend in ("mai2", "gemini-transcribe", "scribe"):
         assert records[backend, "zh"]["clause_bonus"] == L.CLAUSE_BONUS and "clause_bonus" not in records[backend, "en"]
 
 
@@ -287,6 +312,82 @@ def test_the_sentence_boundary_model_is_tried_once_and_a_failure_builds_the_line
     monkeypatch.setattr(sbd, "_FAILED", None)  # the developer's switch: no load at all, no warning
     monkeypatch.setenv(sbd.OFF_ENV, "off")
     assert sbd.loaded() is None and len(tries) == 1 and len(warned) == 1
+
+
+def test_the_run_sidecar_counts_this_runs_requests_even_when_the_stage_fails(cloud_source, tmp_path, monkeypatch):
+    """`cloud_asr` in `<stem>-metadata.json`: what went out through the task's caches this run
+    (`cache.take_tally`), by cache directory, written whether the stage finished or not; the next run's replaces
+    it."""
+    from finesub.run_metadata import load_run_metadata
+    from finesub.speech.joint.cache import CallCache
+    from finesub.stages import run_pipeline
+
+    cloud_source, _calls = cloud_source
+    fail = [True]
+
+    def transcribe(backend, source, *, cache_root, duration, **_):
+        main, repair = CallCache(cache_root, backend, identity={}), CallCache(cache_root, f"{backend}-repair", identity={})
+        main.fetch("w-0.0-8.0", lambda: {"words": []}, seconds=duration)
+        try:
+            repair.fetch("r-1.0-2.0", lambda: (_ for _ in ()).throw(RuntimeError("HTTP 500")), seconds=1.0)
+        except RuntimeError:
+            pass  # a repair gives up on its spot
+        if fail[0]:
+            raise RuntimeError("the next window's key has no day left")
+        return Transcript(backend, "fake-model", duration, "word", turns_from_units([Unit(0.5, 0.9, "word.", "A")])), {}
+
+    monkeypatch.setattr(joint_stage, "transcribe", transcribe)
+    output = tmp_path / "out" / "talk.srt"
+    with pytest.raises(RuntimeError, match="no day left"):
+        run_pipeline(cloud_source, output_path=output, stage="raw-srt", asr="mai2", language="en")
+    sidecar = output.with_name("talk-metadata.json")
+    first = load_run_metadata(sidecar)["cloud_asr"]
+    assert first["backend"] == "mai2" and first["calls"] == [
+        {"directory": "mai2", "audio_sec": 8.0, "sent": 1}, {"directory": "mai2-repair", "failed": 1}]
+    fail[0] = False
+    run_pipeline(cloud_source, output_path=output, stage="raw-srt", asr="mai2", language="en")
+    second = load_run_metadata(sidecar)["cloud_asr"]
+    assert second["at"] > first["at"] and second["run"] != first["run"]  # another run: replaced, not added
+    assert second["calls"] == [{"directory": "mai2", "cached": 1}, {"directory": "mai2-repair", "failed": 1}]
+    # a run that skips the stage leaves the sidecar as it was; telemetry reads it only when `at` is this run's
+    run_pipeline(cloud_source, output_path=output, stage="raw-srt", asr="mai2", language="en")
+    assert load_run_metadata(sidecar)["cloud_asr"] == second
+    # a run that reuses `-aligned.json` reaches the stage but asks nothing: it writes nothing either
+    output.with_name("talk-stable.json").unlink()
+    run_pipeline(cloud_source, output_path=output, stage="raw-srt", asr="mai2", language="en")
+    assert load_run_metadata(sidecar)["cloud_asr"] == second
+
+
+def test_a_batch_retry_adds_to_the_first_tries_cloud_counts(cloud_source, tmp_path, monkeypatch):
+    """The batch retries a failed item within the same run (`scheduler` `retry_failed`): the item's start on the
+    process clock names that run, so the retry's counts add to the first try's instead of replacing them."""
+    from finesub.run_metadata import load_run_metadata
+    from finesub.speech.joint.cache import CallCache
+    from finesub.stages import run_pipeline
+
+    cloud_source, _calls = cloud_source
+    tries = []
+
+    def transcribe(backend, source, *, cache_root, duration, **_):
+        cache = CallCache(cache_root, backend, identity={})
+        cache.fetch("w-0.0-4.0", lambda: {"words": []}, seconds=4.0)
+        tries.append(1)
+        if len(tries) == 1:
+            cache.fetch("w-4.0-8.0", lambda: (_ for _ in ()).throw(RuntimeError("HTTP 503")), seconds=4.0)
+        cache.fetch("w-4.0-8.0", lambda: {"words": []}, seconds=4.0)
+        return Transcript(backend, "fake-model", duration, "word", turns_from_units([Unit(0.5, 0.9, "word.", "A")])), {}
+
+    monkeypatch.setattr(joint_stage, "transcribe", transcribe)
+    output = tmp_path / "out" / "talk.srt"
+    for _ in range(2):
+        try:
+            run_pipeline(cloud_source, output_path=output, stage="raw-srt", asr="mai2", language="en",
+                         _run_started_monotonic=123.5)
+        except RuntimeError:
+            pass
+    cloud = load_run_metadata(output.with_name("talk-metadata.json"))["cloud_asr"]
+    assert cloud["run"] == 123.5
+    assert cloud["calls"] == [{"directory": "mai2", "audio_sec": 8.0, "cached": 1, "failed": 1, "sent": 2}]
 
 
 def test_moss_lines_never_span_two_merged_segments():
@@ -335,6 +436,24 @@ def test_warp_puts_the_sentence_end_at_the_pause():
     out = T.warp(SEGMENT, [(10.2, 12.6), (13.9, 15.8)])
     full_stop = next(k for k, u in enumerate(out) if u["text"].endswith("。"))
     assert out[full_stop]["end"] <= 12.6 and out[full_stop + 1]["start"] >= 13.9
+
+
+@pytest.mark.parametrize("last_run, end", [
+    ((13.9, 16.4), 16.0),  # Silero hears speech up to the segment end (and past it): the end stays
+    ((13.9, 16.0), 16.0),  # ... up to exactly the end
+    ((13.9, 15.8), 15.8 - T.OFF_LAG),  # speech stops before the end: the off edge moves back
+    ((13.9, 15.95), 15.95 - T.OFF_LAG),  # ... even when it stops within OFF_LAG of the end
+], ids=["past-end", "to-end", "before-end", "just-before-end"])
+def test_warp_moves_the_segment_end_back_only_when_silero_stops_before_it(last_run, end):
+    out = T.warp(SEGMENT, [(10.2, 12.6), last_run])
+    full_stop = next(k for k, u in enumerate(out) if u["text"].endswith("。"))
+    assert out[-1]["end"] == pytest.approx(end)
+    assert out[full_stop]["end"] == pytest.approx(12.6 - T.OFF_LAG)  # a run end inside the segment always does
+
+
+def test_warp_moves_the_end_back_when_the_run_reaching_it_is_a_dropped_blip():
+    out = T.warp(SEGMENT, [(10.2, 15.5), (16.0 - T.EDGE_BLIP / 2, 16.0)])
+    assert out[-1]["end"] == pytest.approx(15.5 - T.OFF_LAG)
 
 
 def test_warp_interpolates_when_too_little_of_the_segment_is_heard():
@@ -570,9 +689,9 @@ def test_a_cloud_tasks_speaker_ass_shows_two_people_at_once(tmp_path):
     write_joint_rows(stable, backend="moss-pro", model="m")
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="ass", empty_cues=False, announce=lambda *a, **k: None)
     ass = (tmp_path / "x-speakers" / "x-speakers.ass").read_text(encoding="utf-8")
-    assert "Style: speaker0," in ass and "Style: speaker1," in ass
-    assert "Dialogue: 0,0:00:00.00,0:00:10.00,speaker0," in ass
-    assert "Dialogue: 0,0:00:02.00,0:00:03.00,speaker1," in ass
+    assert "Style: s1," in ass and "Style: s2," in ass
+    assert "Dialogue: 0,0:00:00.00,0:00:10.00,s1," in ass
+    assert "Dialogue: 0,0:00:02.00,0:00:03.00,s2," in ass
 
 
 # --- the pipeline's cloud branch -----------------------------------------------------------------------------
@@ -684,7 +803,7 @@ def test_the_aligner_is_only_a_note_for_another_backend(cloud_source, tmp_path, 
     output = tmp_path / "out" / "talk.srt"
     for _ in range(2):  # on the run that makes the aligned and on a resumed one
         run_pipeline(cloud_source, output_path=output, stage="raw-srt", asr="mai2", language="en", asr_aligner="on")
-        assert "--asr-aligner only applies to moss-pro, moss-local and gemini-35t" in capsys.readouterr().err
+        assert "--asr-aligner only applies to moss-pro, moss-local, qwen-asr and gemini-transcribe" in capsys.readouterr().err
 
 
 def test_the_repair_level_reaches_the_backend_and_only_a_repairing_run_records_it(cloud_source, tmp_path, monkeypatch):
@@ -700,11 +819,41 @@ def test_the_repair_level_reaches_the_backend_and_only_a_repairing_run_records_i
     monkeypatch.setattr(joint_stage, "transcribe", transcribe)
     records = []
     for name, repair in (("a", None), ("b", "off")):
-        paths = run_pipeline(cloud_source, output_path=tmp_path / name / "talk.srt", stage="raw-srt", asr="gemini-35t",
+        paths = run_pipeline(cloud_source, output_path=tmp_path / name / "talk.srt", stage="raw-srt", asr="gemini-transcribe",
                              language="en", asr_repair=repair)
         records.append(json.loads(paths.aligned_json.read_text(encoding="utf-8"))["metadata"][joint_stage.METADATA_KEY])
     assert seen == ["on", "off"]
     assert records[0]["repair"] == "on" and "repair" not in records[1]
+
+
+def test_song_rescue_reaches_the_backend_and_off_or_unavailable_is_recorded(cloud_source, tmp_path, monkeypatch):
+    from finesub.speech.joint import singing
+    from finesub.stages import run_pipeline
+
+    cloud_source, _calls = cloud_source
+    fake, seen = joint_stage.transcribe, []
+
+    def transcribe(backend, source, **kwargs):
+        seen.append(kwargs["song"])
+        return fake(backend, source, **kwargs)
+
+    monkeypatch.setattr(joint_stage, "transcribe", transcribe)
+    records = []
+    for name, song, failed in (("a", None, None), ("b", "off", None), ("c", "on", "no route")):
+        monkeypatch.setattr(singing, "_FAILED", failed)
+        paths = run_pipeline(cloud_source, output_path=tmp_path / name / "talk.srt", stage="raw-srt", asr="mai2",
+                             language="en", song_rescue=song)
+        records.append(json.loads(paths.aligned_json.read_text(encoding="utf-8"))["metadata"][joint_stage.METADATA_KEY])
+    assert seen == [True, False, True]
+    assert [r.get("song_rescue") for r in records] == [None, "off", "unavailable"]
+    with pytest.raises(ValueError, match="--song-rescue must be one of"):
+        run_pipeline(cloud_source, output_path=tmp_path / "d" / "talk.srt", stage="raw-srt", asr="mai2",
+                     language="en", song_rescue="yes")
+
+
+def test_the_repair_level_is_recorded_for_the_backends_it_does_something_on():
+    assert [b for b in ("moss-local", "moss-pro", "qwen-asr", "gemini-transcribe", "mai2", "scribe")
+            if joint_stage.repairs(b)] == ["qwen-asr", "gemini-transcribe", "mai2", "scribe"]
 
 
 def test_local_products_under_a_cloud_request_say_so(tmp_path, capsys):
@@ -745,20 +894,20 @@ def test_upload_notice_is_one_reporter_warning_before_the_first_call(monkeypatch
 
 
 def test_no_key_means_no_upload_notice_and_no_request_recorded(monkeypatch):
-    """MAI2, 35t and Live read their key inside the call: a missing key fails before anything is announced, so a
+    """MAI2, Gemini and Live read their key inside the call: a missing key fails before anything is announced, so a
     task the cache served but whose repair found no key does not say its audio left, nor record `api`."""
     from finesub import api_keys
-    from finesub.speech.joint import gemini35t
+    from finesub.speech.joint import gemini_transcribe
     from finesub.speech.joint.live import Live, LiveError
 
     warned = []
     monkeypatch.setattr(joint_stage, "current_reporter", lambda: WarningCodeRecorder(warned))
     monkeypatch.setattr(api_keys, "read_dotenv", lambda *a, **k: {})
-    for backend in ("mai2", "gemini-35t"):
+    for backend in ("mai2", "gemini-transcribe"):
         monkeypatch.delenv(joint_stage.AZURE_ENDPOINT_ENV, raising=False)
         uploads = joint_stage._Uploads(backend)
         callers = {"mai2": [joint_stage._Mai2Bill(60.0, "on", uploads(lambda: None))],
-                   "gemini-35t": [gemini35t.Caller(entries=[], announce=uploads(lambda: None)),
+                   "gemini-transcribe": [gemini_transcribe.Caller(entries=[], announce=uploads(lambda: None)),
                                   Live(entries=[], announce=uploads(lambda: None))]}[backend]
         for caller in callers:
             with pytest.raises((joint_stage.JointAsrError, LiveError, RuntimeError)):
@@ -773,12 +922,12 @@ def test_no_key_means_no_upload_notice_and_no_request_recorded(monkeypatch):
 
 def test_the_aligner_modes_choose_the_device_and_whether_whisper_re_times(monkeypatch):
     """Owner 2026-11-20: `auto` aligns on the GPU or else the CPU, and on a GPU adds Whisper except in English;
-    `on` adds Whisper in English too; Whisper only for the MOSS segments, never 35t's repairs, never on the CPU."""
+    `on` adds Whisper in English too; Whisper only for the segment backends (MOSS, Qwen), never Gemini's repairs, never on the CPU."""
     import importlib.util
 
     from finesub.speech.joint.stage import AlignerUse
 
-    backends = ("moss-local", "moss-pro", "gemini-35t", "mai2", "scribe")
+    backends = ("moss-local", "moss-pro", "qwen-asr", "gemini-transcribe", "mai2", "scribe")
     gpu = []
     monkeypatch.setattr(joint_stage, "gpu_allowed", lambda tier, device: gpu.append((tier, device)) or bool(gpu_on))
     real = importlib.util.find_spec
@@ -789,7 +938,8 @@ def test_the_aligner_modes_choose_the_device_and_whether_whisper_re_times(monkey
     use = joint_stage.uses_aligner
     cuda_ja, cuda_on = AlignerUse("cuda", whisper=True), AlignerUse("cuda", whisper=True, english=True)
     gpu_on = False  # no usable card: the aligner asks for CUDA and `resolve_device` says it runs on the CPU
-    assert [use("auto", b, "ja") for b in backends] == [cuda_ja, AlignerUse("cuda"), AlignerUse("cuda"), None, None]
+    assert [use("auto", b, "ja") for b in backends] == [cuda_ja, AlignerUse("cuda"), AlignerUse("cuda"), AlignerUse("cuda"),
+                                                              None, None]
     assert use("auto", "moss-pro", "ja", device="cpu") == AlignerUse("cpu")  # asked for the CPU: quietly there
     assert use("auto", "moss-pro", "ja", gpu_tier="cpu") == AlignerUse("cpu")
     # an Intel card: the aligner asks for it, and its xpu branch says it runs on the CPU (`cpu-fallback`)
@@ -798,12 +948,12 @@ def test_the_aligner_modes_choose_the_device_and_whether_whisper_re_times(monkey
     assert use("on", "moss-pro", "en") == AlignerUse("cuda")  # no Whisper without a card, even under `on`
     gpu_on = True
     assert [use("auto", b, "ja", gpu_tier="standard", device="cuda") for b in backends] == [
-        cuda_ja, cuda_ja, AlignerUse("cuda"), None, None]
+        cuda_ja, cuda_ja, cuda_ja, AlignerUse("cuda"), None, None]
     assert ("standard", "cuda") in gpu
     assert use("auto", "moss-pro", "en") == AlignerUse("cuda")  # English: the aligner alone is closer
     assert use("auto", "moss-pro", None) == cuda_ja  # Whisper detects each segment's language, skips English
     assert use("on", "moss-pro", "en") == cuda_on
-    assert [use("on", b, "ja") for b in backends] == [cuda_on, cuda_on, AlignerUse("cuda"), None, None]
+    assert [use("on", b, "ja") for b in backends] == [cuda_on, cuda_on, cuda_on, AlignerUse("cuda"), None, None]
     assert use("auto", "moss-pro", "th") is None  # not one of the aligner's languages
     assert use("on", "moss-local", "th") == cuda_on
     assert use("off", "moss-local", "ja") is None
@@ -943,10 +1093,114 @@ def test_mai2_without_a_route_keeps_the_route_its_cache_was_made_with(tmp_path, 
     monkeypatch.setattr(api_keys, "read_dotenv", lambda *a, **k: {})
     monkeypatch.delenv(joint_stage.AZURE_ENDPOINT_ENV, raising=False)
     monkeypatch.setattr(mai2, "transcribe", lambda src, *, via, **_: seen.append(via) or "t")
-    args = dict(language="ja", duration=8.0, repair="on", aligner=None)
+    args = dict(language="ja", duration=8.0, repair="on", aligner=None, song=True)
     joint_stage.transcribe("mai2", source, cache_root=tmp_path / "a", **args)
     (tmp_path / "b" / "mai2").mkdir(parents=True)
     (tmp_path / "b" / "mai2" / "identity.json").write_text(
         json.dumps({"audio": audio_fingerprint(source), "via": "azure"}), encoding="utf-8")
     joint_stage.transcribe("mai2", source, cache_root=tmp_path / "b", **args)
     assert seen == ["vercel", "azure"]
+
+
+def test_mai2_records_the_route_and_model_its_cached_answers_were_made_with(tmp_path, monkeypatch):
+    """A cache made on Azure with MAI-Transcribe-2 is served as it is even with a Vercel key configured: the metadata
+    names Azure and MAI-Transcribe-2, not the route a request would take now."""
+    from finesub import api_keys
+    from finesub.speech.joint import mai2
+    from finesub.speech.joint.cache import audio_fingerprint
+
+    source = tmp_path / "talk.wav"
+    source.write_bytes(b"x" * 100)
+    monkeypatch.setattr(api_keys, "read_dotenv", lambda *a, **k: {"FINESUB_KEY_VERCEL_STT": "sp:vck"})
+    monkeypatch.setattr(mai2, "transcribe", lambda src, **_: "t")
+    args = dict(language="ja", duration=8.0, repair="on", aligner=None, song=True)
+    assert joint_stage.transcribe("mai2", source, cache_root=tmp_path / "a", **args)[1] == {"via": "vercel"}
+    (tmp_path / "b" / "mai2").mkdir(parents=True)
+    (tmp_path / "b" / "mai2" / "identity.json").write_text(json.dumps(
+        {"audio": audio_fingerprint(source), "via": "azure", "model": "mai-transcribe-2"}), encoding="utf-8")
+    assert joint_stage.transcribe("mai2", source, cache_root=tmp_path / "b", **args)[1] == {
+        "via": "azure", "model": "mai-transcribe-2"}
+    # another task's cache read offline (`--asr-transcript <dir>`): its identity's; a transcript file: no route
+    assert joint_stage.transcribe("mai2", source, cache_root=tmp_path / "b", offline=True, **args)[1] == {
+        "via": "azure", "model": "mai-transcribe-2"}
+    assert joint_stage.transcribe("mai2", source, cache_root=tmp_path / "b", answer={}, **args)[1] == {}
+
+
+def test_qwen_gets_a_qwen_audio_3_0_fallback_with_its_own_refusals_and_no_second_estimate(tmp_path, monkeypatch):
+    from finesub.speech.joint import qwen
+
+    got = {}
+    monkeypatch.setattr(qwen, "transcribe", lambda source, **kw: got.update(kw) or "t")
+    assert joint_stage.transcribe("qwen-asr", tmp_path / "a.wav", cache_root=tmp_path, language="ja", duration=60.0,
+                                  repair="on", aligner=None, song=True)[0] == "t"
+    caller, fallback = got["caller"], got["fallback"]
+    assert (caller.model, fallback.model) == (qwen.MODEL, qwen.FALLBACK_MODEL)
+    assert caller.refused is qwen.REFUSED and fallback.refused is qwen.FALLBACK_REFUSED
+    estimates = []
+    monkeypatch.setattr(qwen, "print_estimate", lambda *a: estimates.append(a))
+    fallback.on_first()
+    caller.on_first()
+    assert estimates == [(60.0, "on")]  # only the 3.1 caller says the bill
+
+
+@pytest.mark.parametrize("overlap_cue", [True, False])
+def test_a_joint_task_joins_one_person_around_an_interjection(cloud_source, tmp_path, monkeypatch,
+                                                               overlap_cue):
+    """`--asr-overlap-cue` on a word backend's own lines, as on the aligner's: the cue records its pieces."""
+    source, _ = cloud_source
+    words = [Unit(0.5, 0.9, "そう", "A"), Unit(0.95, 1.4, "なんだ", "A"), Unit(1.45, 2.0, "けど", "A"),
+             Unit(2.05, 2.35, "うん", "B"), Unit(2.4, 2.9, "それで", "A"), Unit(2.95, 3.4, "ね", "A")]
+    monkeypatch.setattr(joint_stage, "transcribe", lambda backend, *a, **k: (
+        Transcript(backend, "fake-model", 8.0, "word", turns_from_units(words)), {}))
+    out = joint_stage.run(source, backend="scribe", output_path=tmp_path / "a-aligned.json",
+                          cache_root=tmp_path / "c", language="ja", overlap_cue=overlap_cue)
+    aligned = json.loads(out.read_text(encoding="utf-8"))
+    lines = aligned["segments"]
+    assert aligned["metadata"][joint_stage.METADATA_KEY]["overlap_cues"] == int(overlap_cue)
+    if not overlap_cue:
+        assert [x[L.LINE_SPEAKER] for x in lines] == ["A", "B", "A"] and all(L.CUE_PIECES not in x for x in lines)
+        return
+    cue = next(x for x in lines if x[L.LINE_SPEAKER] == "A")
+    assert cue["text"] == "そうなんだけどそれでね" and [x[L.LINE_SPEAKER] for x in lines] == ["A", "B"]
+    assert [(p["word"], p["speaker"]) for p in cue[L.CUE_PIECES]] == [(0, "A"), (3, "A")]
+    assert cue[L.CUE_PIECES][1]["end"] == cue["end"]
+
+
+def test_a_rule_cue_s_pieces_go_from_aligned_to_stable_and_reach_the_judge_s_rows(cloud_source, tmp_path, monkeypatch):
+    """A joint task's stable is its aligned file as it is (`stages`: profile -1), so `cue_pieces` reaches the judge's
+    layer (`read_rows`) unchanged, the speaker from the rows file the diarization stage writes."""
+    from finesub.stages import run_pipeline
+    from finesub.subtitles.stable_rows import read_rows
+
+    words = [Unit(0.5, 0.9, "そう", "A"), Unit(0.95, 1.4, "なんだ", "A"), Unit(1.45, 2.0, "けど", "A"),
+             Unit(2.05, 2.35, "うん", "B"), Unit(2.4, 2.9, "それで", "A"), Unit(2.95, 3.4, "ね", "A")]
+    monkeypatch.setattr(joint_stage, "transcribe", lambda backend, *a, **k: (
+        Transcript(backend, "fake-model", 8.0, "word", turns_from_units(words)), {}))
+    paths = run_pipeline(cloud_source[0], output_path=tmp_path / "talk.srt", stage="raw-srt", asr="scribe", language="ja")
+    aligned = json.loads(paths.aligned_json.read_text(encoding="utf-8"))["segments"]
+    stable = json.loads(paths.stable_json.read_text(encoding="utf-8"))["segments"]
+    pieces = next(x[L.CUE_PIECES] for x in aligned if L.CUE_PIECES in x)
+    assert [x.get(L.CUE_PIECES) for x in stable] == [x.get(L.CUE_PIECES) for x in aligned]
+    rows = read_rows(paths.stable_json)
+    assert [row.get(L.CUE_PIECES) for row in rows if L.CUE_PIECES in row] == [pieces]
+    assert all(row["speaker"]["track"] is not None for row in rows)
+
+
+def test_a_gemini_tasks_record_carries_the_word_timing_and_the_aligners_error(tmp_path, monkeypatch):
+    """Telemetry reads how Gemini's words were timed from the record: the transcript's last timing entry."""
+    from finesub.media import ffmpeg
+
+    source = tmp_path / "talk.wav"
+    source.write_bytes(b"RIFF")
+    monkeypatch.setattr(ffmpeg, "decode_pcm16k", lambda src, **_: bytes(40 * 16000 * 2))
+    monkeypatch.setattr(ffmpeg, "probe_media_duration", lambda src: 40.0)
+    monkeypatch.setattr(T, "frame_probabilities", lambda pcm, tail=False: np.full(len(pcm) // T.HOP, 0.9, np.float32))
+    monkeypatch.setattr(sbd, "loaded", lambda: None)
+    units = [Unit(2.0, 3.0, "hello", "spk:0"), Unit(3.0, 4.0, "there.", "spk:0")]
+    log = [{"repair": "retimed", "turns": 1, "aligned": 0}, {"timing": "S5b", "aligner_error": "no model"}]
+    monkeypatch.setattr(joint_stage, "transcribe", lambda backend, *a, **k: (
+        Transcript(backend, "gemini-transcribe-1", 40.0, "word", turns_from_units(units), log), {}))
+    out = joint_stage.run(source, backend="gemini-transcribe", output_path=tmp_path / "a-aligned.json",
+                          cache_root=tmp_path / "c", language="en")
+    record = json.loads(out.read_text(encoding="utf-8"))["metadata"][joint_stage.METADATA_KEY]
+    assert (record["timing"], record["aligner_error"]) == ("S5b", "no model")

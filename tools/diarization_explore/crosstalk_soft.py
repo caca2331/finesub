@@ -34,8 +34,8 @@ MERGED = 0.80
 def rows_for(ident):
     import nemotron3_cost as nc
     import relabel_eval as ev
-    from finesub.speech.diarization import diarizen_assemble as da
-    from finesub.speech.diarization import diarizen_cluster
+    from finesub.speech.diarization import chunk_assemble as da
+    from finesub.speech.diarization import vbx_cluster
     from finesub.speech.diarization.assign import assign_all
     from finesub.speech.diarization.nemotron3_backend import NATIVE_STEP
     from finesub.speech.diarization.segments import segments_from_activity
@@ -45,7 +45,7 @@ def rows_for(ident):
     data = np.load(osw.OUT / f"{ident}.npz")
     local, embeddings = data["local"], data["embeddings"]
     plda = resolve_backend(None).ensure(None, "cpu").plda_dir
-    clustered = diarizen_cluster.cluster(embeddings, local, plda)
+    clustered = vbx_cluster.cluster(embeddings, local, plda)
     hard, soft, centroid_of_track = clustered.hard, clustered.soft, clustered.centroid_of_track
     native = da.assemble(local, hard).astype(np.float32)
     tracks = segments_from_activity(native.tolist(), frame_seconds=NATIVE_STEP)

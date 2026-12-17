@@ -58,6 +58,11 @@ if "fork" in args:
               "stdin": payload[:600]}
     turn("child-" + uuid.uuid4().hex[:6], json.dumps(report),
          {"input_tokens": 20000, "cached_input_tokens": 15000, "output_tokens": 50})
+elif "resume" in args:
+    # `exec resume <thread> -`: the thread's running total, the parent's turn included.
+    report = {"argv": args, "protocol_in_stdin": "## Protocol" in payload, "stdin": payload[:600],
+              "followup_in_stdin": "FOLLOW-UP-TEXT" in payload}
+    turn(args[-2], json.dumps(report), {"input_tokens": 26000, "cached_input_tokens": 20000, "output_tokens": 80})
 elif args[-1] == "-" and "## Protocol" in payload and "There is no task yet" in payload:
     with (here / "parent-attempts.log").open("a", encoding="utf-8") as handle:
         handle.write("x\n")
@@ -183,17 +188,45 @@ def test_the_second_call_builds_the_parent_and_later_ones_reuse_it(tmp_path: Pat
     assert second.execution_attempt["isolation"]["fork_parent"]["created_by_this_call"] is False
 
 
-def test_the_dev_switch_keeps_a_fork_childs_rollout(tmp_path: Path, proxy, monkeypatch) -> None:
-    """For acceptance runs: the child still forks, without `--ephemeral`."""
+def test_kept_episodes_keep_a_fork_childs_rollout(tmp_path: Path, proxy) -> None:
+    """For a task-scope child too: the rollout is Codex's only per-request ledger."""
 
-    from finesub.llm.agent.local_agent import CODEX_FORK_ROLLOUT_ENV
+    driver = _driver(tmp_path, parent_fork=True, keep_episodes=True)
+    _call(driver)
+    _call(driver)
+    _result, report = _call(driver)
+    assert report["argv"][-3:] == ["fork", "parent-1", "-"] and "--ephemeral" not in report["argv"]
+
+
+def test_a_kept_fork_child_is_asked_again_in_its_own_conversation(tmp_path: Path, proxy) -> None:
+    """At assignment scope the child keeps its rollout; the follow-up after a stop without `submit`
+    resumes it with no fork and no protocol again, the prompt in stdin, and books only its own turn."""
+
+    from finesub.llm.agent.local_agent import AGENT_TASK_PROMPT_TOOL_SESSION_CONTINUATION
 
     driver = _driver(tmp_path, parent_fork=True)
     _call(driver)
     _call(driver)
-    monkeypatch.setenv(CODEX_FORK_ROLLOUT_ENV, "1")
-    _result, report = _call(driver)
-    assert report["argv"][-3:] == ["fork", "parent-1", "-"] and "--ephemeral" not in report["argv"]
+    scope = {"session_scope": "assignment", "conversation_key": "tool-session"}
+
+    first = driver.run([{"role": "user", "content": "OPENING-TEXT"}], task="general", mcp_server=_server(), **scope)
+    second = driver.run(
+        [{"role": "user", "content": "FOLLOW-UP-TEXT"}], task="general", mcp_server=_server(), **scope,
+        conversation_handle=first.conversation_handle, continuation=True,
+    )
+
+    child, resumed = json.loads(first.content), json.loads(second.content)
+    assert child["argv"][-3:] == ["fork", "parent-1", "-"] and "--ephemeral" not in child["argv"]
+    assert first.conversation_handle.startswith("child-")
+    assert "resume" in resumed["argv"] and "fork" not in resumed["argv"]
+    assert resumed["argv"][-2:] == [first.conversation_handle, "-"]
+    assert resumed["stdin"].startswith(AGENT_TASK_PROMPT_TOOL_SESSION_CONTINUATION)
+    assert resumed["followup_in_stdin"] is True and resumed["protocol_in_stdin"] is False
+    assert second.conversation_handle == first.conversation_handle
+    # 26000/20000/80 counted against the thread so far (the parent's 13000/0/5 and the child's own turn).
+    assert second.usage["resumed_usage"] == "subtracted"
+    assert (second.usage["input_tokens"], second.usage["cached_input_tokens"], second.usage["output_tokens"]) == (
+        6000, 5000, 30)
 
 
 def test_only_the_building_call_books_the_parents_turn(tmp_path: Path, proxy) -> None:

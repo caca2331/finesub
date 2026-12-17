@@ -10,7 +10,7 @@ import json
 
 import pytest
 
-from finesub.llm.agent.agent_task_runtime import AgentTaskRuntime, AgentTaskSpec
+from finesub.llm.agent.agent_task_runtime import AgentTaskRuntime, AgentTaskSpec, AssignmentConflictError
 from finesub.llm.agent.agent_validators import runtime_validators, serialize_window
 from finesub.llm.chunking import CorrectionBudget, SubtitleSegment, SubtitleWindow
 
@@ -207,6 +207,68 @@ def test_a_draft_from_before_a_conversation_reset_is_not_a_base(tmp_path, scope)
     assert "submit the whole answer" in verdict["validation_errors"][0]
 
 
+@pytest.mark.parametrize("scope", ["task", "assignment"])
+def test_a_draft_kept_through_a_reset_is_still_the_base(tmp_path, scope) -> None:
+    """A reset that hands the new conversation the draft (the session text taken as a rejected answer) keeps it."""
+
+    runtime, lease = _runtime(tmp_path, scope=scope)
+    _submit(runtime, lease, "s1", _whole(1, 2, 3))
+    runtime.reset_conversation(**lease, request_id="reset", reason="new session shown the text", keep_draft=True)
+    assert _submit(runtime, lease, "s2", _patch(4)).get("accepted_task_id") == "window"
+
+
+@pytest.mark.parametrize("scope", ["task", "assignment"])
+@pytest.mark.parametrize("keep", [True, False])
+def test_a_kept_draft_keeps_the_kb_reads_it_was_judged_with(tmp_path, scope, keep) -> None:
+    """The patch is judged with the reads the draft was (the `--style auto` read-check); a plain reset clears them."""
+
+    runtime, lease = _runtime(tmp_path, scope=scope)
+    runtime.record_kb_read(**lease, entry="style/pick", category="style", sections=False)
+    _submit(runtime, lease, "s1", _whole(1, 2, 3))
+    runtime.reset_conversation(**lease, request_id="reset", reason="new session", keep_draft=keep)
+    accepted = _submit(runtime, lease, "s2", _patch(4) if keep else _whole(1, 2, 3, 4))
+    assert accepted.get("accepted_task_id") == "window"
+    reads = runtime.kb_read_events(assignment_id="a", task_id="window")
+    assert [row["entry"] for row in reads] == (["style/pick"] if keep else [])
+
+
+def test_a_reset_replayed_with_another_keep_draft_is_a_conflict(tmp_path) -> None:
+    runtime, lease = _runtime(tmp_path)
+    runtime.reset_conversation(**lease, request_id="reset", reason="new session", keep_draft=True)
+    with pytest.raises(AssignmentConflictError):
+        runtime.reset_conversation(**lease, request_id="reset", reason="new session", keep_draft=False)
+
+
+def _session_text(runtime, lease, text: str) -> dict:
+    return runtime.accept_session_text(**lease, request_id="text", input_hash="sha256:window", candidate=text)
+
+
+def test_a_session_text_with_small_errors_is_a_rejected_answer(tmp_path) -> None:
+    """Owner 2026-12-06: a text `repair_base` gives a base for opens the patch round a rejected submit would --
+    one rejection booked, the text the draft and in the content cache -- and its patch is laid over it."""
+
+    runtime, lease = _runtime(tmp_path)
+    verdict = _session_text(runtime, lease, _whole(1, 2, 3))
+    assert verdict["status"] == "repairable" and "要改的源序号：4" in verdict["repair_instruction"]
+    assert verdict["session_text_rejected"] is True
+    record = _record(runtime)
+    assert record["status"] == "repairing" and record["repair_attempts"] == 1
+    assert record["last_candidate"] == _whole(1, 2, 3)
+    # the same answer submitted afterwards is the verdict it already had
+    assert _submit(runtime, lease, "s1", _whole(1, 2, 3))["replayed"] is True
+    assert _submit(runtime, lease, "s2", _patch(4)).get("accepted_task_id") == "window"
+
+
+def test_a_session_text_past_patching_changes_nothing(tmp_path) -> None:
+    """Below the patch coverage the text is no base: nothing booked, as before (the premature-stop path)."""
+
+    runtime, lease = _runtime(tmp_path)
+    verdict = _session_text(runtime, lease, _whole(1))
+    assert verdict["status"] == "repairable" and "repair_instruction" not in verdict
+    record = _record(runtime)
+    assert record["repair_attempts"] == 0 and record["last_candidate"] is None
+
+
 def test_lint_judges_the_whole_a_patch_makes(tmp_path) -> None:
     runtime, lease = _runtime(tmp_path)
     _submit(runtime, lease, "s1", _whole(1, 2, 3))
@@ -233,7 +295,7 @@ def test_submit_holds_the_window_to_the_absolute_threshold_of_its_ratio(tmp_path
     assert first["status"] == "repairable" and "5.6s" in first["repair_instruction"]
     # the split guidance rides along once, at the window's tier, and the round stays a patch
     assert first["repair_instruction"].count("上面越过绝对门槛的合并行要拆开") == 1
-    # the reply lists the errors beside the instruction; the guidance is not repeated there, nor kept on the task
+    # the runtime's error list (the task's record; the server shows the session the instruction alone) leaves it out
     assert not any("上面越过绝对门槛" in error for error in first["validation_errors"])
     assert "16 字、3.2 秒左右" in first["repair_instruction"] and "<patch>" in first["repair_instruction"]
     assert _submit(runtime, lease, "s2", _patch(1, 2)).get("accepted_task_id") == "window"

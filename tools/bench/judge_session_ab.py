@@ -1,4 +1,4 @@
-"""Blind pairwise quality judging for the session-mode arms (docs/llm_local_agent_experiments.md §3.5).
+"""Blind pairwise quality judging for the session-mode arms (docs/experiments/llm_local_agent_experiments.md §3.5).
 
 Similarity to the refined subtitle is a coarse signal; the quality call is a
 blind pairwise judgement. ``pack`` lays two runs' translations side by side,

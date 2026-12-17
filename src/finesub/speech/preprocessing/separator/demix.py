@@ -11,7 +11,7 @@ several hundred megabytes.
 
 None of that is inference. This module keeps the maths and drops the rest: the
 waveform finesub already decoded goes in, the separated stem comes out, and the
-caller appends it. E13 in ``docs/separator-optimization.md`` has the measurements
+caller appends it. E13 in ``docs/experiments/separator-optimization.md`` has the measurements
 and E14 has what it is worth end to end.
 
 **The chunking maths here is audio-separator's, deliberately.** The window,

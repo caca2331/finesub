@@ -225,7 +225,7 @@ class ExchangeLogger:
         # Index allocation is a lock + monotonic counter seeded from the
         # directory once. The old per-call ``len(glob)+1`` handed two
         # concurrent writers the same number, and the later write silently
-        # replaced the earlier exchange file (docs/llm_harness_behavior.md).
+        # replaced the earlier exchange file (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」).
         self._index_lock = threading.Lock()
         self._next: int | None = None
 

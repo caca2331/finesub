@@ -37,8 +37,8 @@ from .prompts import (
     render_knowledge_indexes,
 )
 from .prompt_compose import (
-    kb_term_lines_note, prompt_phrases, render_glossary_index, renumber_rules, search_results_usage, search_rules_shared,
-    task_mode_texts,
+    kb_term_lines_note, prompt_phrases, render_glossary_index, renumber_rules, search_date_note, search_results_usage,
+    search_rules_shared, side_tracks_trust_rules, task_mode_texts,
 )
 from .knowledge.style import FACTORY_STYLE_NAME, catalog_offers_default, factory_style_text
 from .routing.config import (
@@ -87,12 +87,14 @@ def _acquire_section(
         return _load_prompt_template(
             "fragment_prepare_agentic_acquire_v1.md",
             tools=_tool_list(search=emits_queries, knowledge=emits_entries),
+            search_date=search_date_note() + "\n" if emits_queries or native_search else "",
         )
     if native_search:
         parts.append(
             renumber_rules(
                 _load_prompt_template(
                     "fragment_native_search_research_v1.md",
+                    search_date=search_date_note(),
                     shared_rules=search_rules_shared(
                         prepare=True, task_update_feedback=task_update_feedback, knowledge=emits_entries,
                         names_only=correct_only,
@@ -118,6 +120,7 @@ def _acquire_section(
             _load_prompt_template(
                 "fragment_prepare_request_channel_v1.md",
                 what=what,
+                search_date=search_date_note() + "\n" if emits_queries else "",
                 request_blocks="\n".join(request_blocks),
             ).rstrip()
         )
@@ -227,6 +230,7 @@ def build_prepare_task_messages(
     speakers: bool = False,
     correct_only: bool = False,
     earlier_chunks: str = "",
+    side_tracks: str = "",
 ) -> List[Dict[str, str]]:
     """The task's first message: the whole contract, plus the request channel.
 
@@ -246,7 +250,10 @@ def build_prepare_task_messages(
     prompt is what it always was. ``earlier_chunks`` (a long file's later
     chunk: the names and summaries the chunks before settled,
     `general_context.carry_text`) adds that block, the duty to reuse it and the
-    `name_disputes` field.
+    `name_disputes` field. ``side_tracks`` (the media tracks' items in this
+    transcript's stretch, `research.research_side_tracks`) adds them after the
+    transcript as the work's own subtitles: a source of names and official
+    translations, not instructions.
     """
 
     can_request = (emits_queries or emits_entries) and not agentic
@@ -417,6 +424,12 @@ def build_prepare_task_messages(
             else ""
         ),
         transcript=transcript,
+        side_tracks_block=(
+            _load_prompt_template("fragment_prepare_side_tracks_v1.md", strict=True, side_tracks=side_tracks,
+                                  trust=side_tracks_trust_rules())
+            if side_tracks
+            else ""
+        ),
         closing_reminder=closing,
     )
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]

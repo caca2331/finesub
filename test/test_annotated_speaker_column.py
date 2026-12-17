@@ -214,21 +214,21 @@ def each(cell, *source_ids):
 
 def test_labelled_input_gets_its_track_ids(tmp_path):
     cell = _speaker_cells(stable(tmp_path))
-    assert each(cell, "1", "2", "3") == ["s0", "s1", "s0+s1"]
+    assert each(cell, "1", "2", "3") == ["s1", "s2", "s1+s2"], "numbered from s1 by first appearance"
 
 
 def test_a_merged_line_names_each_track_once(tmp_path):
     cell = _speaker_cells(stable(tmp_path))
-    assert cell(["1", "3"]) == "s0+s1"
+    assert cell(["1", "3"]) == "s1+s2"
     assert cell(["5"]) is None, "a source today's lines do not have: the caller keeps the cell it has"
 
 
 def test_a_merged_line_keeps_the_close_flag_without_listing_the_track_twice(tmp_path):
     # Plan 5o.1 K1: segment 2 is a plain s1, segment 4 a close call led by s1.
-    # Glued as finished strings this read `s1+s1~+s0`.
+    # Glued as finished strings this read `s1+s1~+s0` (track 1 reads s2, track 0 s1).
     cell = _speaker_cells(stable(tmp_path))
-    assert cell(["2", "4"]) == "s1~+s0"
-    assert cell(["4", "2"]) == "s1~+s0"
+    assert cell(["2", "4"]) == "s2~+s1"
+    assert cell(["4", "2"]) == "s2~+s1"
 
 
 def test_the_product_cell_renders_what_stable_holds(tmp_path):
@@ -238,7 +238,7 @@ def test_the_product_cell_renders_what_stable_holds(tmp_path):
     path.write_text(json.dumps({"segments": [{"id": "1", "start": 0.0, "end": 2.0, "text": "x", "speaker": speaker}]}),
                     encoding="utf-8")
     cell = _speaker_cells(path)
-    assert cell(["1"]) == "s0+s1", "s1 holds 0.3 of the line, over 0.2 of s0's 0.7"
+    assert cell(["1"]) == "s1+s2", "track 1 holds 0.3 of the line, over 0.2 of track 0's 0.7"
     assert json.loads(path.read_text(encoding="utf-8"))["segments"][0]["speaker"]["tracks"] == [0, 1], "stable is untouched"
 
 
@@ -248,7 +248,7 @@ def test_a_far_behind_runner_up_still_reaches_the_cell(tmp_path):
     speaker = {"track": 0, "tracks": [0, 1], "block": 0, "labels": [], "coverage": {"0": 0.9, "1": 0.2}}
     path.write_text(json.dumps({"segments": [{"id": "1", "start": 0.0, "end": 2.0, "text": "x", "speaker": speaker}]}),
                     encoding="utf-8")
-    assert _speaker_cells(path)(["1"]) == "s0+s1"
+    assert _speaker_cells(path)(["1"]) == "s1+s2"
     assert speaker_cell([SegmentSpeaker(track=0, extras={"tracks": [0, 1], "coverage": {"0": 0.9, "1": 0.2}})],
                         [2.0]) == "s0+s1"
 
@@ -260,7 +260,7 @@ def test_a_segment_with_a_broken_time_keeps_its_label(tmp_path):
                "speaker": {"track": 0, "tracks": [0], "block": 0, "labels": []}}
     path.write_text(json.dumps({"segments": [segment]}), encoding="utf-8")
     cell = _speaker_cells(path)
-    assert cell is not None and cell(["1"]).startswith("s0")
+    assert cell is not None and cell(["1"]) == "s1"
 
 
 def test_unlabelled_input_has_no_cell(tmp_path):

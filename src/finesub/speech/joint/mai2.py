@@ -1,13 +1,17 @@
-"""MAI-Transcribe-2 through Vercel AI Gateway, OpenRouter or the user's own Azure Speech resource.
+"""MAI-Transcribe-2.5 through Vercel AI Gateway, OpenRouter or the user's own Azure Speech resource.
+
+The backend keeps the name `mai2` (`--asr mai2`, the `mai2/` cache): it is the MAI-Transcribe family, whose
+model is MODEL_NAME (2.5 since 2026-12-03, on all three routes). A task with MAI-Transcribe-2 answers cached keeps
+them (the cache's model change only warns), and its metadata names the cache's model and route (`stage.transcribe`).
 
 Three request formats, two answer shapes (`answer_words` reads either):
 
-* Vercel AI Gateway (`microsoft/mai-transcribe-2`, routed to Azure; added 2026-11-19): JSON with the audio
+* Vercel AI Gateway (`microsoft/<MODEL>`, routed to Azure; added 2026-11-19): JSON with the audio
   base64 in `audio`, the model in the `ai-model-id` header, word times, diarization and the locale as the
   Azure options under `providerOptions.azure`. The Azure answer comes back under
   `providerMetadata.azure`, and that part alone is returned and cached: it is the Azure route's shape.
   Key: `FINESUB_KEY_VERCEL_STT`.
-* OpenRouter (`microsoft/mai-transcribe-2`, routed to Azure): JSON with the
+* OpenRouter (`microsoft/<MODEL>`, routed to Azure): JSON with the
   audio base64 in `input_audio`, `verbose_json`, diarization as the Azure
   option under `provider.options`. Key: `FINESUB_KEY_OPENROUTER_STT`.
 * Azure fast transcription: multipart, the resource's endpoint and key.
@@ -16,7 +20,7 @@ Word times and speakers; words never overlap in time (MAI2 does not mark
 overlapping speech), so no turn reordering is needed. A source longer than one
 call's window is cut into windows at Silero pauses (`cuts.window`: each ends
 in the `cuts.REACH` s before WINDOW, the next starts 60-90 s before that end,
-the previous window's words lowering the bar where they break) and stitched like 35t's. WINDOW is one length on all three routes (owner 2026-11-19), so a
+the previous window's words lowering the bar where they break) and stitched like Gemini's. WINDOW is one length on all three routes (owner 2026-11-19), so a
 route switch reads every cached window back; a source whose answers were cached
 under another window keeps it (`kept_window`). WINDOW is 119 min, under the 120 min a file
 Azure fast transcription documents. Its upload MP3 (16 kHz mono 64 kbps) is
@@ -29,11 +33,10 @@ never halved: a 504 is a busy gateway, retried like any 5xx, and a 413 is an
 error.
 
 Repair (`--asr-repair on`, `docs/joint-asr.md`「退化的修补」): MAI2 bills by audio time, so a gap Silero hears
-speech in is asked of MAI2 again (`reask`): gaps closer than `repair.MERGE_WITHIN` as one span, REASK_PAD s of
-audio either side, out to a Silero pause (`cuts.padded`). Only the words inside a gap are taken, less an edge
-that repeats the neighbours. The answer numbers its speakers anew: a label is matched to the transcript's by voice
-(`relink.Voices`; one with under `relink.RESCUE_MIN` s of voice to no one), else it is `unknown` -- a few recovered
-words are not a new person.
+speech in is asked of MAI2 again (`repair.reask`, as Qwen's): gaps closer than `repair.MERGE_WITHIN` as one span,
+`repair.REASK_PAD` s of audio either side, out to a Silero pause (`cuts.padded`), a song alone with
+`repair.SONG_PAD` s. Only the words inside a gap are
+taken, less an edge that repeats the neighbours; their speakers are matched by voice, else `unknown`.
 """
 
 from __future__ import annotations
@@ -52,19 +55,22 @@ from finesub.reporting import current_reporter
 
 from . import MAI2, cuts
 from . import repair as R
-from .cache import CacheMiss, CallCache, audio_fingerprint, recorded
+from .cache import CallCache, audio_fingerprint, recorded
 from .model import Transcript, Unit, turns_from_units
 from .mosspro import SpeechSpans
-from .relink import VOICEPRINTS, Voiceprints, Voices
+from .relink import VOICEPRINTS, Voiceprints
 from .stitch import stitch
 
-MODEL = "mai-transcribe-2"
+#: The model on every route: Azure takes MODEL_NAME, the two gateways `microsoft/<MODEL>`.
+MODEL_NAME = "MAI-Transcribe-2.5"
+MODEL = MODEL_NAME.lower()
+GATEWAY_MODEL = f"microsoft/{MODEL}"
 OPENROUTER_API = "https://openrouter.ai/api/v1/audio/transcriptions"
 AZURE_PATH = "/speechtotext/transcriptions:transcribe?api-version=2025-10-15"
 OPENROUTER_KEY_ENV = "FINESUB_KEY_OPENROUTER_STT"
 VERCEL_API = "https://ai-gateway.vercel.sh/v4/ai/transcription-model"
 VERCEL_HEADERS = {"ai-gateway-protocol-version": "0.0.1", "ai-transcription-model-specification-version": "4",
-                  "ai-model-id": "microsoft/mai-transcribe-2"}
+                  "ai-model-id": GATEWAY_MODEL}
 VERCEL_KEY_ENV = "FINESUB_KEY_VERCEL_STT"
 #: What `extract_upload_mp3` writes; the gateway takes the media type in the body, not from a file name.
 UPLOAD_MEDIA_TYPE = "audio/mpeg"
@@ -75,7 +81,6 @@ WINDOW = 7140.0
 LOCALES = {"ja": "ja"}
 #: The cache directory of the repair's re-asks, beside the windows'.
 REPAIR_CACHE = f"{MAI2}-repair"
-REASK_PAD = 10.0
 
 
 class Mai2Error(RuntimeError):
@@ -128,7 +133,7 @@ def _client():
 
 
 def azure_definition(locale: str | None) -> dict:
-    d: dict = {"enhancedMode": {"enabled": True, "model": "MAI-Transcribe-2", "modelOptions": {"timestamps": "word"}},
+    d: dict = {"enhancedMode": {"enabled": True, "model": MODEL_NAME, "modelOptions": {"timestamps": "word"}},
                "diarization": {"enabled": True}}
     if locale:
         d["locales"] = [locale]
@@ -136,7 +141,7 @@ def azure_definition(locale: str | None) -> dict:
 
 
 def openrouter_body(audio: Path, locale: str | None) -> dict:
-    body: dict = {"model": "microsoft/mai-transcribe-2",
+    body: dict = {"model": GATEWAY_MODEL,
                   "input_audio": {"data": base64.b64encode(audio.read_bytes()).decode("ascii"),
                                   "format": audio.suffix.lstrip(".").lower()},
                   "response_format": "verbose_json", "timestamp_granularities": ["segment", "word"],
@@ -232,7 +237,7 @@ def kept_window(cache_root: str | Path, audio: str) -> float:
     """The window this source's cached answers were cut with, else WINDOW: a task keeps its own earlier windowing,
     whose call names its answers are under (an older WINDOW, or another route's before 2026-11-19)."""
     size = recorded(cache_root, MAI2, audio).get("window")
-    return float(size) if isinstance(size, (int, float)) and size > 2 * REASK_PAD else WINDOW
+    return float(size) if isinstance(size, (int, float)) and size > 2 * R.REASK_PAD else WINDOW
 
 
 def _windows(src: Path, cache_root: str | Path, via: str, locale: str | None, total: float, caller: Caller | None,
@@ -251,7 +256,7 @@ def _windows(src: Path, cache_root: str | Path, via: str, locale: str | None, to
                 clip = extract_upload_mp3(src, start, end, Path(tmp) / "window.mp3")
                 return caller(clip, locale=locale)
 
-        return start, end, answer_words(cache.fetch(f"w-{start:.1f}-{end:.1f}", ask), start)
+        return start, end, answer_words(cache.fetch(f"w-{start:.1f}-{end:.1f}", ask, seconds=end - start), start)
 
     pauses = cuts.pauses_of(speech.spans()) if total > size else []
     known = cuts.spans_named(cache.names(), "w")
@@ -298,7 +303,7 @@ def transcribe(
     voiceprints = voiceprints or VOICEPRINTS
     if R.mode(repair) != "off" and answer is None:
         repair_cache = CallCache(cache_root, REPAIR_CACHE, offline=offline,
-                                 identity=dict(identity(src, via, locale, size), provider=REPAIR_CACHE, pad=REASK_PAD))
+                                 identity=dict(identity(src, via, locale, size), provider=REPAIR_CACHE, pad=R.REASK_PAD))
 
         def ask(lo: float, hi: float) -> list[dict]:
             def call() -> dict:
@@ -308,56 +313,9 @@ def transcribe(
                 with tempfile.TemporaryDirectory(prefix="finesub-mai2-") as tmp:
                     return caller(extract_upload_mp3(src, lo, hi, Path(tmp) / "span.mp3"), locale=locale)
 
-            return answer_words(repair_cache.fetch(f"r-{lo:.1f}-{hi:.1f}", call), lo)
+            return answer_words(repair_cache.fetch(f"r-{lo:.1f}-{hi:.1f}", call, seconds=hi - lo), lo)
 
-        units, fixes = reask(units, total=total, ask=ask, speech=speech, voiceprints=voiceprints, window=size,
-                             known=cuts.spans_named(repair_cache.names(), "r"))
+        units, fixes = R.reask(units, via="mai2", name="MAI2", total=total, ask=ask, speech=speech,
+                               voiceprints=voiceprints, window=size, known=cuts.spans_named(repair_cache.names(), "r"))
         log += fixes
     return Transcript(MAI2, MODEL, total, "word", turns_from_units(Unit.from_dict(u) for u in units), log)
-
-
-# --- repair -----------------------------------------------------------------------------------------------
-
-
-def reask(units: list[dict], *, total: float, ask: Callable[[float, float], list[dict]], speech: SpeechSpans,
-          voiceprints: Voiceprints, window: float | None = None,
-          known: list[tuple[float, float]] = ()) -> tuple[list[dict], list[dict]]:
-    """The units (by start) with what re-asking each span of gaps recovered, and one log entry per span (module
-    docstring). `ask(lo, hi)` is MAI2's words for [lo, hi], absolute times; `known` the spans already asked
-    (cached), taken where their edges fall in the ranges `cuts.padded` allows."""
-    voices = Voices(speech.pcm, voiceprints, R.blocks(units))
-    log, new_units, failed = [], [], []
-    # one window at most: a re-ask is not split like the first pass's windows
-    size = WINDOW if window is None else window
-    spans = R.merged(R.gaps(units, total, speech.voiced), longest=size - 2 * REASK_PAD)
-    pauses = cuts.pauses_of(speech.spans()) if spans else []
-    breaks = cuts.word_breaks(units) if spans else []
-    for a, b, found in spans:
-        lo, hi = cuts.padded(a, b, REASK_PAD, pauses, total, known, longest=size, breaks=breaks)
-        entry = {"repair": "miss", "via": "mai2", "span": [round(lo, 2), round(hi, 2)],
-                 "gaps": [g.as_list() for g in found]}
-        log.append(entry)
-        try:
-            words = ask(lo, hi)
-        except CacheMiss:
-            entry["failed"] = "not cached (calls off)"
-            continue
-        except Exception as error:  # noqa: BLE001 -- a failed spot is given up, the task goes on (owner 2026-11-02)
-            entry["failed"] = f"{type(error).__name__}: {error}"[:300]
-            failed.append(entry)
-            continue
-        got = []
-        for g in found:
-            inside = [w for w in words if w["start"] >= g.start - R.PAD and w["end"] <= g.end + R.PAD]
-            left, right = R.neighbours(units, g.start, g.end)
-            first, end = R.trim_echo([w["text"] for w in inside], left, right)
-            got += inside[first:end]
-        mapping = R.relabel(words, voices)
-        for w in got:
-            w["speaker"] = mapping.get(w["speaker"])
-        entry.update(inserted=len(got), speakers=mapping)
-        new_units += got
-    if failed:
-        current_reporter().warning("cloud-repair-failed", f"MAI2 重问 {len(failed)} 处失败（{failed[0]['failed']}）",
-                                   impact="这几处的空档照原样留着；metadata 里记了是哪几处")
-    return sorted([*units, *new_units], key=lambda u: u["start"]), log

@@ -54,7 +54,7 @@ def _driver(version: str, *, min_version: str = "1.1.24", ready: bool = True):
 VENDOR_VERSION_LINES = {
     CodexDriverConfig: "codex-cli 0.171.0",
     ClaudeCodeDriverConfig: "2.1.231 (Claude Code)",
-    AgyDriverConfig: "1.5.7",
+    AgyDriverConfig: "1.5.20",
     DshDriverConfig: "0.2.2-rc.1",
     # The only one with no vendor name at all, which is why the shared
     # parser has to accept a bare dotted number rather than a prefix.
@@ -82,6 +82,21 @@ def test_a_stale_cli_warns_but_stays_ready(reported) -> None:
     assert ready is True and detail == ""
     assert reported.codes() == ["agent-cli-stale"]
     assert "1.1.23" in reported.joined() and "1.1.24" in reported.joined()
+
+
+def test_a_check_with_no_reporter_does_not_use_up_the_warning() -> None:
+    """The router's pre-filter probes before a run binds its reporter."""
+
+    from finesub.reporting import current_reporter, reporter_delivers, reporting_to
+
+    assert not reporter_delivers(current_reporter())
+    driver_readiness(_driver("1.1.23"))  # nothing bound: the warning goes nowhere
+
+    codes: list[str] = []
+    recorder = SimpleNamespace(warning=lambda code, *args, **kwargs: codes.append(code))
+    with reporting_to(recorder):
+        driver_readiness(_driver("1.1.23"))
+    assert codes == ["agent-cli-stale"]
 
 
 @pytest.mark.parametrize(

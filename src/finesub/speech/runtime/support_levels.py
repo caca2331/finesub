@@ -1,6 +1,6 @@
 """Which platform + GPU combinations have been accepted, and the notice when not.
 
-Three levels (user-facing table: ``docs/manual/resources.md``):
+Three levels (user-facing table: ``docs/manual/guide/resources.md``):
 
 - **official** -- verified on the maintainer's machine;
 - **community** -- a contributor sent an acceptance record the maintainer read;
@@ -44,7 +44,7 @@ EXPERIMENTAL = "experimental"
 _OFFICIAL: frozenset[tuple[str, str]] = frozenset({("windows", "nvidia"), ("wsl", "nvidia")})
 
 #: Pairs with a community acceptance record. Empty until one is received; the
-#: record (with the versions it was taken on) goes in docs/bench-baselines.md.
+#: record (with the versions it was taken on) goes in docs/experiments/bench-baselines.md.
 _COMMUNITY: frozenset[tuple[str, str]] = frozenset()
 
 FEEDBACK_URL = "https://github.com/caca2331/finesub/issues"

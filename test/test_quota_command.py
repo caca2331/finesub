@@ -16,9 +16,9 @@ def seed(now: datetime) -> None:
     with state_store.state_section(quota.NAMESPACE) as section:
         section["moss-pro/m/a"] = {"day": quota.quota_day(quota.BEIJING, now), "calls": 3, "seconds": 3672.0,
                                    "exhausted": True}
-        section["gemini-35t/t/main"] = {"day": quota.quota_day(quota.PACIFIC, now), "calls": 25, "seconds": 0.0,
+        section["gemini-transcribe/t/main"] = {"day": quota.quota_day(quota.PACIFIC, now), "calls": 25, "seconds": 0.0,
                                         "exhausted": True}
-        section["gemini-35t/t/old"] = {"day": "2020-01-01", "calls": 25, "seconds": 0.0, "exhausted": True}
+        section["gemini-transcribe/t/old"] = {"day": "2020-01-01", "calls": 25, "seconds": 0.0, "exhausted": True}
         section["elevenlabs/scribe_v3/sp"] = {"tier": "starter", "rate": 1000.0}  # the pool's rate: not an account row
 
 
@@ -28,7 +28,7 @@ def test_quota_lists_the_frozen_and_todays_accounts_and_thaws_by_name_or_prefix(
     assert quota_command.main([]) == 0
     listed = capsys.readouterr().out
     assert "elevenlabs/scribe_v3/sp  until" in listed and "100 credits left" in listed
-    assert "moss-pro/m/a  3 calls, 1.02 h of audio, spent" in listed and "gemini-35t/t/main  25 calls" in listed
+    assert "moss-pro/m/a  3 calls, 1.02 h of audio, spent" in listed and "gemini-transcribe/t/main  25 calls" in listed
     assert "old" not in listed and "1000" not in listed and listed.count("elevenlabs/scribe_v3/sp") == 1
 
     assert quota_command.main(["thaw", "moss-pro", "elevenlabs"]) == 0
@@ -41,13 +41,13 @@ def test_quota_lists_the_frozen_and_todays_accounts_and_thaws_by_name_or_prefix(
     assert quota_command.main(["thaw", "nothing-like-it"]) == 1
     assert "nothing-like-it" in capsys.readouterr().err
     assert quota_command.main(["thaw", "--all"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["Thawed gemini-35t/t/main"]
+    assert capsys.readouterr().out.splitlines() == ["Thawed gemini-transcribe/t/main"]
     assert quota_command.main([]) == 0
     assert "spent" not in capsys.readouterr().out
 
 
 def test_a_thaw_reaches_a_ledger_that_reads_again_and_is_not_written_back():
-    """The 35t / MOSS Pro ledger reads its rows inside the lock of every reservation, so a flag cleared by another
+    """The Gemini / MOSS Pro ledger reads its rows inside the lock of every reservation, so a flag cleared by another
     process holds at the next one; a later write by the ledger keeps the cleared flag."""
     now = datetime.now(timezone.utc)
     seed(now)
@@ -148,3 +148,15 @@ def test_the_search_pool_skips_frozen_keys_until_the_boundary_and_drops_the_old_
     assert pool.locked_key_ids() == ["e2"]
     clock[0] += 1
     assert pool.locked_key_ids() == [] and len(pool.available_entries()) == 3
+
+
+def test_a_paid_gemini_key_named_like_a_free_one_thaws_on_its_own(capsys):
+    now = datetime.now(timezone.utc)
+    day = quota.quota_day(quota.PACIFIC, now)
+    with state_store.state_section(quota.NAMESPACE) as section:
+        for key in ("main", "paid:main"):
+            section[f"gemini-transcribe/t/{key}"] = {"day": day, "calls": 300, "seconds": 0.0, "exhausted": True}
+    assert quota_command.main(["thaw", "gemini-transcribe/t/paid:main"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["Thawed gemini-transcribe/t/paid:main"]
+    account = state_store.read_section(quota.NAMESPACE)
+    assert account["gemini-transcribe/t/main"]["exhausted"] and not account["gemini-transcribe/t/paid:main"]["exhausted"]

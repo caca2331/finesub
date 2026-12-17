@@ -1,0 +1,53 @@
+name: 问题反馈 (Bug Report)
+description: 反馈运行报错、字幕异常或安装问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前建议先看一眼 [故障排查速查表](https://github.com/caca2331/finesub/blob/main/docs/manual/guide/troubleshooting.md)，大部分常见问题都能直接定位。
+        **隐私提醒**：上传日志或反馈包前，请隐去个人用户名路径与敏感音频。
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: 安装方式
+      options:
+        - Windows 安装版（uv tool install finesub）
+        - 源码安装（python -m finesub.pipeline）
+        - 第三方图形前端（Nonoka Sub X / Yanami Sub）
+    validations:
+      required: true
+
+  - type: input
+    id: env
+    attributes:
+      label: 系统与显卡环境
+      placeholder: 例如：Windows 11 / RTX 4070（驱动 581.xx）/ finesub 0.8.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: 复现命令（请隐去隐私路径）
+      placeholder: finesub demo.mp4 --language ja --stage final-srt
+      render: powershell
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 现象与期望结果
+      placeholder: 发生了什么？你期望的结果是什么？
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错原文 / finesub doctor 输出
+      placeholder: 请贴出完整的报错行、Warning 或 finesub doctor 输出
+      render: text

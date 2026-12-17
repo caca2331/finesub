@@ -1,5 +1,5 @@
 """Overlaying the factory default style onto the styles a user already has
-(owner 2026-11-03; docs/llm_design_notes.md「出厂默认风格的决策记录」).
+(owner 2026-11-03; docs/ledgers/llm_design_notes.md「出厂默认风格的决策记录」).
 
 The tendencies the correction and proofread rules used to carry moved into
 the factory default style, which is injected only when no user style is in

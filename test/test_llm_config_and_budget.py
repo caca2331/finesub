@@ -117,8 +117,9 @@ def test_model_catalog_loads_gemini_tier_facts() -> None:
 
     default_model_catalog.cache_clear()
     entries = default_model_catalog()
-    free_entries = [e for e in entries if e.provider_tier == "GEMINI_FREE"]
-    paid_entries = [e for e in entries if e.provider_tier == "GEMINI_PAID"]
+    # Generative rows; the Decisions rows (one per tier) are the chat-condense route's.
+    free_entries = [e for e in entries if e.provider_tier == "GEMINI_FREE" and e.provider_kind == "gemini"]
+    paid_entries = [e for e in entries if e.provider_tier == "GEMINI_PAID" and e.provider_kind == "gemini"]
     local_entries = [e for e in entries if e.provider_tier == "LOCAL_CODEX"]
     # 3.0 Flash Preview left the roster in the 2026-08-11 acceptance edit;
     # 3.8 Flash joined both tiers on release (2026-09-02); 3.5 Flash left on

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from ...output_protocol import strip_leaked_thought
 from ...text_cells import decode_text_cell
+from ...validation_codes import coded
 
 #: The categories the system prompt numbers under「改什么」.
 CATEGORIES = range(1, 7)
@@ -51,29 +52,30 @@ def parse_changes(text: str, count: int) -> list[Change]:
     again meant its answer to start, and a draft above that line would be read as answer."""
     match = re.search(r"<proofread>(.*?)</proofread>", text or "", re.S)
     if match is None:
-        raise AnswerError("没有闭合的 <proofread> 块")
+        raise AnswerError(coded("missing_block", "没有闭合的 <proofread> 块"))
     out: list[Change] = []
     seen: set[int] = set()
     for line in match.group(1).splitlines():
         if not line.strip():
             continue
         if "<proofread>" in line.lower():
-            raise AnswerError(f"这一行里又写了 <proofread>，分不清答案从哪开始：{line.strip()!r}")
+            raise AnswerError(coded("reopened_block", f"这一行里又写了 <proofread>，分不清答案从哪开始：{line.strip()!r}"))
         cells = [cell.strip() for cell in line.split("|")]
         if len(cells) != 5:
-            raise AnswerError(f"这一行不是五个字段（哪一列里都不要用半角 |）：{line.strip()!r}")
+            raise AnswerError(coded("cell_count", f"这一行不是五个字段（哪一列里都不要用半角 |）：{line.strip()!r}"))
         number, category, corrected, translation, why = cells
         corrected, translation = decode_text_cell(corrected), decode_text_cell(translation)
         if not number.isascii() or not number.isdigit() or not 1 <= int(number) <= count:
-            raise AnswerError(f"序号不在 1–{count} 里：{line.strip()!r}")
+            raise AnswerError(coded("unknown_id", f"序号不在 1–{count} 里：{line.strip()!r}"))
         if int(number) in seen:
-            raise AnswerError(f"序号 {int(number)} 写了两次")
+            raise AnswerError(coded("repeat_id", f"序号 {int(number)} 写了两次"))
         if not category.isascii() or not category.isdigit() or int(category) not in CATEGORIES:
-            raise AnswerError(f"类别不是 1–6：{line.strip()!r}")
+            raise AnswerError(coded("proofread_category", f"类别不是 1–6：{line.strip()!r}"))
         if not corrected.strip() or not translation.strip():
-            raise AnswerError(f"纠错文或译文是空的：{line.strip()!r}")
+            raise AnswerError(coded("empty_text", f"纠错文或译文是空的：{line.strip()!r}"))
         if corrected == SAME and translation == SAME:
-            raise AnswerError(f"纠错文和译文都写了 =，这一行什么也没改：没改的行不写，改了的那格写出改后的全文：{line.strip()!r}")
+            raise AnswerError(coded("proofread_no_change",
+                                    f"纠错文和译文都写了 =，这一行什么也没改：没改的行不写，改了的那格写出改后的全文：{line.strip()!r}"))
         seen.add(int(number))
         out.append(Change(int(number), int(category), corrected, translation, why))
     return out

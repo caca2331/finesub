@@ -126,17 +126,15 @@ def test_every_ensurable_model_matches_the_shipped_manifest() -> None:
             assert model_id in model_caches._ENSURABLE_HF_CACHE_DIRS
 
 
-def test_the_japanese_alternative_is_listed_but_never_prefetched() -> None:
-    """Listed alternative, not part of the default roster.
+def test_opt_in_models_are_listed_but_never_prefetched() -> None:
+    """Listed, not part of the default roster.
 
-    Being in the manifest buys it mirror routing and digest verification; being
+    Being in the manifest buys a model mirror routing and digest verification; being
     out of `PIPELINE_MODEL_IDS` is what keeps a default run from downloading
-    3 GB nobody asked for.
+    gigabytes nobody asked for.
     """
 
-    assert "whisper-ja" not in model_caches.PIPELINE_MODEL_IDS
-    assert model_caches.WHISPER_JA_CACHE_DIR in model_caches.HF_REPO_DIRS
-    # Local MOSS too: 1.7 GB for a backend only a user who picks it runs.
+    # Local MOSS: 1.7 GB for a backend only a user who picks it runs.
     assert "moss-transcribe-diarize" not in model_caches.PIPELINE_MODEL_IDS
     assert model_caches.MOSS_LOCAL_CACHE_DIR in model_caches.HF_REPO_DIRS
     # The forced aligner: only a run that aligns (local MOSS by default) fetches its 1.8 GB.

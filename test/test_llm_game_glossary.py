@@ -113,7 +113,10 @@ def test_a_task_reads_its_preparation_pick_or_else_its_notes(tmp_path):
     assert _task_glossaries(tmp_path, "原神", context, "ja") is None  # the preparation task picked none
     context.write_text(json.dumps({"glossary_selection": [{"game": "原神", "sha256": installed.sha256}]}),
                        encoding="utf-8")
-    assert _task_glossaries(tmp_path, "", context, "zh").glossaries[0].sha256 == installed.sha256
+    assert _task_glossaries(tmp_path, "", context, "en").glossaries[0].sha256 == installed.sha256
+    # a correct-only task gets none, a pick an older preparation task pinned included
+    assert _task_glossaries(tmp_path, "", context, "zh", correct_only=True) is None
+    assert _task_glossaries(tmp_path, "原神", None, "zh", correct_only=True) is None
     assert _task_glossaries(None, "原神", None, "ja") is None  # the task does not read the store
 
 
@@ -216,11 +219,6 @@ def test_user_entries_win():
     assert "テイワット=提瓦特" not in _block(view, ["テイワットの話"], skip="テイワット：提瓦特，我的条目")
 
 
-def test_chinese_source_lists_chinese_names():
-    view = _view(["提瓦特"], source="zh")
-    assert "地区：提瓦特" in _block(view, ["提瓦特"])
-
-
 def test_sound_candidates_and_the_cap():
     pytest.importorskip("pyopenjtalk")
     pytest.importorskip("sudachipy")
@@ -234,8 +232,8 @@ def test_sound_candidates_and_the_cap():
 
 
 def test_only_a_stale_build_warns(reported):
-    gg.GlossaryPick((gs.parse(_file(built="2020-01-01")),), "zh").run(["x"], len)
-    gg.GlossaryPick((gs.parse(_file(built=date.today().isoformat())),), "zh").run(["x"], len)
+    gg.GlossaryPick((gs.parse(_file(built="2020-01-01")),), "en").run(["x"], len)
+    gg.GlossaryPick((gs.parse(_file(built=date.today().isoformat())),), "en").run(["x"], len)
     assert reported.codes() == ["game-glossary-stale"]
 
 
@@ -243,7 +241,7 @@ def test_without_the_readers_a_japanese_source_gets_verbatim_only(reported, monk
     monkeypatch.setattr(gg.gm, "available", lambda: False)
     run = gg.GlossaryPick((gs.parse(_file()),), "ja").run(["おでっとだよね"], len)
     assert run.view.sound == {} and reported.codes() == ["game-glossary-readers"]
-    gg.GlossaryPick((gs.parse(_file()),), "zh").run(["x"], len)  # no sound matching to miss: no warning
+    gg.GlossaryPick((gs.parse(_file()),), "en").run(["x"], len)  # no sound matching to miss: no warning
     assert reported.codes() == ["game-glossary-readers"]
 
 
@@ -255,8 +253,9 @@ def test_names_on_one_row_come_in_a_fixed_order():
 
 
 def test_a_parallel_run_gives_every_window_the_same_block():
-    texts = ["ナヒーダです", "ナヒーダかな", "ニィロウ"]
-    pick = gg.GlossaryPick((gs.parse(_file([_term("ナヒーダ", "纳西妲"), _term("ニィロウ", "妮露")])),), "zh")
+    texts = ["Nahida here", "Nahida again", "Nilou"]
+    pick = gg.GlossaryPick((gs.parse(_file([_term("ナヒーダ", "纳西妲", en="Nahida"),
+                                             _term("ニィロウ", "妮露", en="Nilou")])),), "en")
     run = pick.run(texts, len, fixed=True)
     assert run.block(texts[:1]) == run.block(texts[2:]) != pick.run(texts, len).block(texts[2:])
 
@@ -289,6 +288,29 @@ def test_the_dry_run_shows_the_index_and_the_block_the_notes_select(tmp_path):
     window = json.dumps(artifacts["correction_messages"], ensure_ascii=False)
     assert "glossary/原神" in research
     assert "テイワット=提瓦特" in window and "オデット|奥黛特|原样" in window
+
+
+def test_a_correct_only_dry_run_shows_no_glossary(tmp_path):
+    """A Chinese source only corrects and gets no game glossary (owner 2026-12-07): no index, no block."""
+
+    from dataclasses import replace
+
+    from finesub.llm import prompt_artifacts
+    from finesub.llm.length_tier import TaskLengthScale
+    from finesub.llm.routing.profiles import DEFAULT_PROFILE
+
+    from .support.fakes import FakeTokenCounter
+
+    gs.install(tmp_path / "kb", _file())
+    stable = tmp_path / "clip-stable.json"
+    stable.write_text(json.dumps({"segments": [{"id": "1", "start": 0.0, "end": 1.0, "text": "提瓦特的奥黛特。"}]}),
+                      encoding="utf-8")
+    artifacts = prompt_artifacts.build_prompt_artifacts(
+        stable_json=stable, knowledge_root=tmp_path / "kb", extra_info="原神直播", counter=FakeTokenCounter(),
+        length_scale=TaskLengthScale(1.0, "default"), source_language="zh",
+        profile=replace(DEFAULT_PROFILE, correct_only=True))
+    text = json.dumps([artifacts["research_messages"], artifacts["correction_messages"]], ensure_ascii=False)
+    assert "glossary/原神" not in text and "game_glossary" not in text and "提瓦特=" not in text
 
 
 def test_a_parallel_dry_run_previews_the_fixed_block(tmp_path):

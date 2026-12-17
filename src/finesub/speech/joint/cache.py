@@ -24,12 +24,18 @@ from typing import Any, Callable, Mapping
 
 from finesub.reporting import current_reporter
 
+from .quota import NoKeyConfigured, QuotaExhausted
+
 IDENTITY_FILE = "identity.json"
 #: The identity field that invalidates rather than warns (see the module docstring).
 AUDIO = "audio"
 _EDGE_BYTES = 1 << 20
-#: Repairs store from several threads at once (35t Live); the first answers would race on `identity.json`.
+#: Repairs store from several threads at once (Transcribe Live); the first answers would race on `identity.json`.
 _IDENTITY_LOCK = threading.Lock()
+#: What the calls through each task's caches did in this process, by cache root, until `take_tally` hands it over:
+#: the sources of a batch each have their own task directory, so their counts keep apart.
+_TALLIES: dict[str, dict[str, dict[str, float]]] = {}
+_TALLY_LOCK = threading.Lock()
 
 
 class CacheMiss(RuntimeError):
@@ -61,9 +67,31 @@ def recorded(root: str | Path, provider: str, audio: str) -> dict[str, Any]:
     return found if isinstance(found, dict) and found.get(AUDIO) == audio else {}
 
 
+def _tally_key(root: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(root))
+
+
+def take_tally(root: str | Path) -> dict[str, dict[str, float]]:
+    """What the calls through the caches under `root` did since the last take, by cache directory, and forget it:
+    `sent` requests answered; `unsent` ones stopped because this machine's key ledger had no room (`QuotaExhausted`),
+    including the one whose last key was just refused for its day (refused, so not billed); `failed` ones that
+    raised otherwise, a provider's refusal as well as a local error before the upload (no key configured, ffmpeg); `cached` answers read from the directory instead; and `audio_sec` the audio the answered
+    requests carried (what the providers bill by, near enough: a provider's own rounding and a failed request's
+    charge are not known here). Retries inside one request (a key pool moving on, a backoff) are one request; a
+    MOSS Pro piece refused with 402 is planned again and asked again, so each refusal is a failed request. Zero
+    counts are left out."""
+    with _TALLY_LOCK:
+        tally = _TALLIES.pop(_tally_key(root), {})
+    return {provider: {field: round(value, 1) if field == "audio_sec" else int(value)
+                       for field, value in sorted(entry.items()) if value}
+            for provider, entry in sorted(tally.items()) if any(entry.values())}
+
+
 class CallCache:
     def __init__(self, root: str | Path, provider: str, *, identity: Mapping[str, Any], offline: bool = False):
         self.dir = Path(root) / provider
+        self.provider = provider
+        self._tally_key = _tally_key(root)
         self.identity = dict(identity)
         self.offline = offline
         self._checked = False
@@ -89,22 +117,42 @@ class CallCache:
             return []
         return [p.name[:-len(".raw.json")] for p in self.dir.glob("*.raw.json")]
 
-    def fetch(self, name: str, call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        """The cached answer for `name`, or `call()`'s, stored before it is returned. Threads asking for one
-        name take turns: the later ones read what the first stored (two repairs can share a Live window)."""
+    def fetch(self, name: str, call: Callable[[], dict[str, Any]], *, seconds: float) -> dict[str, Any]:
+        """The cached answer for `name`, or `call()`'s, stored before it is returned; `seconds` is the audio the
+        request carries (`take_tally`). Threads asking for one name take turns: the later ones read what the first
+        stored (two repairs can share a Live window)."""
 
         with self._names_lock:
             lock = self._names.setdefault(name, threading.Lock())
         with lock:
             cached = self.load(name)
             if cached is not None:
+                self._count(cached=1)
                 return cached
             if self.offline:
                 held = " (the cache holds another recording's answers)" if self._other_audio else ""
                 raise CacheMiss(f"{self.path(name)} is not cached{held} and calls are off")
-            body = call()
+            try:
+                body = call()
+            except QuotaExhausted as error:
+                self.stopped(error)
+                raise
+            except Exception:  # an interrupt is not the provider's failure
+                self._count(failed=1)
+                raise
+            self._count(sent=1, audio_sec=max(0.0, float(seconds)))
             self._store(name, body)
             return body
+
+    def stopped(self, error: QuotaExhausted) -> None:
+        """Count a request the key ledger stopped (`take_tally`), for a caller that reserves before `fetch`."""
+        self._count(**({"failed": 1} if isinstance(error, NoKeyConfigured) else {"unsent": 1}))
+
+    def _count(self, **amounts: float) -> None:
+        with _TALLY_LOCK:
+            entry = _TALLIES.setdefault(self._tally_key, {}).setdefault(self.provider, {})
+            for field, amount in amounts.items():
+                entry[field] = entry.get(field, 0) + amount
 
     def _store(self, name: str, body: dict[str, Any]) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)

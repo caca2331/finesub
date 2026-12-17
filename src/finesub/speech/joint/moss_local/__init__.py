@@ -4,6 +4,7 @@ backend's lines (`--asr moss-diarization-aligner`, `label_rows`, the decode in `
 
 The source's mix -> ffmpeg 16 kHz float -> `rescue.transcribe` (parts of at most 10 minutes or what the VRAM budget holds, rescues, stitching)
 -> a segment `model.Transcript`, the shape MOSS Pro's takes, so the stage builds its lines the same way (S5b / S6b).
+The rescues' speech test reads Silero on the mix and the sung spans in its long pauses (`SpeechSpans.with_sung`).
 The model is loaded for the task and unloaded when the step ends, as the Whisper pool is. Everything this step does
 to the process -- the allocator cap, the SDPA swap during prefill (`decoder`), the GPU lock -- is undone in
 `finally`: a batch goes on to its next item in the same process after a failure.
@@ -49,11 +50,14 @@ def transcribe(source: Path, *, language: str | None, duration: float, gpu_tier:
               "Give --language.", file=sys.stderr)
     audio = _decode(source)
     speech = speech or SpeechSpans(source)
+    heard = speech.with_sung(duration)  # a song the mix's Silero misses
+    sung = sum(e - s for s, e in heard) - sum(e - s for s, e in speech.spans())
     result = _run(plan, budget_gib, lambda model, processor: rescue.transcribe(model, processor, audio, language,
-                                                                              budget_gib, speech))
+                                                                              budget_gib, speech, heard))
     units = [Unit.from_dict(s) for s in result.segments if s["end"] > s["start"]]
     transcript = Transcript(MOSS_LOCAL, MODEL_NAME, duration, "segment", segment_turns(units))
-    return transcript, {"revision": plan.revision, "kv": result.passes, "events": event_counts(result.events)}
+    return transcript, {"revision": plan.revision, "kv": result.passes, "events": event_counts(result.events),
+                        "sung": round(sung, 1)}
 
 
 @dataclass
@@ -68,14 +72,73 @@ class Labels:
     merges: list[tuple[str, str, float]]
     unlabelled: int
     revision: str
+    #: per line, the index in `parts` of the part its label and margin come from (`stitch`'s hand-over); None: no part
+    kept: list[int | None]
+    #: (part index, local label) -> the global label (`speakers`' names) it stands for: the label most of the lines kept
+    #: from that part with that pick ended with; a pick no line kept from the part has, by all the part's lines with it
+    #: (those keys are in `borrowed`)
+    label_map: dict[tuple[int, int], str]
+    borrowed: frozenset[tuple[int, int]]
+    #: S'+: {line: (word index the back half starts at, the back half's global label)} (`row_splits`)
+    splits: dict[int, tuple[int, str]]
+    #: the lines marked low by voice (`voice_marks`): line index -> its alternative's speaker, named as `speakers`
+    voice: dict[int, str]
+
+    def alternatives(self, row: int) -> list[str]:
+        """The global labels of the candidates other than the pick, in the part `kept` takes `row` from, best first
+        (by the recorded log-probabilities); candidates `label_map` has no label for are left out."""
+        part = self.kept[row]
+        if part is None:
+            return []
+        got = next(x for x in self.parts[part]["rows"] if x["row"] == row)
+        ranked = sorted(((v, int(k)) for k, v in got["cands"].items() if int(k) != got["pick"]),
+                        key=lambda t: t[0], reverse=True)
+        return [g for _, k in ranked if (g := self.label_map.get((part, k)))]
+
+
+def row_splits(forks: dict[tuple[int, int], Any], kept: Sequence[int | None], speakers: Sequence[str],
+               mapped: dict[tuple[int, int], str], borrowed: frozenset[tuple[int, int]]) -> dict[int, tuple[int, str]]:
+    """S'+'s decisions (`Labels.splits`) from each line's best fork per part ({(part, line): `forced.Fork`}): a line is
+    split at the fork read in the part it is kept from when the fork's score reaches `forced.TAU`, the fork's most
+    likely label is one some line kept from that part was picked with (not `borrowed`), and that label's global label
+    is not the line's own."""
+    from . import forced
+
+    out = {}
+    for i, part in enumerate(kept):
+        fork = forks.get((part, i))
+        if fork is None or fork.score < forced.TAU or (part, fork.label) in borrowed:
+            continue
+        back = mapped.get((part, fork.label))
+        if back is not None and back != speakers[i]:
+            out[i] = (fork.k, back)
+    return out
+
+
+def label_map(parts: Sequence[dict], kept: Sequence[int | None],
+              speakers: Sequence[str]) -> tuple[dict[tuple[int, int], str], frozenset[tuple[int, int]]]:
+    """(`Labels.label_map`, `Labels.borrowed`) from the parts as recorded (`forced.Part.as_dict`), each line's kept part
+    and its global label. Every line kept from one part with one pick ends with the same label (the parts' labels are
+    named apart and merged by voice whole), so the vote only matters for a borrowed pick."""
+    votes: dict[tuple[int, int], Counter] = {}
+    every: dict[tuple[int, int], Counter] = {}
+    for n, part in enumerate(parts):
+        for x in part["rows"]:
+            key, label = (n, x["pick"]), speakers[x["row"]]
+            every.setdefault(key, Counter())[label] += 1
+            if kept[x["row"]] == n:
+                votes.setdefault(key, Counter())[label] += 1
+    mapped = {k: (votes.get(k) or v).most_common(1)[0][0] for k, v in every.items()}
+    return mapped, frozenset(k for k in every if k not in votes)
 
 
 def label_rows(source: Path, lines: Sequence[dict], *, language: str | None, gpu_tier: str | None,
                device: str | None, speech: SpeechSpans) -> Labels:
     """The speakers local MOSS gives `lines` (absolute seconds, in time order; `start`, `end`, `text`) over the
     source: each part's forced decode (`forced.label`), stitched and merged by voice as `moss-local`'s parts are
-    (`relink.linked`), each line's label and margin from the part the hand-over keeps it from. Takes GPU_LOCK for
-    the decode only. Raises `JointAsrError` as `transcribe` does."""
+    (`relink.linked`), each line's label and margin from the part the hand-over keeps it from, and the lines whose
+    voice sounds like another label of their part (`voice_marks`; none without the voiceprint model). Takes GPU_LOCK
+    for the decode only. Raises `JointAsrError` as `transcribe` does."""
     from ..model import UNKNOWN_SPEAKER
 
     budget_gib, plan = _prepare(MOSS_DIAR_ALIGNER, gpu_tier, device)
@@ -89,27 +152,57 @@ def label_rows(source: Path, lines: Sequence[dict], *, language: str | None, gpu
 
         parts = forced.label(model, processor, audio, lines, spans, language, budget_gib, PART_SECONDS)
         units = [(p.lo, p.hi, [{"row": i, "start": lines[i]["start"], "end": lines[i]["end"], "speaker": str(n),
-                                "margin": forced.margin(c)} for i, n, c in p.picks])
-                 for p in parts if p.picks]
+                                "margin": forced.margin(c), "part": k} for i, n, c, _ in p.picks])
+                 for k, p in enumerate(parts) if p.picks]
         got, merges, _ = linked(units, segments=False, audio=speech.pcm, backend=MOSS_DIAR_ALIGNER, orphans="row")
-        return parts, got, merges
+        return parts, got, merges, _voice_marks(lines, parts, got, speech)
 
-    parts, got, merges = _run(plan, budget_gib, run)
+    parts, got, merges, voice = _run(plan, budget_gib, run)
     by_row = {u["row"]: u for u in got}
     names: dict[str, str] = {}
-    speakers, margins = [], []
+    speakers, margins, kept = [], [], []
     for i in range(len(lines)):
         u = by_row.get(i)
         if u is None:
             speakers.append(UNKNOWN_SPEAKER)
             margins.append(None)
+            kept.append(None)
             continue
         # the part a label was first heard in stays on it (`stitch`'s `w<k>:`): the judge says which part it came from
         part = u["speaker"][:u["speaker"].index(":") + 1] if u["speaker"].startswith("w") else ""
         speakers.append(names.setdefault(u["speaker"], f"{part}S{len(names) + 1:02d}"))
         margins.append(u["margin"])
-    return Labels(speakers, margins, [p.as_dict() for p in parts], merges,
-                  sum(s == UNKNOWN_SPEAKER for s in speakers), plan.revision)
+        kept.append(u["part"])
+    recorded = [p.as_dict() for p in parts]
+    mapped, borrowed = label_map(recorded, kept, speakers)
+    forks = {(k, i): fork for k, p in enumerate(parts) for i, _, _, fork in p.picks if fork is not None}
+    return Labels(speakers, margins, recorded, merges, sum(s == UNKNOWN_SPEAKER for s in speakers), plan.revision,
+                  kept, mapped, borrowed, row_splits(forks, kept, speakers, mapped, borrowed),
+                  {i: names[label] for i, label in voice.items() if label in names})
+
+
+def _voice_marks(lines: Sequence[dict], parts: list, got: list[dict], speech: SpeechSpans) -> dict[int, str]:
+    """`voice_marks.marks` over the linked labels (before `label_rows` renames them), with the voiceprint model the
+    merges loaded; none for one label or without the model (the merges already warned), a warning if scoring fails."""
+    from ....reporting import current_reporter
+    from ..model import UNKNOWN_SPEAKER
+    from ..relink import VOICEPRINTS_CUDA
+    from . import voice_marks
+
+    by_row = {u["row"]: u["speaker"] for u in got}
+    if len(set(by_row.values())) < 2:  # one person: no alternative to point at
+        return {}
+    embed = VOICEPRINTS_CUDA.embed()
+    if embed is None:
+        return {}
+    try:
+        return voice_marks.marks(lines, [p.as_dict() for p in parts],
+                                 [by_row.get(i, UNKNOWN_SPEAKER) for i in range(len(lines))],
+                                 {u["row"]: u["part"] for u in got}, speech.pcm(), embed)
+    except Exception as error:  # noqa: BLE001 - the labels stand, only the judge's hint is lost
+        current_reporter().warning("moss-diar-voice-marks", f"声纹置信标没算成（{error}）",
+                                   impact="说话人裁判这次看不到声纹置信标")
+        return {}
 
 
 def unusable_reason(backend: str, gpu_tier: str | None, device: str | None) -> str | None:

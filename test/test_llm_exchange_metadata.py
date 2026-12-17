@@ -184,6 +184,38 @@ def test_correction_components_cover_entries_advice_and_notes() -> None:
     assert components["streamer_index_tokens"] == 0
 
 
+def test_correction_components_count_side_tracks_and_the_game_glossary() -> None:
+    """The glossary is measured whole, intros included, from the real template: each block's intro names its tag
+    inline, so reading the blocks as tagged blocks would start mid-intro."""
+    from finesub.llm.game_glossary import FRAGMENT
+    from finesub.llm.prompt_compose import load_prompt_template
+    from finesub.llm.prompt_tables import prompt_phrases
+
+    glossary = load_prompt_template(FRAGMENT, games="G", core="（无）", frequent="甲",
+                                    candidates_intro=prompt_phrases("game_glossary")["window_intro"],
+                                    candidates="rows|名|中文|依据|类别|注").strip()
+    user = f"<side_tracks>\n轨1\n</side_tracks>\n{glossary}\n\n<subtitles>\nx\n</subtitles>"
+    components = correction_input_components(window=_window(), counter=FakeCounter(),
+                                             messages=[{"role": "user", "content": user}])
+    assert components["side_track_tokens"] == len("轨1")
+    assert components["game_glossary_tokens"] == len(glossary)
+    no_glossary = correction_input_components(window=_window(), counter=FakeCounter(),
+                                              messages=[{"role": "user", "content": "<side_tracks>\nx\n</side_tracks>"}])
+    assert no_glossary["game_glossary_tokens"] == 0
+    # A closing tag quoted in the subtitles, with no glossary: nothing is counted.
+    stray = correction_input_components(window=_window(), counter=FakeCounter(),
+                                        messages=[{"role": "user", "content": "x </game_glossary_candidates> y"}])
+    assert stray["game_glossary_tokens"] == 0
+    # A delivery round after a request: the opening turn is sent again, so its blocks count; the fill's
+    # `<search_results>` is read from the fill.
+    delivery = correction_input_components(window=_window(), counter=FakeCounter(), messages=[
+        {"role": "system", "content": "s"}, {"role": "user", "content": user},
+        {"role": "assistant", "content": "<request>q</request>"},
+        {"role": "user", "content": "<search_results>\n结果\n</search_results>"}])
+    assert delivery["side_track_tokens"] == len("轨1") and delivery["game_glossary_tokens"] == len(glossary)
+    assert delivery["search_injection_tokens"] == len("结果")
+
+
 def test_knowledge_update_session_name_uses_chunk_number() -> None:
     assert "knowledge_update_response" in SESSION_RESPONSE_KINDS
     assert (

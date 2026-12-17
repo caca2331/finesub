@@ -1,4 +1,4 @@
-"""Parallel-safe admission control (docs/llm_harness_behavior.md).
+"""Parallel-safe admission control (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」).
 
 The limiter instance is shared across threads (``lru_cache``); before P7a its
 acquire was "check headroom → sleep → record", so concurrent callers saw the

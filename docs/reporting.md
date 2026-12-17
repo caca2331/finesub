@@ -153,7 +153,7 @@ failed(stage, message)
 | `debug("correction window attempt", …)` | `attempts.py` 每次重试 | debug |
 | `debug("correction window validation failed", …)` | 进入修复轮时 | debug |
 | `debug("llm api call", {model, tier, key, code, sec, n, backup?, kept?, why?})` | `llm_runtime._record_api_attempt`——**每次 REST 调用一条**，成功与失败同一处。`chat_complete` 是三种 transport 的唯一收口，所以这一个点覆盖全部 API 后端。`why` 只在失败时出现，写的是**端点自己回的那句话**（截 200 字符）——裸一个 `429` 分不出「这把 key 今天用完了」和「慢一点」。`backup` 只在这条是软超时发出的备份请求时出现；`kept` 是失败时留下的半截正文文件名（日志目录的 `api-partial/` 下）。因另一条先答而被断开的一行（`SUPERSEDED`）不算失败，不带 `why` | debug |
-| `llm-api-soft-timeout` / `llm-api-backup-outcome` | 一次 API 请求**静默**到软超时（这么久一个字节都没收到）时发前一条：写明它走到哪一步（还没收到响应头 / 已连上、还没出正文 / 正文已出多少字），并说已另发一个备份请求、原请求不断。这一对**成功**时再发后一条，写明是原请求还是备份答的、离它发出多少秒；另一条是被断开还是自己先失败了，看它那一行的返回码。两条都失败的不发后一条，结局只在 debug 级的 `llm api call` 那几行（Gemma4 检索没有这几行）。时限怎么算见 `llm_harness_behavior.md`「API 调用的两段超时」 | normal |
+| `llm-api-soft-timeout` / `llm-api-backup-outcome` | 一次 API 请求**静默**到软超时（这么久一个字节都没收到）时发前一条：写明它走到哪一步（还没收到响应头 / 已连上、还没出正文 / 正文已出多少字），并说已另发一个备份请求、原请求不断。这一对**成功**时再发后一条，写明是原请求还是备份答的、离它发出多少秒；另一条是被断开还是自己先失败了，看它那一行的返回码。两条都失败的不发后一条，结局只在 debug 级的 `llm api call` 那几行（Gemma4 检索没有这几行）。时限怎么算见 `llm_harness_behavior/transport-and-timeouts.md`「两段超时公式与口径不变量」 | normal |
 | `llm-stream-grounding-replaced` | `streaming.GeminiAssembler`：流里后一份 `groundingMetadata` 丢了前一份的来源（`groundingChunks` 或 `groundingSupports`）。只留最后一份；实测的流里它只出现一次，见到这条说明服务端改了形状，留下这条流做 fixture | normal |
 | `debug("agent call", {driver, model, code, sec, episode})` | `local_agent._report_attempt`，由 `_run_episode` 的 `finish_attempt` 调用——**每次本地 agent CLI 调用一条**，同样成功与失败同一处 | debug |
 | `debug("web search request", {provider, status, for, sec, retry})` | `web_search.WebSearchClient._report_request`，由 `_try_pool` 调用——检索与抽取、逐条与成批的**唯一**公共路径 | debug |
@@ -234,7 +234,7 @@ userinfo 剥掉——`[api] proxy` 与自定义 `base_url` 是用户自己的地
 实现是 `FileReporter`（恒定 verbose、按十分位节流 progress、单锁串行化多线程写入）与
 `FanOutReporter`（终端 + 文件）。清理沿用 `finesub_bootstrap.logs.prune` 的「保留最新 100 个」，
 与 install/session 日志共用预算。失败 API 请求留下的半截正文在同一目录的 `api-partial/` 子目录，
-用同一个函数清理、上限另算（最近 20 份，见 `llm_harness_behavior.md`「重试与拼接」）。
+用同一个函数清理、上限另算（最近 20 份，见 `llm_harness_behavior/transport-and-timeouts.md`「流中断、拼装例外、`api-partial/` 与连续超时中止」）。
 
 **产物正文不是日志。** `llm/` 下 dry-run 打印的 prompt 是产物正文而非日志，用守卫的 `# product output` 行内标记逐个放行——比整模块豁免窄，且每次使用都是
 可 grep 的显式动作。

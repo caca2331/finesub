@@ -1,0 +1,35 @@
+# Chat condensation, the Decisions route (`side_tracks.condense.decisions_prompt`): GAr of round 3 of the chat experiment.
+# One request per 60-second bucket: `standard` and `transcript` are the shared input ($a-$b the bucket's seconds,
+# $p-$c the transcript's, $asr its lines as `start|text`); each open comment is one yes/no question (`question`, $t
+# its seconds, $text the comment). The criteria are one text: Gemini sends `helps` / `no_help` in each question's own
+# criteria field; a vendor without that field gets `lead` (with $helps and $no_help) after the question.
+# Changing any text here changes what the frozen bar was fitted on: bump `version` and re-fit (explore/side_track_ab/).
+
+version = "decisions-v1"
+
+standard = '''
+Live chat comments posted between $a and $b seconds of a Japanese live stream will be condensed and handed, together with the transcript below, to a model that corrects the transcript into subtitles and translates them. That model sees only the comments that are kept. Each question quotes one comment and is judged on its own.
+
+The standard: a comment helps when that model, reading the transcript alone, would write or translate something the streamer says wrongly, could not tell what it means, or would not know what it answers or reacts to, and this comment supplies what is missing. That is the case when the streamer, in a line that starts within 30 seconds after the comment was posted (timestamps are rough, so a line that starts up to 5 seconds before the comment also counts; the window goes by when the line starts and is a hard limit):
+- reads the comment aloud, in full or in part, possibly misheard or slightly reworded. This is the surest kind of help, and it counts even when the transcript already has the words right: the model has to know the line quotes the chat. A line that says this comment's own particular words again after it was posted is reading it, not sharing words by chance;
+- answers it, or picks up, jokes about or reacts to what it says;
+- replies in words that say little by themselves (such as 「そうそう」「確かに」「まあね」「無理」) to what this comment says or asks: the comment is what tells the reader what the streamer agrees with or answers;
+- says a name or word that the transcript got wrong, and this comment writes it correctly. The transcript is speech recognition output, so compare by sound.
+Lines outside that window are only context. Judge each comment by itself: one that says the same as other comments helps just as much, and whether other comments could supply the same thing does not matter. When the streamer reacts to a wave of comments (many people asking, joking or cheering about the same thing), each comment that shows what the wave is about helps. When the streamer is plainly answering one particular comment, another comment helps through that answer only if it says or asks the same thing; it can still help by writing correctly a word the transcript got wrong.
+
+A comment does not help when the streamer never touches what it says; when it answers a question of the streamer's and the streamer does not react to the answers; when it only happens to share words with what the streamer says (both describing the same thing on screen, say) and the streamer is not reacting to it; or when the streamer only thanks or greets the chat as a whole. When the streamer does read out, answer or react to this comment, it helps even if the line is clear on its own.'''
+
+transcript = '''
+What the streamer said from $p to $c seconds, one line per utterance as start seconds|text. It is speech recognition output: words may be misheard or written with other kanji or kana, so match comments by sound, not by spelling.
+$asr'''
+
+question = '''
+The comment posted at $t seconds: 「$text」. By the standard above, does it help? First check whether a line starting within 30 seconds after it says this comment's words again (read aloud, possibly misheard or slightly reworded): that alone makes it help.'''
+
+[criteria]
+helps = '''
+reading the transcript alone, the subtitle model lacks something about one of the streamer's lines (how to write or translate it, what it answers or reacts to, or that it reads out the chat), and this comment supplies it'''
+no_help = '''
+this comment supplies nothing the subtitle model lacks about the streamer's lines'''
+lead = '''
+Yes means: $helps. No means: $no_help.'''

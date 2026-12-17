@@ -10,6 +10,10 @@ class UnsafeArchivePath(ValueError):
     pass
 
 
+class UnexpectedArchiveLayout(ValueError):
+    """The archive is not shaped the way the caller said it would be."""
+
+
 #: Names Windows reserves for devices, at any directory depth and with any
 #: extension. Writing to one goes to the device rather than to a file: `NUL`
 #: swallows its content silently, so a member named that way is either a
@@ -47,13 +51,55 @@ def _validated_member(info: ZipInfo) -> PurePosixPath:
     return member
 
 
-def safe_extract_zip(archive_path: Path, destination: Path) -> list[Path]:
+def _strip_top_directory(
+    validated: list[tuple[ZipInfo, PurePosixPath]], archive_path: Path
+) -> list[tuple[ZipInfo, PurePosixPath]]:
+    """Drop the one directory every member sits in; refuse any other shape.
+
+    Guessing which entry to lift would install whatever happened to be first.
+    """
+
+    tops = {member.parts[0] for _info, member in validated}
+    loose = [
+        info.filename
+        for info, member in validated
+        if len(member.parts) == 1 and not info.is_dir()
+    ]
+    if len(tops) != 1 or loose:
+        raise UnexpectedArchiveLayout(
+            f"{archive_path.name} should hold one top-level directory, "
+            f"got {sorted(tops)}"
+        )
+    return [
+        (info, PurePosixPath(*member.parts[1:]))
+        for info, member in validated
+        if len(member.parts) > 1
+    ]
+
+
+def safe_extract_zip(
+    archive_path: Path,
+    destination: Path,
+    *,
+    strip_top_directory: bool = False,
+) -> list[Path]:
+    """Extract `archive_path` into `destination`, refusing members that escape it.
+
+    With `strip_top_directory`, the archive must wrap everything in one
+    directory, and its contents land in `destination` directly. Done here
+    rather than by renaming afterwards: on Windows a scanner holding a freshly
+    written file makes renaming its directory fail, which is the failure
+    `fsops.replace_path` exists to wait out at activation.
+    """
+
     destination = destination.expanduser().resolve()
     destination.mkdir(parents=True, exist_ok=True)
     extracted: list[Path] = []
 
     with ZipFile(archive_path) as archive:
         validated = [(info, _validated_member(info)) for info in archive.infolist()]
+        if strip_top_directory:
+            validated = _strip_top_directory(validated, archive_path)
         for info, member in validated:
             target = destination.joinpath(*member.parts)
             try:

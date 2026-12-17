@@ -761,3 +761,10 @@ def test_a_finished_three_pass_task_is_judged_with_pass_1s_shape(tmp_path, monke
     assert not orchestration._judge_owed(task_request(tmp_path, stable), art), "no record: one pass, covered"
     three_pass.record_choice(art, three_pass.PassChoice("three-pass", True))
     assert orchestration._judge_owed(task_request(tmp_path, stable), art), "pass 1's units need their acts"
+
+
+def test_a_quality_translation_task_may_use_side_tracks_given_after_it_started(tmp_path):
+    """The task records whether side tracks *may* be used (`side_tracks.tracks.usable`), not whether a file was given:
+    one started without `--side-track` reads a file given on a later run (docs/manual/guide/side-tracks.md)."""
+    choice = three_pass.task_choice(request(tmp_path, speaker_judge="text"), None, [])
+    assert choice.side_tracks

@@ -68,9 +68,9 @@ def episode(corpus: str, key):
 
 def arms(filtered, embeddings, frames):
     """Both timelines from ONE clustering pass: `(probs, frame_seconds)` per arm."""
-    from finesub.speech.diarization import diarizen_assemble as assembler
+    from finesub.speech.diarization import chunk_assemble as assembler
     from frame_grid import to_frame_grid
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
 
     smoothed = runner.median_filtered(filtered)

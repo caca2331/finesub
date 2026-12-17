@@ -1,7 +1,7 @@
-"""The preparation task's descriptions in the person table (v27): where a candidate's description comes from
+"""The preparation task's descriptions in the person table (v27 on): where a candidate's description comes from
 (`prompt.candidates`: the preparation task's `speakers` only), how the table shows it (`people_io.render_table`:
-`〔准备任务〕`, whole, before the judges' notes and outside `NOTES_SHOWN`), the prompt's two templates, and v25's
-prompt byte for byte when no candidate has a description."""
+`〔准备任务〕`, whole, before the judges' notes and outside `NOTES_SHOWN`), the prompt's two templates, and the
+relay prompt pinned by digest (`RELAY_DIGEST`) when no candidate has a description."""
 
 from __future__ import annotations
 
@@ -65,9 +65,10 @@ def relay_run(tmp_path, pool=(P.Candidate("Ema"), P.Candidate("Coco")), **option
     return stable, client
 
 
-#: the digest of every prompt `relay_run` renders, taken on `58827b8f8`'s code (v25's relay): v27 with no
-#: description renders it byte for byte
-RELAY_DIGEST = "261af5ffbdae6f66c92f7fbcc170fdb25a4f74f50020bdabbb2cda52529d1307"
+#: the digest of every prompt `relay_run` renders with no description. v25's relay (`58827b8f8`) and v27 rendered
+#: `261af5ff…`; v30 reworded the cloud errors paragraph, v32 the voice lines (branch `voice-marks-judge`'s v28) and
+#: v34 the rules (the judge-rules simplification), so it is taken on v34's code
+RELAY_DIGEST = "a3fbfa79b5dae6dd80bdeb426ff1fd2c1638f2a490f9ec1a1bc93bd77658959d"
 
 LONG = "星穹铁道节目的主持人，负责串场与提问；被叫：フク郎さん、フクロウさん；自称「僕」，语尾带「〜ですね」；" \
        "开场自我介绍「AKAフローキング、ミスターフク郎」，全片串场的都是他，所以列他。"
@@ -86,7 +87,7 @@ def test_a_description_comes_from_the_preparation_task_speakers_only():
 def test_the_description_follows_the_candidate_whole_and_outside_the_notes_limit():
     assert len(LONG) > 80, "the preparation task's length is its own business: the judge does not cut it"
     notes = [{"op": "add", "key": "c:Coco", "text": "x" * 200}, {"op": "add", "key": "c:Coco", "text": "y" * 200}]
-    entry = {"prompt_version": "speaker-judge-v27", "segment": 2, "stage": [], "writes": [], "people": notes,
+    entry = {"prompt_version": "speaker-judge-v30", "segment": 2, "stage": [], "writes": [], "people": notes,
              "persons": {}, "mentions": ["c:Coco"]}
     table = T.replay(["Ema", "Coco"], [("u1", entry)], prepared={c.name: c.note for c in NOTED})
     lines = sorted(PIO.render_table(table).splitlines())  # the latest mentioned first: Coco, then Ema
@@ -97,25 +98,24 @@ def test_the_description_follows_the_candidate_whole_and_outside_the_notes_limit
     assert sorted(PIO.render_table(plain).splitlines())[1] == f"- p2 Coco：〔第2段〕{'y' * 200}"
 
 
-def test_v27_says_who_wrote_the_descriptions_and_records_its_version(tmp_path):
+def test_the_prepared_judge_says_who_wrote_the_descriptions_and_records_its_version(tmp_path):
     stable, client = relay_run(tmp_path, pool=NOTED)
     system, user = client.seen[0]
-    assert R.PROMPT_VERSION == "speaker-judge-v27" and R.prepared_notes(NOTED)
+    assert R.prepared_notes(NOTED)
     assert f"- p1 Ema：〔准备任务〕{NOTED[0].note}" in user
     assert "人物表（整份共用；认作、连轨与线索都是前面各段的裁判写的，〔准备任务〕那段是准备任务写的，都可能有错" in user
-    assert ("人物表里候选那一行的〔准备任务〕是准备任务从节目资料与全片台词写的，可能写错：其中「被叫：」列的当面叫法与"
-            "自报姓名，和候选名一样可以当认作这位候选的名字凭据") in system
-    assert "；候选那一行的〔准备任务〕是准备任务写的，「台词里叫」汇总了" in system
-    assert ("（不是候选那一行汇总的「台词里叫」），与候选的名字或候选那一行〔准备任务〕「被叫：」列的叫法对得上。"
+    assert ("- **〔准备任务〕**：候选那一行里准备任务写的，可能写错。「被叫：」列的当面叫法与自报姓名，和候选名一样算"
+            "名字凭据") in system
+    assert ("（不是候选那一行汇总的「台词里叫」），对上候选名或〔准备任务〕「被叫：」。"
             in system), "the identification gate takes the description's 「被叫」 names"
-    v6 = (PROMPT_TEMPLATE_DIR / P.PEOPLE_SYSTEM_TEMPLATE).read_text(encoding="utf-8")
-    assert "〔准备任务〕" not in v6 and "（不是候选那一行汇总的叫法），与候选的名字对得上。" in v6, "v6 untouched"
+    plain = (PROMPT_TEMPLATE_DIR / P.PEOPLE_SYSTEM_TEMPLATE).read_text(encoding="utf-8")
+    assert "〔准备任务〕" not in plain and "（不是候选那一行汇总的叫法），对上候选名。" in plain, "the plain system keeps its gate"
     assert all(f"〔准备任务〕{NOTED[0].note}" in seen[1] for seen in client.seen), "every unit's table shows it"
     windows = json.loads(jd.sidecar_path(stable).read_text(encoding="utf-8"))["windows"]
-    assert {w["prompt_version"] for w in windows} == {"speaker-judge-v27"}
+    assert {w["prompt_version"] for w in windows} == {R.PROMPT_VERSION}
 
 
-def test_with_no_description_on_any_candidate_the_prompt_is_v25_s_byte_for_byte(tmp_path):
+def test_with_no_description_on_any_candidate_the_prompt_matches_the_relay_digest(tmp_path):
     stable, client = relay_run(tmp_path, pool=(P.Candidate("Ema"), P.Candidate("Coco")))
     assert hashlib.sha256(json.dumps(client.seen, ensure_ascii=False).encode("utf-8")).hexdigest() == RELAY_DIGEST
     windows = json.loads(jd.sidecar_path(stable).read_text(encoding="utf-8"))["windows"]

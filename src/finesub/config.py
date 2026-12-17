@@ -13,7 +13,7 @@ structured tables are validated by the domain that owns them
 ``model_routes`` for the presets under ``[llm]``). Unknown tables are ignored on
 purpose, so a newer front end's settings do not break an older reader.
 
-Purely stdlib, and it must stay that way: ``finesub.speech`` reads it
+Purely stdlib (plus the `tomli` backport on 3.10), and it must stay that way: ``finesub.speech`` reads it
 and may not grow an ``llm`` dependency.
 """
 
@@ -22,7 +22,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 import os
 from pathlib import Path
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python 3.10
+    # The thin CLI's shell runs `finesub telemetry` on its own interpreter,
+    # which may be 3.10; its wheel declares the `tomli` backport for that case
+    # (`finesub_bootstrap/user_config.py` reads the file the same way).
+    import tomli as tomllib  # type: ignore[no-redef]
 from typing import Any, Dict, Tuple
 
 from .paths import resolve_config_file

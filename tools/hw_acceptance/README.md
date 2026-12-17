@@ -2,12 +2,12 @@
 
 给有 A 卡 / I 卡 / Mac 等硬件的贡献者用：在**同一台机器**上跑两臂管线——候选（要验收的加速路径）
 与参照（默认是 CPU 路径，`--device cpu`）——再按开发原则里的复核门槛打分，交回一份带版本的 JSON。
-这些平台的等级（官方 / 社区验收 / 实验）见 `docs/manual/resources.md`；**等级不改变任何行为**，
+这些平台的等级（官方 / 社区验收 / 实验）见 `docs/manual/guide/resources.md`；**等级不改变任何行为**，
 交回记录只是把「实验」升为「社区验收」。
 
 ## 跑
 
-需要装了 `[asr]` 的源码 checkout（`docs/manual/repo-install.md`）和 ffmpeg。
+需要装了 `[asr]` 的源码 checkout（`docs/manual/guide/source-install.md`）和 ffmpeg。
 
 ```bash
 python -m tools.hw_acceptance.run --out tmp/hw-acceptance a.mp4 b.mp4 long-talk.mp4
@@ -53,7 +53,7 @@ CTranslate2、加速器与平台），不含音频和字幕。
 作为只报数的指标够用，别拿它当门槛。
 
 `review_triggers` 列出越过门槛的项（`README_DEV.md` 开发原则 A 类，默认沿用
-`docs/bench-baselines.md` 第十节判据 1–3，另加 ASR 覆盖率差 ≤1%，即识别出的段覆盖的语音占 VAD 语音的比例）。**越过门槛不等于不通过**，它要求
+`docs/experiments/bench-baselines.md` 第十节判据 1–3，另加 ASR 覆盖率差 ≤1%，即识别出的段覆盖的语音占 VAD 语音的比例）。**越过门槛不等于不通过**，它要求
 在记录里逐条回答三问：
 
 1. 带方向的量（词起点偏差、覆盖率差）是否在所有文件上同号，且每份都超过门槛
@@ -65,5 +65,5 @@ CTranslate2、加速器与平台），不含音频和字幕。
 则是修实现。救援次数只比两边都有的级：不支持 beam 的后端，beam 那一级被剔除
 （`rescue.beam_rescue_attempted.excluded`）；`refine_fallback` 是退回 teacher-force 的窗口数。
 
-记录由维护者整理进 `docs/bench-baselines.md`，并在 `src/finesub/speech/runtime/support_levels.py`
+记录由维护者整理进 `docs/experiments/bench-baselines.md`，并在 `src/finesub/speech/runtime/support_levels.py`
 的 `_COMMUNITY` 里登记那一对（平台，厂商）。

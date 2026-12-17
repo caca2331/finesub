@@ -3,15 +3,16 @@
 Units are dicts with `start`, `end`, `text`, `speaker` (absolute seconds), as `stitch` hands them on. Three kinds
 of spot (`docs/joint-asr.md`「退化的修补」):
 
-* a miss (35t, MAI2): a gap of at least GAP_MIN s between the units, each widened by PAD, in which Silero hears
-  at least GATE s of speech;
-* a repetition run (35t): one sequence of 1-4 units said REPEAT_MIN times in a row; FAST when one repetition
+* a miss (Gemini, MAI2, Qwen, Scribe): a gap of at least GAP_MIN s between the units, each widened by PAD, in which
+  Silero hears at least GATE s of speech, or else, in a gap of `singing.LEAST` s or more, `singing.GATE` s are sung
+  (a song under its music); MAI2, Qwen and Scribe ask it of themselves again (`reask`), a song apart from talk;
+* a repetition run (Gemini): one sequence of 1-4 units said REPEAT_MIN times in a row; FAST when one repetition
   takes under FAST_UNIT s, quicker than anyone talks, which `patch_fast` trims locally;
-* a window with words but no speaker on any (35t), which the adapter flags.
+* a window with words but no speaker on any (Gemini), which the adapter flags.
 
 Scribe's timestamp collapse and glued word are found and spliced in `scribe.py`, with the helpers here.
 
-What comes back for a spot -- another model's text (35t Live) or the backend's own re-ask -- only adds units
+What comes back for a spot -- another model's text (Transcribe Live) or the backend's own re-ask -- only adds units
 in that spot or replaces the run; `anchored` takes what Live wrote between the words either side of the spot,
 `trim_echo` drops its edges where they repeat the neighbours, and `implausible` says why a text cannot be used.
 """
@@ -25,19 +26,29 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
+from ...reporting import current_reporter
 from ...subtitles.metrics import weighted_char_count
+from . import cuts, singing
+from .cache import CacheMiss
 
-#: `--asr-repair`: `on` repairs at no quota (35t through Live), `quota` also re-asks 35t on its daily requests.
+#: `--asr-repair`: `on` repairs at no quota (Gemini through Live), `quota` also re-asks Gemini on its daily requests.
 MODES = ("on", "quota", "off")
-#: A speakerless 35t window labelled by voice: no reader has judged it, so it stays off (owner 2026-11-02: what no
+#: A speakerless Gemini window labelled by voice: no reader has judged it, so it stays off (owner 2026-11-02: what no
 #: acceptance has judged is off by default; internal, not an option).
 SPEAKERLESS_BY_VOICE = False
 
 GAP_MIN = 2.0
 PAD = 0.3
 GATE = 1.5
-#: Gaps closer than this are re-asked as one span where the answer has times (MAI2, 35t's `quota`).
+#: Gaps closer than this are re-asked as one span where the answer has times (MAI2, Qwen, Gemini's `quota`); a song
+#: never joins another gap.
 MERGE_WITHIN = 60.0
+#: Seconds of audio either side of a span a backend is asked again (`reask`), out to a pause.
+REASK_PAD = 10.0
+#: A song's span (`Gap.song`) is asked with this much either side, out to a pause, unless the backend says less
+#: (`reask`'s `song_pad`): ten seconds of talk beside it made Qwen write the talk and leave the song out (owner
+#: 2026-12-10; Scribe and MAI2 read the same with 0 or 1 s, and 1 s out to a pause is the cautious one).
+SONG_PAD = 1.0
 REPEAT_MIN = 10
 FAST_UNIT = 0.12
 #: A fast run keeps this many repetitions per second of it (at least FAST_KEEP_MIN).
@@ -81,31 +92,46 @@ def key(text: str) -> str:
 class Gap:
     start: float
     end: float
-    voiced: float
+    voiced: float  # Silero on the mix
+    sung: float | None = None  # the singing detector's seconds; asked only in a gap of `singing.LEAST` s or more
+
+    @property
+    def heard(self) -> float:
+        """The seconds of voice the gap's re-asks are ordered by (Gemini): the larger of the two, not their union."""
+        return max(self.voiced, self.sung or 0.0)
+
+    @property
+    def song(self) -> bool:
+        """Opened by its singing, or opened by the mix and at least `singing.SONG_SHARE` sung (a song's mix often
+        has a second or two Silero takes for speech): re-asked apart from talk."""
+        return self.sung is not None and (
+            self.voiced < GATE or self.sung >= singing.SONG_SHARE * (self.end - self.start))
 
     def as_list(self) -> list[float]:
         return [round(self.start, 2), round(self.end, 2)]
 
 
-def gaps(units: Sequence[dict], total: float, voiced: Callable[[float, float], float]) -> list[Gap]:
-    """The gaps Silero hears speech in, by start."""
+def gaps(units: Sequence[dict], total: float, speech) -> list[Gap]:
+    """The gaps a voice is heard in, by start: GATE s of Silero on the mix (`speech.voiced`), or else, in a gap of
+    `singing.LEAST` s or more, `singing.GATE` s sung (`speech.sung`; shorter ones are mostly ad-libs a reader would
+    delete anyway)."""
     spans = sorted((u["start"] - PAD, u["end"] + PAD) for u in units)
-    out, at = [], 0.0
+    found, at = [], 0.0
     for a, b in [*spans, (total, total)]:
         if a - at >= GAP_MIN:
-            heard = voiced(at, a)
-            if heard >= GATE:
-                out.append(Gap(at, a, heard))
+            found.append(Gap(at, a, speech.voiced(at, a), speech.sung(at, a) if a - at >= singing.LEAST else None))
         at = max(at, b)
-    return out
+    return [g for g in found if g.voiced >= GATE or (g.sung or 0.0) >= singing.GATE]
 
 
 def merged(found: Sequence[Gap], within: float = MERGE_WITHIN,
            longest: float = math.inf) -> list[tuple[float, float, list[Gap]]]:
-    """Gaps less than `within` apart as one span, no longer than `longest` s: (start, end, its gaps)."""
+    """Gaps less than `within` apart as one span, no longer than `longest` s, a song alone (`Gap.song`): (start, end,
+    its gaps)."""
     out: list[tuple[float, float, list[Gap]]] = []
     for g in found:
-        if out and g.start - out[-1][1] < within and g.end - out[-1][0] <= longest:
+        if (out and not g.song and not out[-1][2][-1].song and g.start - out[-1][1] < within
+                and g.end - out[-1][0] <= longest):
             out[-1] = (out[-1][0], g.end, [*out[-1][2], g])
         else:
             out.append((g.start, g.end, [g]))
@@ -181,7 +207,7 @@ def anchored(answer: str, left: str, right: str) -> tuple[str, str | None]:
     """(new text, why not) from what Live wrote over a spot and the words either side of it (`left`, `right`:
     normalised, in time order): the right side is aligned first, then the left in what comes before it; the text
     between the last match on the left and the first on the right is new. Not when it is shorter than a match
-    (`nothing_between`: Live wrote what 35t has), a side with words is not found next to the spot (`unheard`: no
+    (`nothing_between`: Live wrote what Gemini has), a side with words is not found next to the spot (`unheard`: no
     telling where the spot is in the answer), or it is an echo of the sides (`echo`)."""
     norm, idx = _mapped(answer)
     if not norm:
@@ -206,13 +232,18 @@ def anchored(answer: str, left: str, right: str) -> tuple[str, str | None]:
     return answer[start:end].strip(), None
 
 
-def implausible(text: str, voiced: float, language: str | None, *, script: bool = True) -> str | None:
-    """Why a text that came back for a spot is not used, or None; the script is checked only with `script`."""
+def implausible(text: str, voiced: float, language: str | None, *, script: bool = True,
+                sung: Callable[[], float] | None = None) -> str | None:
+    """Why a text that came back for a spot is not used, or None; the script is checked only with `script`.
+    `voiced`: Silero's seconds on the mix there; `sung()`: the seconds of voice there with the singing, asked only when the text is
+    too dense for `voiced` (a song: the mix's Silero hears a fifth of it, music-bench C2 English 15.9 of 80.2 s)."""
     from .mosspro import wrong_script
 
     if not key(text):
         return "empty"
-    if weighted_char_count(text) > MAX_CHARS_PER_SECOND * max(voiced, 0.1):
+    dense = weighted_char_count(text)
+    if dense > MAX_CHARS_PER_SECOND * max(voiced, 0.1) and (
+            sung is None or dense > MAX_CHARS_PER_SECOND * max(voiced, sung(), 0.1)):
         return "too_dense"
     if script and wrong_script([{"text": text}], language):
         return "script"
@@ -320,3 +351,82 @@ def relabel(new: Sequence[dict], voices) -> dict[str, str]:
     match is not in the map. Not by the seconds both talk in the padding: the same link across windows was dropped
     (`stitch`), and one call's labels mix people (owner 2026-11-21)."""
     return voices.match(blocks(new))
+
+
+# --- asking a miss again ----------------------------------------------------------------------------------
+
+
+def reask(units: list[dict], *, via: str, name: str, total: float, ask: Callable[[float, float], list[dict]],
+          speech, voiceprints, window: float, known: Sequence[tuple[float, float]] = (),
+          shape: Callable[[list[dict]], list[dict]] = list,
+          breaks_of: Callable[[list[dict]], list] = cuts.word_breaks,
+          song_pad: float = SONG_PAD) -> tuple[list[dict], list[dict]]:
+    """The units, in their order, with what asking the backend again over each span of gaps recovered put where it
+    goes (`insert_at`), and one log entry per span (MAI2, Qwen and Scribe, which bill by audio or tokens). Gaps closer than MERGE_WITHIN are one span, REASK_PAD
+    s of audio either side out to a pause (`cuts.padded`), one `window` at most: a re-ask is not split like the
+    first pass's windows, and a talk gap that does not fit one with its padding (over `window` - 2 x REASK_PAD) is a
+    whole window the backend heard no talk in (Qwen's opening jingles), not asked again. A song is a span of its own
+    (`merged`) with `song_pad` s either side out to a pause (0: the gap alone, not out to a pause; Qwen), asked when
+    that fits one `window`; its log entry says `song`.
+
+    `ask(lo, hi)` is the backend's words for [lo, hi], absolute times; `known` the spans already asked (cached),
+    taken where their edges fall in the ranges `cuts.padded` allows. Only the words inside a gap (PAD either side)
+    are taken, less an edge that repeats the neighbours (`trim_echo`) and any fast repetition run (`runs`,
+    `Run.fast`: a loop the re-ask wrote, logged as `looped`; a refrain at a singer's pace is kept). The answer numbers its speakers anew: a label
+    is matched to the transcript's by voice (`relabel`; one with under `relink.RESCUE_MIN` s of voice to no one),
+    else it has no speaker -- a few recovered words are not a new person. `shape` makes one gap's words into units
+    (MAI2: the words; Qwen: a segment a sentence); `breaks_of` says where the units break, for the pauses a span
+    ends at (`cuts.word_breaks`, `cuts.segment_breaks`). A failed span is given up with one warning (`name` the
+    backend's), the rest goes on (owner 2026-11-02)."""
+    from .relink import Voices
+
+    voices = Voices(speech.pcm, voiceprints, blocks(units))
+    log, new_units, failed = [], [], []
+    spans = merged(gaps(units, total, speech), longest=window - 2 * REASK_PAD)
+    pauses = cuts.pauses_of(speech.spans()) if spans else []
+    breaks = breaks_of(units) if spans else []
+    for a, b, found in spans:
+        song = found[0].song  # a song is alone in its span
+        if song and not song_pad:
+            lo, hi = max(0.0, a), min(total, b)
+        else:
+            lo, hi = cuts.padded(a, b, song_pad if song else REASK_PAD, pauses, total, known, longest=window,
+                                 breaks=breaks)
+        entry = {"repair": "miss", "via": via, "span": [round(lo, 2), round(hi, 2)],
+                 "gaps": [g.as_list() for g in found], **({"song": True} if song else {})}
+        log.append(entry)
+        if hi - lo > window:
+            entry["skipped"] = "longer than a window"
+            continue
+        try:
+            words = ask(lo, hi)
+        except CacheMiss:
+            entry["failed"] = "not cached (calls off)"
+            continue
+        except Exception as error:  # noqa: BLE001 -- a failed spot is given up, the task goes on (owner 2026-11-02)
+            entry["failed"] = f"{type(error).__name__}: {error}"[:300]
+            failed.append(entry)
+            continue
+        mapping = relabel(words, voices)
+        inserted = looped = 0
+        for g in found:
+            inside = [w for w in words if w["start"] >= g.start - PAD and w["end"] <= g.end + PAD]
+            left, right = neighbours(units, g.start, g.end)
+            first, end = trim_echo([w["text"] for w in inside], left, right)
+            kept = inside[first:end]
+            for r in reversed([r for r in runs(kept) if r.fast]):  # a loop (Scribe: 400 zero-length 嘘 in a song);
+                # a sung "na" ten times at a singer's pace is kept
+                looped += r.stop - r.first
+                del kept[r.first:r.stop]
+            got = shape([dict(w, speaker=mapping.get(w["speaker"])) for w in kept])
+            new_units.append((g.start, got))
+            inserted += len(got)
+        entry.update(inserted=inserted, speakers=mapping, **({"looped": looped} if looped else {}))
+    if failed:
+        current_reporter().warning("cloud-repair-failed", f"{name} 重问 {len(failed)} 处失败（{failed[0]['failed']}）",
+                                   impact="这几处的空档照原样留着；metadata 里记了是哪几处")
+    out = list(units)
+    for start, got in new_units:  # each gap's words where they go, the transcript's own order kept
+        at = insert_at(out, start)
+        out[at:at] = got
+    return out, log

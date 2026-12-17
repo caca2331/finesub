@@ -1,4 +1,4 @@
-"""Three passes' pass 3: proofreading the finished subtitles (`docs/llm_harness_behavior.md`「三个 pass」).
+"""Three passes' pass 3: proofreading the finished subtitles (`docs/llm_harness_behavior/passes-and-proofread.md`「Pass 3 整片校对」).
 
 Runs once pass 2's windows are stitched and the final SRT's timeline is post-processed, on the subtitles a
 viewer sees: per correction window, one call that reads the corrected text, the translation and how long each

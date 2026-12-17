@@ -1,6 +1,6 @@
 """Three passes' pass 2: the correction window over the lines pass 1 grouped (`SubtitleWindow.grouped`) --
 its own prompt set and version, examples marked 可并 where they merge, and merges checked against 可并
-(docs/llm_harness_behavior.md 「三个 pass」)."""
+(docs/llm_harness_behavior/passes-and-proofread.md「Pass 2 分组与回退」)."""
 
 from __future__ import annotations
 

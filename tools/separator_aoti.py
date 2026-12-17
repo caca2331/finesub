@@ -4,7 +4,7 @@ The build itself lives in
 ``finesub.speech.preprocessing.separator.separator_aoti`` because production calls
 it too -- a machine with a C++ compiler builds its own packages on first run.
 This wrapper exists to build one into a chosen directory and print the manifest,
-which is how the benchmark variants in docs/separator-optimization.md are made.
+which is how the benchmark variants in docs/experiments/separator-optimization.md are made.
 """
 
 from __future__ import annotations

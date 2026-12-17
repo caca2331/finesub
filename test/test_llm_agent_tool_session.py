@@ -175,7 +175,8 @@ def test_the_server_walks_an_agent_from_next_task_to_accepted(tmp_path) -> None:
 
 
 def test_a_validators_repair_instruction_reaches_the_model(tmp_path, monkeypatch) -> None:
-    """The server is generic: what to send next comes from the validator (a patch, for a window answer)."""
+    """The server is generic: what to send next comes from the validator (a patch, for a window answer). The
+    instruction lists the errors itself, so the error list is not sent beside it."""
 
     def build(_manifest):
         return lambda candidate, _m: ValidationResult.repairable(
@@ -185,8 +186,7 @@ def test_a_validators_repair_instruction_reaches_the_model(tmp_path, monkeypatch
     server = _server(_runtime(tmp_path))
     _call(server, 1, "next_task")
     rejected = _call(server, 2, "submit", payload="anything")
-    assert rejected["validation_errors"] == ["row 4 missing"]
-    assert rejected["repair_instruction"] == "send only row 4"
+    assert rejected["repair_instruction"] == "send only row 4" and "validation_errors" not in rejected
 
 
 def test_the_gate_still_bites_when_a_block_is_not_pushed(tmp_path) -> None:

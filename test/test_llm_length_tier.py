@@ -1,4 +1,4 @@
-"""Where a task's length ratio comes from (`length_tier`; `docs/llm_harness_behavior.md`「合并门槛与任务的长度比例」): an explicit `--split-length-scale`, the injected style's `[字幕长度]` tier, `config.toml`, 1.0 --
+"""Where a task's length ratio comes from (`length_tier`; `docs/llm_harness_behavior/window-io-and-thresholds.md`「合并门槛与任务长度比例」): an explicit `--split-length-scale`, the injected style's `[字幕长度]` tier, `config.toml`, 1.0 --
 resolved once the style is settled, recorded with the choice of passes, and kept by a resumed task."""
 
 from __future__ import annotations

@@ -117,7 +117,7 @@ class CorrectionVariant:
     # Whether the set's prompt and validation follow the window's length ratio. The capable sets merge by the
     # thresholds, which scale; basicA states no number that scales, so its prompt (worked examples' durations
     # included) and validation stay at the standard tier's whatever the task's ratio (efficiency is unaffected
-    # by the length tier, docs/llm_harness_behavior.md「合并门槛与任务的长度比例」).
+    # by the length tier, docs/llm_harness_behavior/window-io-and-thresholds.md「合并门槛与任务长度比例」).
     follows_length_scale: bool = True
 
     def own_thresholds(self, thresholds: Thresholds) -> Thresholds:
@@ -221,7 +221,7 @@ _CAPABLE_C = CorrectionVariant(
 # its `turn` column also reads 可并, and pass 1 has dropped the lines it would discard, so its hallucination
 # section is its own. Pass 1 did the speaker calls, so it has no shape section, and its sources are grouped
 # lines: two at most, three for a filler sandwich. Six columns, the reason for running past the usual length
-# in the row's note (docs/llm_harness_behavior.md「Prompt 信息」). It shows capableC's worked examples, in
+# in the row's note (docs/llm_harness_behavior/window-io-and-thresholds.md「各变体输出契约」). It shows capableC's worked examples, in
 # their grouped overlay where they have one. The window, not the cell, says its lines are grouped
 # (`SubtitleWindow.grouped`): keyed by the cell's variant, named on its own so a window record says which set
 # it got.

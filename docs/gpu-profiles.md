@@ -162,7 +162,7 @@ large-v3 级模型在 `standard` 上只剩 6.5 − 3.82 = 2.7 GiB，**够共驻�
 
 （说的是 worker 数，不是档位数——档位现在有五个。）曾有一个 16GB / 4 实例的 `max` 档，
 **0.5.0 移除**。理由不是它多余，是它**更慢**：
-[`separator-optimization.md`](separator-optimization.md) E7 的 worker 阶梯把吞吐峰值
+[`experiments/separator-optimization.md`](experiments/separator-optimization.md) E7 的 worker 阶梯把吞吐峰值
 定在**两个** worker（AOTI 1.098×、eager 1.048×），3 个降到 1.061×/1.046×，
 4 个再降到 1.050×/1.029×。而且 4 worker 只在音频 **≥15 分钟**时才够得着
 （worker 数 = `min(档位实例数, floor(时长/300)+1)`），那恰好是差距最大的区间。
@@ -185,7 +185,7 @@ Separator 的 `batch_size` 在当前依赖中无效，固定为 1；“实例数
 ## 厂商：AMD 与 Apple（2026-09-17）
 
 档位按显存命名，本来就与厂商无关；「这台机器是哪家的卡」只在 `speech/runtime/device.py` 回答
-（`accelerator()`、`is_rocm()`、`is_xpu()`），各阶段只拿回答。用户向的说明在 `docs/manual/resources.md`「AMD 显卡」与「Intel 显卡」。
+（`accelerator()`、`is_rocm()`、`is_xpu()`），各阶段只拿回答。用户向的说明在 `docs/manual/guide/resources.md`「平台与显卡支持」与「平台与显卡支持」。
 
 - **AMD（ROCm 版 PyTorch）**：它沿用 `torch.cuda` 与 `cuda` 设备名，所以定档、显存读数、各阶段的
   放置都照走 NVIDIA 那条代码。`device.py` 里不同的有三处：内核判断是 `gfx` 目标**是否在列表里**
@@ -199,7 +199,7 @@ Separator 的 `batch_size` 在当前依赖中无效，固定为 1；“实例数
   **这些档位数字没有在 AMD 卡上标定过**——统一内存与 ROCm 分配器的余量都可能不同，社区验收记录会带回来。
   Windows ROCm 另有两处兼容处理：加载 CTranslate2 前的 OpenMP 共存见
   [CT2 分发「Windows ROCm 导入准备」](ct2-distribution.md#windows-rocm-导入准备)，分离器的注意力回退见
-  [分离器优化「Windows ROCm 注意力兼容」](separator-optimization.md#windows-rocm-注意力兼容)。
+  [分离器优化「Windows ROCm 注意力兼容」](experiments/separator-optimization.md#windows-rocm-注意力兼容)。
 - **Apple（MPS）**：Apple Silicon 本地识别默认走实验性 MLX 后端，`auto` 固定落 `standard`。
   未移植的 torch 阶段仍在 CPU 上执行；显式 CPU 请求使用 CTranslate2 CPU。
 
@@ -216,7 +216,7 @@ Intel 卡走自己的设备名 `xpu`：`accelerator()` 认 `intel`，其余阶�
 Intel 核显，多数（Iris Xe、UHD）XPU 版也用不了；NVIDIA 笔记本上劝装 XPU 版 torch，会把驱动 N 卡的 CUDA 版换掉。
 
 多张 Intel 卡时程序用 0 号设备，不自己换卡，也还没有 AMD 那样的「更大的卡」提示（要真机，见
-`docs/speech-followups.md`）；用户向的说法是 `ZE_AFFINITY_MASK`。
+`docs/ledgers/speech-followups.md`）；用户向的说法是 `ZE_AFFINITY_MASK`。
 
 - **定档**：`auto` 在 Intel 上封顶 `standard`，**不分核显/独显**——`detect_gpu_tier` 见 `gpu_device() == "xpu"`
   就压到 `standard`（`tier_for_vram` 仍是只看容量的纯函数）。
@@ -344,7 +344,7 @@ RAM 从 5.10GB 降到 3.57GB（−30%）**——两条路径各在独立进程�
 `WtModelPool.warm()` 一次性读入 checkpoint 并**构建全部实例**，构建完立即丢弃
 checkpoint（因此它计入预热期的峰值，而非常驻内存）。池的大小来自 shard 计划，
 所有实例本来就都会被用到，惰性加载只是把其中一次构建挪到了第二个 shard 的关键
-路径上——`wt-parallelism.md`「损失分解」把这项「模型加载错峰」计为实测损失。Whisper 的内部上下文满窗为 30 秒；并发 sweep 给每个实例输入
+路径上——`experiments/wt-parallelism.md`「损失分解」把这项「模型加载错峰」计为实测损失。Whisper 的内部上下文满窗为 30 秒；并发 sweep 给每个实例输入
 60 秒真实人声音频，使每个实例连续处理两个满窗，避免短任务启动噪声左右结论。
 
 | 实例数 | 总 wall time | 相对单实例吞吐 | 合计峰值 reserved |
@@ -359,7 +359,7 @@ checkpoint（因此它计入预热期的峰值，而非常驻内存）。池的�
 > ⚠️ **这条曲线本身是对的，但单文件分片实际只拿到 1.1–1.2×。** 逐调用计时显示对齐阶段
 > **97.9% 的时间就在 `whisper.transcribe` 内**（管线自身 Python 仅 2.1%），两路并发下
 > 完美配平应得 1.45×，与本表的 1.49× 吻合；实际差距全部来自 shard 配平失准与模型加载
-> 错峰，不是本表高估。详见 [`wt-parallelism.md`](wt-parallelism.md)「损失分解」。
+> 错峰，不是本表高估。详见 [`experiments/wt-parallelism.md`](experiments/wt-parallelism.md)「损失分解」。
 
 另用每实例 30 秒单满窗扩展测到 7/8 实例，吞吐分别为 1.61×/1.28×，
 仍未超过同轮 3 实例的 1.73×。这说明 3 是本机的局部吞吐最优点，但不再
@@ -377,7 +377,7 @@ attention weights；生产路径现在把 WT 必需的非 SDPA 模式固定为�
 **上表的吞吐曲线是该特性的硬件收益上限**；两者都是
 本机特性——换 GPU 须重跑本节实验并更新上面的 profile 映射。跨 worker recall 与
 跨任务共享池明确搁置。完整架构、扩容门槛、checkpoint、一致性契约和测试计划见
-[`wt-parallelism.md`](wt-parallelism.md)。
+[`experiments/wt-parallelism.md`](experiments/wt-parallelism.md)。
 
 ## 人声分离
 
@@ -396,7 +396,7 @@ attention weights；生产路径现在把 WT 必需的非 SDPA 模式固定为�
 ¹ 预热 A/B 在后续同一时段测得 FP32 warm-up 35.564s、AMP warm-up 34.834s；不要把
 34.834s 与早一轮 34.157s 的冷启动波动解读成回退。AMP 相对同轮 FP32 warm-up 改善 2.1%，
 主要收益是 peak reserved 降低 21.0%。完整协议、VAD 对照和否决项见
-[`separator-optimization.md`](separator-optimization.md)。
+[`experiments/separator-optimization.md`](experiments/separator-optimization.md)。
 
 | batch size | wall time | 峰值 reserved |
 | ---: | ---: | ---: |
@@ -440,7 +440,7 @@ GPU budget，不会把代码中四档共用的 8GiB RAM 契约放大；告警因
 2026-08-03 用 1400 秒素材按 **worker 数**（而非并发任务数）重测了同一条曲线，
 形状一致：1 worker 已经把这张卡吃满，2 worker 只值 4.8%（eager）/9.8%（编译路径），
 3、4 反而更慢，而显存一路涨到 4.21GiB（eager）。逐档数据见
-[`separator-optimization.md`](separator-optimization.md) 的 E7。
+[`experiments/separator-optimization.md`](experiments/separator-optimization.md) 的 E7。
 
 **结论：`budget // 4` 给 12/16GB 档分的第 3、4 个分离实例在这张卡上只是白占显存。**
 但映射**不改**——单卡实测不足以推广到其他 GPU，且 worker 数与分块规划绑定，
@@ -506,7 +506,7 @@ batch 模式下第一个任务冲高后，后面每个任务都继承那个数�
 - 并发 sweep 覆盖正常 efficient 路径；beam rescue / naive fallback 不会增加
   模型权重份数，但极端输入的临时 activation 仍由 `heavy_resource` 守卫测试持续观察。
 - GPU model-family gate 允许多个 separator 或多个 WT 同类任务并行，但不允许
-  两个模型族跨任务同时驻留；切换前由最后一个活跃任务释放上一模型族。另两族是
-  MOSS 长段的 Whisper 重定（`joint-whisper`，`speech/joint/aligner.py`，网络道上也会跑）与说话人分离
-  （`diarization`，`speech/diarization/stage.py`）。
+  两个模型族跨任务同时驻留；切换前由最后一个活跃任务释放上一模型族。另三族是
+  MOSS 长段的 Whisper 重定（`joint-whisper`，`speech/joint/aligner.py`，网络道上也会跑）、Gemini 的强制对齐
+  （`joint-aligner`，同一文件，每次调用用完即卸）与说话人分离（`diarization`，`speech/diarization/stage.py`）。
 - 数值是这套硬件与依赖版本上的实测标定，不应外推为所有 GPU 的同等吞吐比例。

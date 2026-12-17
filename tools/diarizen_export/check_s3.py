@@ -48,7 +48,7 @@ def reference_style_raster(native, out_frames: int, *, lab_frame: float = 0.08):
     """
     import numpy as np
 
-    from finesub.speech.diarization import diarizen_assemble as assembler
+    from finesub.speech.diarization import chunk_assemble as assembler
 
     out = np.zeros((out_frames, native.shape[1]), dtype=np.float32)
     last = native.shape[0] - 1
@@ -122,8 +122,8 @@ def main() -> None:
     args = parser.parse_args()
 
     from check_port import to_lab_grid
-    from finesub.speech.diarization import diarizen_assemble as assembler
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import chunk_assemble as assembler
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
 
     for ident in args.ids:

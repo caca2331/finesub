@@ -25,7 +25,7 @@ import json
 from typing import Any, Mapping
 
 from ...output_tags import neutralize_closing_tags, parse_json_tag_block
-from ...prompt_compose import load_prompt_template
+from ...prompt_compose import load_prompt_template, search_date_note
 from .exchange import threshold_report  # noqa: F401 - single truth, shared with the server gate
 
 #: The verdict enum, single truth for the parser and the template guard test
@@ -141,6 +141,7 @@ def render_review_prompt(item: Mapping[str, Any]) -> str:
         "share_review_v1.md",
         strict=True,
         judgment=load_prompt_template("fragment_kb_judgment_v1.md", strict=True),
+        search_date=search_date_note(),
         # The contributor's text is quoted against fabricated lines and
         # neutralized against a closing tag that would end its block.
         pending_claims=neutralize_closing_tags("\n".join(pending)),

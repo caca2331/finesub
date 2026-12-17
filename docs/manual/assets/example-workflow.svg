@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 280" width="1120" height="280" role="img" aria-label="核心功能实战工作流">
+  <rect width="1120" height="280" rx="16" fill="#0f172a" stroke="#1e293b" stroke-width="2"/>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', sans-serif">
+    <text x="36" y="40" fill="#f8fafc" font-size="18" font-weight="700">实战闭环：一条命令出字幕 → 优先抽查低置信 → 回喂本地知识库</text>
+    <text x="36" y="62" fill="#94a3b8" font-size="13">配合 -annotated.csv 优先看模型自评把握较低的行，重要成品仍建议通读复核</text>
+
+    <!-- Step 1 -->
+    <rect x="36" y="88" width="234" height="156" rx="12" fill="#1e293b" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="54" y="116" fill="#38bdf8" font-size="12" font-weight="700">STEP 1 · 跑管线</text>
+    <text x="54" y="142" fill="#f8fafc" font-size="15" font-weight="700">输入视频与背景</text>
+    <text x="54" y="166" fill="#cbd5e1" font-size="12">给上 --extra-info 交代主播</text>
+    <text x="54" y="184" fill="#cbd5e1" font-size="12">和游戏名，加 --stage final-srt</text>
+    <text x="54" y="206" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">→ 产出 raw.srt &amp; final.srt</text>
+
+    <text x="288" y="170" text-anchor="middle" fill="#64748b" font-size="22">→</text>
+
+    <!-- Step 2 -->
+    <rect x="306" y="88" width="234" height="156" rx="12" fill="#1e293b" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="324" y="116" fill="#a5b4fc" font-size="12" font-weight="700">STEP 2 · 抽查低置信</text>
+    <text x="324" y="142" fill="#f8fafc" font-size="15" font-weight="700">打开 annotated.csv</text>
+    <text x="324" y="166" fill="#cbd5e1" font-size="12">按 conf 筛选 median / low，</text>
+    <text x="324" y="184" fill="#cbd5e1" font-size="12">直接看 note 里的修改理由</text>
+    <text x="324" y="206" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">优先复核 median / low 行</text>
+
+    <text x="558" y="170" text-anchor="middle" fill="#64748b" font-size="22">→</text>
+
+    <!-- Step 3 -->
+    <rect x="576" y="88" width="234" height="156" rx="12" fill="#1e293b" stroke="#f59e0b" stroke-width="1.5"/>
+    <text x="594" y="116" fill="#fbbf24" font-size="12" font-weight="700">STEP 3 · 微调副本</text>
+    <text x="594" y="142" fill="#f8fafc" font-size="15" font-weight="700">复制并精修 SRT</text>
+    <text x="594" y="166" fill="#cbd5e1" font-size="12">在副本上改个别专名与口吻，</text>
+    <text x="594" y="184" fill="#cbd5e1" font-size="12">不动原件以免重跑覆盖</text>
+    <text x="594" y="206" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="11">demo-refined.srt</text>
+
+    <text x="828" y="170" text-anchor="middle" fill="#64748b" font-size="22">→</text>
+
+    <!-- Step 4 -->
+    <rect x="846" y="88" width="238" height="156" rx="12" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+    <text x="864" y="116" fill="#6ee7b7" font-size="12" font-weight="700">STEP 4 · 沉淀知识</text>
+    <text x="864" y="142" fill="#f8fafc" font-size="15" font-weight="700">回喂本地知识库</text>
+    <text x="864" y="166" fill="#d1fae5" font-size="12">knowledge-update 对比差异，</text>
+    <text x="864" y="184" fill="#d1fae5" font-size="12">把符合条件的提案沉淀进库</text>
+    <text x="864" y="206" fill="#6ee7b7" font-family="ui-monospace, monospace" font-size="11">后续命中条目时可供参考</text>
+  </g>
+</svg>

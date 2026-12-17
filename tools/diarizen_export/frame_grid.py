@@ -6,7 +6,7 @@ the 80 ms grid every lab reading uses, so the reduction lives beside them.
 
 from __future__ import annotations
 
-from finesub.speech.diarization.diarizen_assemble import FRAME_STEP
+from finesub.speech.diarization.chunk_assemble import FRAME_STEP
 
 
 def to_frame_grid(native, *, source_step: float = FRAME_STEP, target_step: float):

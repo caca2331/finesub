@@ -152,10 +152,10 @@ def test_every_section_reference_points_at_a_real_heading() -> None:
     assert broken == []
 
 
-#: `` `bench-baselines.md` 二十二 `` / `第十八节` -- the same citation with a
+#: `` `docs/experiments/bench-baselines.md` 二十二 `` / `第十八节` -- the same citation with a
 #: Chinese numeral, which `SECTION` cannot see because these headings carry no
 #: `§`. Backticks optional, like `DOC_NAME`: source comments write the path bare
-#: (`docs/bench-baselines.md 二十二`), and the first version of this guard --
+#: (`docs/experiments/bench-baselines.md 二十二`), and the first version of this guard --
 #: markdown-only, backticks required -- was blind to all eleven of them.
 CJK_SECTION = re.compile(
     r"`?([A-Za-z0-9_./-]+\.md)`?\s*(?:的\s*)?(?:第)?([一二三四五六七八九十]+)"
@@ -177,7 +177,7 @@ def _cjk_headings(path: Path) -> set[str]:
 def test_every_chinese_numeral_section_reference_lands() -> None:
     """The half of the section convention `§N` never covered.
 
-    One document numbers its sections in Chinese (`bench-baselines.md`, 24 of
+    One document numbers its sections in Chinese (`docs/experiments/bench-baselines.md`, 24 of
     them) and is cited that way twenty-four times -- from the agent entry file, from
     other docs, and from a dozen source comments. None of those citations was
     checked by anything: the 2026-09-03 docs reorganisation therefore had to write "never
@@ -226,6 +226,24 @@ def test_every_chinese_numeral_section_reference_lands() -> None:
     assert broken == []
 
 
+def _linked_from_its_index(name: str) -> bool:
+    """Whether `name` (relative to `docs/`) sits one level under a split doc's
+    directory and that doc's index page, `docs/<directory>.md`, links it."""
+
+    directory, _, page = name.partition("/")
+    if not page or "/" in page:
+        return False
+    index = REPOSITORY_ROOT / "docs" / f"{directory}.md"
+    if not index.exists():
+        return False
+    text = CODE.sub("", index.read_text(encoding="utf-8"))
+    linked = {
+        match.group(1).strip().removeprefix("./").split("#", 1)[0]
+        for match in LINK.finditer(text)
+    }
+    return f"{directory}/{page}" in linked
+
+
 def test_every_tracked_doc_appears_in_the_map() -> None:
     """The full list of docs lives in one place, and nothing may go missing from it.
 
@@ -245,11 +263,19 @@ def test_every_tracked_doc_appears_in_the_map() -> None:
         if path.is_relative_to(REPOSITORY_ROOT / "docs")
     }
 
-    # The map spells its paths relative to `docs/` -- `manual/env.md`, not
-    # `docs/manual/env.md` -- and does not list itself: it *is* the map.
+    # The map spells its paths relative to `docs/` -- `manual/guide/env.md`, not
+    # `docs/manual/guide/env.md` -- and does not list itself: it *is* the map.
     document_map = (REPOSITORY_ROOT / "docs/README.md").read_text(encoding="utf-8")
     mapped = {name[len("docs/") :] for name in tracked} - {"README.md"}
-    unmapped = sorted(name for name in mapped if f"`{name}`" not in document_map)
+    # A doc split into a same-name directory (`docs/x.md` + `docs/x/*.md`) is
+    # mapped through its index page: a page under `x/` that `x.md` links needs no
+    # line of its own. One its index forgot is still demanded here, so a hole in
+    # the index cannot hide a page from both lists.
+    unmapped = sorted(
+        name
+        for name in mapped
+        if f"`{name}`" not in document_map and not _linked_from_its_index(name)
+    )
     assert unmapped == [], (
         "add these to the 文档地图 in docs/README.md: " + ", ".join(unmapped)
     )
@@ -278,7 +304,10 @@ def test_the_manual_index_links_every_manual_document() -> None:
 
     root = REPOSITORY_ROOT / MANUAL
     index = root / "index.md"
-    documents = {path.name for path in root.glob("*.md")} - {index.name}
+    documents = {
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*.md")
+    } - {index.name}
 
     # An empty scanning surface passes every assertion below it. Renaming or
     # moving the directory has to be red here rather than quietly green.
@@ -286,7 +315,7 @@ def test_the_manual_index_links_every_manual_document() -> None:
     assert index.exists(), f"{MANUAL}/index.md is gone"
 
     text = CODE.sub("", index.read_text(encoding="utf-8"))
-    linked = {match.group(1).strip() for match in LINK.finditer(text)}
+    linked = {match.group(1).strip().removeprefix("./") for match in LINK.finditer(text)}
     missing = sorted(documents - linked)
     assert missing == [], (
         f"these pages are not linked from {MANUAL}/index.md, so a reader of "
@@ -683,3 +712,131 @@ def test_links_inside_the_local_only_notes_resolve_where_those_notes_exist() -> 
         "into docs/archive/ puts it one directory deeper, so every ../ in it "
         "needs one more level: " + ", ".join(broken)
     )
+
+
+#: A code pointer in a developer doc: `src/<path>.py::Symbol` (or `test/...`), optionally
+#: `Class.member`. Docs that state only what the code does not show lean on these
+#: instead of restating constants and steps, so a pointer that no longer resolves
+#: reads to an agent as "this rule is gone" -- worse than a stale number.
+CODE_POINTER = re.compile(r"`((?:src|test)/[\w/]+\.py)::([A-Za-z_][\w.]*)`")
+
+
+def _defined_names(path: Path) -> set[str]:
+    """Module-level and class-level names a pointer may name: defs, classes,
+    assignments (annotated or not) and imports re-exported by the module.
+    Statements under a module-level `if` / `try` / `with` count; anything inside
+    a function body does not, so a local variable cannot stand in for a deleted
+    module symbol."""
+
+    import ast
+
+    names: set[str] = set()
+
+    def assigned(node: ast.AST) -> list[str]:
+        if isinstance(node, ast.Assign):
+            return [x.id for t in node.targets for x in ast.walk(t) if isinstance(x, ast.Name)]
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            return [node.target.id]
+        return []
+
+    def nested(node: ast.AST) -> list[ast.stmt]:
+        if isinstance(node, ast.Try):
+            return [*node.body, *(s for h in node.handlers for s in h.body), *node.orelse, *node.finalbody]
+        if isinstance(node, (ast.If, ast.With)):
+            return [*node.body, *getattr(node, "orelse", [])]
+        return []
+
+    def collect(body: list[ast.stmt], owner: str = "") -> None:
+        prefix = f"{owner}." if owner else ""
+        for node in body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(prefix + node.name)
+                if isinstance(node, ast.ClassDef) and not owner:
+                    collect(node.body, node.name)
+            names.update(prefix + name for name in assigned(node))
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and not owner:
+                names.update((alias.asname or alias.name).split(".")[0] for alias in node.names)
+            collect(nested(node), owner)
+
+    collect(ast.parse(path.read_text(encoding="utf-8")).body)
+    return names
+
+
+#: Historical text: a pointer there records what the code was when it was
+#: written, and a later rename should not force an edit to the record.
+POINTER_HISTORY = ("docs/archive/", "docs/reports/")
+
+
+def test_code_pointers_in_docs_resolve() -> None:
+    """Every `src/` or `test/` `<path>.py::Symbol` in a tracked doc (history aside) names a file
+    and a symbol that exist."""
+
+    cache: dict[Path, set[str]] = {}
+    broken = []
+    for doc in _tracked_markdown():
+        relative = doc.relative_to(REPOSITORY_ROOT).as_posix()
+        if relative.startswith(POINTER_HISTORY):
+            continue
+        for match in CODE_POINTER.finditer(doc.read_text(encoding="utf-8")):
+            target = REPOSITORY_ROOT / match.group(1)
+            where = f"{relative}: {match.group(0)}"
+            if not target.is_file():
+                broken.append(f"{where} (no such file)")
+                continue
+            if target not in cache:
+                cache[target] = _defined_names(target)
+            if match.group(2) not in cache[target]:
+                broken.append(f"{where} (no such symbol)")
+    assert broken == [], "code pointers that no longer resolve: " + ", ".join(broken)
+
+
+def test_split_docs_spell_code_pointers_in_full() -> None:
+    """In a split doc (an index page `docs/<name>.md` plus its `docs/<name>/`
+    directory) every `*.py::Symbol` pointer starts at `src/` or `test/`: a short
+    `run.py::X` is ambiguous and escapes the resolve check above."""
+
+    short = re.compile(r"`(?!src/|test/)[\w/]+\.py::[A-Za-z_][\w.]*`")
+    docs = REPOSITORY_ROOT / "docs"
+    pages = []
+    for directory in docs.iterdir():
+        if directory.is_dir() and (docs / f"{directory.name}.md").is_file():
+            pages += [docs / f"{directory.name}.md", *directory.glob("*.md")]
+    assert pages, "no split doc found: the scan below would pass on nothing"
+    offenders = [
+        f"{page.relative_to(REPOSITORY_ROOT).as_posix()}: {match.group(0)}"
+        for page in pages
+        for match in short.finditer(page.read_text(encoding="utf-8"))
+    ]
+    assert offenders == [], "write these pointers from src/: " + ", ".join(offenders)
+
+
+#: The line a split doc's page carries while it is over size (`docs/README.md`
+#: 「写文档的规矩」, the rule on docs written for agents): whoever edits the page
+#: reads it and slims the sections they touch, with nobody to remind them.
+SLIM_MARK = "- **待瘦身**"
+
+
+def test_oversized_split_doc_pages_say_so() -> None:
+    """A page under a split doc's directory over 20 KiB carries the slim-me
+    line; one at or under 15 KiB has dropped it. In between either is fine, so
+    the line does not flap on a small edit."""
+
+    docs = REPOSITORY_ROOT / "docs"
+    pages = [
+        page
+        for directory in docs.iterdir()
+        if directory.is_dir() and (docs / f"{directory.name}.md").is_file()
+        for page in directory.glob("*.md")
+    ]
+    assert pages, "no split doc found: the scan below would pass on nothing"
+    wrong = []
+    for page in pages:
+        text = page.read_text(encoding="utf-8")
+        size = len(text.encode("utf-8"))
+        marked = any(line.startswith(SLIM_MARK) for line in text.splitlines())
+        name = page.relative_to(REPOSITORY_ROOT).as_posix()
+        if size > 20 * 1024 and not marked:
+            wrong.append(f"{name} ({size} bytes) lacks the {SLIM_MARK} line; copy it from another page")
+        if size <= 15 * 1024 and marked:
+            wrong.append(f"{name} ({size} bytes) is slim now; drop its {SLIM_MARK} line")
+    assert wrong == [], "; ".join(wrong)

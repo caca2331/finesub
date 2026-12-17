@@ -11,7 +11,7 @@ are reused as they are.
     python tools/diarization_explore/oversplit_sweep.py sweep     # CPU: re-cluster and score every setting
 
 `cache` runs the production backend's own steps (`frame_activity`, `windows(rasterised(...))`,
-`diarizen_embed.embed`) and stores their outputs, so `sweep` can call `diarizen_cluster.cluster` with
+`speaker_embed.embed`) and stores their outputs, so `sweep` can call `vbx_cluster.cluster` with
 other knobs and rebuild the timeline exactly as `run_diarization` would. The default setting must
 reproduce the production timeline (checked against `abstain_profile.py`'s cache).
 
@@ -53,7 +53,7 @@ def cache(idents):
     import soundfile
     import torch
 
-    from finesub.speech.diarization import diarizen_embed, nemotron3_backend as nb, nemotron3_model
+    from finesub.speech.diarization import speaker_embed, nemotron3_backend as nb, nemotron3_model
     from finesub.speech.diarization.stage import resolve_backend
     from finesub.speech.preprocessing.audio import TARGET_SR, resample_if_needed
 
@@ -67,7 +67,7 @@ def cache(idents):
         probabilities = nb.frame_activity(waveform, handle=handle, device="cuda")
         local = nb.windows(nb.rasterised(probabilities, samples=int(waveform.shape[-1]),
                                          source_step=nemotron3_model.FRAME_SECONDS))
-        embeddings = diarizen_embed.embed(handle.embedding, waveform, local, device="cuda", only_active=True)
+        embeddings = speaker_embed.embed(handle.embedding, waveform, local, device="cuda", only_active=True)
         OUT.mkdir(parents=True, exist_ok=True)
         np.savez_compressed(path, local=local, embeddings=embeddings)
         print(ident, local.shape, flush=True)
@@ -75,15 +75,15 @@ def cache(idents):
 
 def timeline(ident, ahc, fb):
     """Production's track list for one setting: cluster, assemble at 20 ms, segment."""
-    from finesub.speech.diarization import diarizen_assemble, diarizen_cluster
+    from finesub.speech.diarization import chunk_assemble, vbx_cluster
     from finesub.speech.diarization.nemotron3_backend import NATIVE_STEP
     from finesub.speech.diarization.segments import segments_from_activity
     from finesub.speech.diarization.stage import resolve_backend
 
     data = np.load(OUT / f"{ident}.npz")
     plda = resolve_backend(None).ensure(None, "cpu").plda_dir
-    clustered = diarizen_cluster.cluster(data["embeddings"], data["local"], plda, ahc_threshold=ahc, fb=fb)
-    native = diarizen_assemble.assemble(data["local"], clustered.hard).astype(np.float32)
+    clustered = vbx_cluster.cluster(data["embeddings"], data["local"], plda, ahc_threshold=ahc, fb=fb)
+    native = chunk_assemble.assemble(data["local"], clustered.hard).astype(np.float32)
     return [{"start": t.start, "end": t.end, "track": t.track}
             for t in segments_from_activity(native.tolist(), frame_seconds=NATIVE_STEP)]
 

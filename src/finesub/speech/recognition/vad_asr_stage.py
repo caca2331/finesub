@@ -77,7 +77,7 @@ def parse_args() -> argparse.Namespace:
             "entry, currently 1 everywhere, i.e. off). Above 1 the aligner "
             "prefetches the next single-window groups in one batched decode; "
             "it is an opt-in because on the default model the end-to-end gain "
-            "missed its floor (docs/bench-baselines.md 二十二)."
+            "missed its floor (docs/experiments/bench-baselines.md 二十二)."
         ),
     )
     parser.add_argument("--language", default=None, help="Language override.")
@@ -622,7 +622,7 @@ def audio_coverage(
     removed 2026-08-30): it could only fire when the whole file was under 1%
     speech, which is a failure the user already sees as a nearly empty subtitle
     file -- and the pipeline exposes no VAD knob to act on the warning with.
-    The reasoning and the measurements are in `docs/bench-baselines.md` 17.12.
+    The reasoning and the measurements are in `docs/experiments/bench-baselines.md` 17.12.
     """
 
     total = max(0.0, float(audio_duration))
@@ -919,8 +919,8 @@ def ensure_asr_weights(model_name: str) -> hf_weights.HfLoad:
     library fetched them mid-stage, and a mirror having a bad afternoon failed
     the run instead of costing it a retry.
 
-    Only for the models the manifest describes -- the managed default and the
-    listed alternatives. A run with `--model something-else` must not pay a
+    Only for the model the manifest describes -- the managed default. A run
+    with `--model something-else` (`large-v3`, a finetune, a local directory) must not pay a
     download of weights it will never load, so an unlisted model keeps the old
     lazy path; so does a model that is not a repository id at all, which is why
     this maps names rather than handing one through.
@@ -930,18 +930,13 @@ def ensure_asr_weights(model_name: str) -> hf_weights.HfLoad:
     """
 
     try:
-        from finesub_bootstrap.model_caches import (
-            WHISPER_JA_REPO_ID,
-            WHISPER_MLX_REPO_ID,
-            WHISPER_REPO_ID,
-        )
+        from finesub_bootstrap.model_caches import WHISPER_MLX_REPO_ID, WHISPER_REPO_ID
 
         # Both spellings of the default resolve to the same manifest entry:
         # `large-v3-turbo` is the faster-whisper alias for that repository.
         manifest_ids = {
             asr_align.DEFAULT_MODEL: "whisper",
             WHISPER_REPO_ID: "whisper",
-            WHISPER_JA_REPO_ID: "whisper-ja",
             WHISPER_MLX_REPO_ID: "whisper-mlx",
         }
         manifest_id = manifest_ids.get(model_name)
@@ -1321,6 +1316,7 @@ def run_vad_asr(
     run_metadata_path: str | Path | None = None,
     vad_prefix_path: str | Path | None = None,
     separated_from: str | Path | None = None,
+    checkpoint_path: str | Path | None = None,  # None = beside output_path; a temporary output passes its final one
 ) -> Path:
     # Before anything else: an out-of-range knob must not surface after the
     # GPU work is already done.
@@ -1357,6 +1353,7 @@ def run_vad_asr(
         if vad_prefix_path is not None
         else None
     )
+    checkpoint_path = Path(checkpoint_path or checkpoint_store.path_for_output(output))
     # Only the readers take the decoded path; checkpoint keys and output naming
     # stay on the input the caller named, so a rerun still resumes.
     audio_source, temporary_audio = ensure_decodable_input(input_path, output.parent)
@@ -1495,6 +1492,7 @@ def run_vad_asr(
                 align_meta=align_meta,
                 vad_timeline=build_vad_timeline([], vad_meta),
             )
+            checkpoint_store.clear(checkpoint_path)  # one an interrupted run on other audio left
             current_reporter().warning(
                 "no-speech",
                 "VAD found no speech in this audio; the subtitles will be empty.",
@@ -1530,7 +1528,7 @@ def run_vad_asr(
         # "the user forced the wrong language" is a real, reachable failure.
         #
         # Not on by default, deliberately. It costs a referee load plus a
-        # handful of clips (16.9s measured, docs/bench-baselines.md 15.7) on a
+        # handful of clips (16.9s measured, docs/experiments/bench-baselines.md 15.7) on a
         # run with nothing wrong with it, and the rate of the failure it
         # catches is exactly what the blindness prevented us from measuring.
         # Same shape as P1's deferred auto-fallback: ship the check, leave the
@@ -1658,7 +1656,7 @@ def run_vad_asr(
                         gap_sec=gap_sec,
                         language=language,
                         audio_loader=_make_audio_loader(),
-                        checkpoint_path=checkpoint_store.path_for_output(output),
+                        checkpoint_path=checkpoint_path,
                         checkpoint_key=checkpoint_key,
                         lang_redecode=lang_redecoder,
                         decode_batch=decode_batch,
@@ -1744,7 +1742,7 @@ def run_vad_asr(
                 # already have run *inside* it for a language-vote redecode.
                 # `into=` adds the two up; a separate table merged with
                 # `dict.update` would have thrown the inline run's numbers away
-                # (docs/bench-baselines.md -> P8/A4).
+                # (docs/experiments/bench-baselines.md -> P8/A4).
                 with phase_timing.collect(into=asr_phases):
                     try:
                         verified = contained_verification(
@@ -1787,6 +1785,7 @@ def run_vad_asr(
             vad_timeline=build_vad_timeline(segments, vad_meta),
             audio_duration=audio_duration,
         )
+        checkpoint_store.clear(checkpoint_path)  # only now: the audit and the referee above can still be interrupted
         reporter = current_reporter()
         reporter.summary("aligned", _recovery_summary(recovery_stats, segments))
         # Timing is written to the metadata sidecar either way; on screen it is

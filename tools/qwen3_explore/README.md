@@ -103,7 +103,7 @@ $ENV_Q -m tools.qwen3_explore.start_lift --out out/qwen-explore/cannot-start.jso
 - 参数默认值都是 **8 折留一 CV 选出**并在 3 个未见来源上验证过的（`bench.py --cv` 可复跑），
   改之前先读 `qwen_split.py` 里各参数的注释——有几个看起来显然该加的特征实测是负收益，理由写在定义处
   或循环论证。
-- `acceptability` 的判据来自 `docs/merge-calibration.md` 的代价非对称，不是我发明的尺子；
+- `acceptability` 的判据来自 `docs/experiments/merge-calibration.md` 的代价非对称，不是我发明的尺子；
   但它是**纯机械**的，看不见语义。两轮共 96 条人工裁决给出的精确率是 58–67%，
   且「自由刀」那一档有 ~8% 漏报（原始裁决记录见 git 历史）。
   **分句质量的最终判据是语义，机械指标只是筛选器**——动了参数就该重抽一次

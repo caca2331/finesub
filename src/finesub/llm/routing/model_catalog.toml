@@ -1,5 +1,5 @@
 # Packaged model facts, one table per callable (provider, model). Keys and their
-# defaults: docs/manual/custom-models.md. Write only what differs from the
+# defaults: docs/manual/reference/routing-and-custom-models.md. Write only what differs from the
 # default; `note` is for people and nothing reads it.
 
 [models.local-codex-gpt-6-luna]
@@ -52,7 +52,7 @@ api_model_id = "sonnet"
 max_input_tokens = 1000000
 max_output_tokens = 128000
 context_window = 1000000
-thinking = ["high", "medium", "low"]
+thinking = ["high", "high", "medium"]
 capability = "high"
 
 [models.local-claude-haiku]
@@ -136,6 +136,7 @@ provider_tier = "LOCAL_AGY"
 display_name = "Sonnet 5.5 via agy"
 api_model_id = "claude-sonnet-5-5"
 max_input_tokens = 194000
+thinking = ["high", "high", "medium"]
 capability = "high"
 quota_pool = "AGY_ANTHROPIC"
 
@@ -319,7 +320,7 @@ capability = "low"
 fallback_model = "hy4flash"
 quota_pool = "per-model"
 note = """
-限时免费线（厂商活动 hy4-flash-free-trial-202611：2026-11-16 起到 2026-12-01 零点（北京时间），每日赠送免费额度）。
+限时免费线（厂商活动 hy4-flash-free-trial-202611：2026-11-16 起，延期到 2026-12-31 结束，每日赠送免费额度）。
 当天额度用完由 CLI 的 --fallback-model 切到付费的 hy4flash 跑完这次会话（每个会话一条 warning）。活动结束后
 这个名字若从账号的模型表里消失，调用会以「账号够不到这个模型」永久失败、不往下走，要从模型组里拿掉这一行。
 思考只有 high 一档（三格都写 high）；300000 是 CLI 的默认上下文长度（可选到 960000），64000 是厂商配置的输出上限。
@@ -347,3 +348,45 @@ context_window = 300000
 thinking = ["high", "low", "low"]
 capability = "medium"
 quota_pool = "CODEBUDDY_CREDITS"
+
+# Decision models: the chat-condense Decisions route (task group `chat-condense-decisions`, model group
+# `decisions-default`), nothing else. Gemini's two tiers use the Gemini keys; free is 200 RPM / 50K TPM / 10K RPD a
+# project, and a single request over 50K tokens is refused with a 429 for good (measured 2026-11-12), so
+# `max_input_tokens` is what a free request may carry. The free tier's data is used to improve Google's products.
+[models.gemini-free-decision-1]
+provider_tier = "GEMINI_FREE"
+provider_kind = "decision_gemini"
+display_name = "Gemini Decision 1"
+api_model_id = "gemini-decision-1"
+max_input_tokens = 50000
+rpm = 200
+tpm = 50000
+rpd = 10000
+is_free = true
+
+[models.gemini-paid-decision-1]
+provider_tier = "GEMINI_PAID"
+provider_kind = "decision_gemini"
+display_name = "Gemini Decision 1"
+api_model_id = "gemini-decision-1"
+max_input_tokens = 262144
+
+# Declared endpoints in the two common dialects, enabled by their key (`.env`): OpenAI's Decisions API and
+# TypeSafe's System One. Not calibrated: the bar was frozen on Gemini's probabilities.
+[models.openai-decision-gpt-6-luna]
+provider_tier = "openai-decisions"
+provider_kind = "decision_openai"
+base_url = "https://api.openai.com/v1/decisions"
+key_env = "FINESUB_KEY_OPENAI"
+display_name = "GPT-6 Luna (Decisions)"
+api_model_id = "gpt-6-luna"
+max_input_tokens = 1000000
+max_questions = 400
+
+[models.typesafe-jev-1_14]
+provider_tier = "typesafe"
+provider_kind = "decision_systemone"
+base_url = "https://api.typesafe.ai/v1/systemone"
+display_name = "TypeSafe Jev 1.14"
+api_model_id = "jev-1.14.0"
+max_input_tokens = 64000

@@ -16,7 +16,7 @@
 本文是知识库相关行为的唯一权威文档。相关文档：
 
 - 纠错/调查/资料注入等运行时 harness 行为：[`llm_harness_behavior.md`](llm_harness_behavior.md)
-- 架构意图与设计决策：[`llm_design_notes.md`](llm_design_notes.md)
+- 架构意图与设计决策：[`ledgers/llm_design_notes.md`](ledgers/llm_design_notes.md)
 
 涉及模块速查：
 
@@ -34,7 +34,7 @@ identity/version 两层表、pinned read、每次 apply 一个事务 = 一个 `r
 一次 run 读一个 rev：`correction_translation.run_correction_task` 全程持有 `base.pinned_generation_rev`
 （准备任务/纠错窗口（含请求回合）的默认读全部钉在 run 开始时的 rev），任务后知识更新每 chunk 显式传
 `working_rev` 覆盖（read-your-writes）。pin 是 **run 作用域**（ContextVar，2026-08-30 起，
-任务级并行，总览见 [`llm_harness_behavior.md`](llm_harness_behavior.md)「任务级并行」节）：
+任务级并行，总览见 [`llm_harness_behavior/concurrency-and-slots.md`](llm_harness_behavior/concurrency-and-slots.md)「逻辑 Lane 与跨线程上下文绑定」节）：
 同 root 的并发 run 各读各的 rev、
 互不等待；run 自己开的线程池经 `run_context.bind_llm_worker` 把 pin 带进 worker，跨进程边界
 （MCP server）则在创建时写死（spawn env 带 root、任务 manifest 带 rev），不从线程状态推。
@@ -243,9 +243,9 @@ markdown 编辑只是一种录入方式。结构化人工编辑走 `python -m fi
 - **字幕长度档位**（owner 2026-11-04）：「档案」节的非 core 标记 `[字幕长度]`，行体只能是 `偏短` / `标准` / `偏长`
   （preset 的 `values`，比例在 `length_tier.TIER_RATIOS`：0.8 / 1.0 / 1.25，测试把两处的名字钉成一样）。它定 LLM 合并门槛的
   比例，在 `--split-length-scale` 之下、`config.toml` 之上；门槛怎么算、哪些缩放、比例怎么记与续跑见
-  [`llm_harness_behavior.md`「合并门槛与任务的长度比例」](llm_harness_behavior.md#合并门槛与任务的长度比例)。用户向说明在
-  [`manual/knowledge.md`「字幕长度档位」](manual/knowledge.md#字幕长度档位)。
-- **任务标记**（owner 2026-11-05）：「档案」节的非 core 标记 `[任务]`，自由文本；写了 `中文纠错`（`style.CORRECT_ONLY_TASK`，可与别的并写，`for_correct_only` 按「、，, /」切开认）的风格，中文素材只纠错的任务整份注入，没写的只用于翻译（[`llm_harness_behavior.md`「只纠错」](llm_harness_behavior.md#只纠错)）。用户向说明在 [`manual/knowledge.md`「中文纠错用的风格」](manual/knowledge.md#中文纠错用的风格)。
+  [`llm_harness_behavior/window-io-and-thresholds.md`「合并门槛与任务长度比例」](llm_harness_behavior/window-io-and-thresholds.md#合并门槛与任务长度比例)。用户向说明在
+  [`manual/guide/knowledge.md`「风格条目（--style）：记住一套翻译习惯」](manual/guide/knowledge.md#风格条目--style记住一套翻译习惯)。
+- **任务标记**（owner 2026-11-05）：「档案」节的非 core 标记 `[任务]`，自由文本；写了 `中文纠错`（`style.CORRECT_ONLY_TASK`，可与别的并写，`for_correct_only` 按「、，, /」切开认）的风格，中文素材只纠错的任务整份注入，没写的只用于翻译（[`llm_harness_behavior/correct-only.md`「风格、知识库与下游适配」](llm_harness_behavior/correct-only.md#风格知识库与下游适配)）。用户向说明在 [`manual/guide/knowledge.md`「风格条目（--style）：记住一套翻译习惯」](manual/guide/knowledge.md#风格条目--style记住一套翻译习惯)。
   - **只由人写**（owner 2026-11-07）：翻译任务的知识更新没有理由改它，中文任务又不跑知识更新。preset 给这个标记设了 `model_hidden`，模型看的完整预览（`mode="prompt"`：知识更新、`ingest` 与 `repair`、共享冲突修复、agent 的 propose 读取）都不列它的说明，`rendered/` 照列；只有知识更新对它的新增、改写、删除、挪动一律跳过（`node.proposals.hidden_label_gate`，与 `[字幕长度]` 的闸门一起挂在 `_style_line_gate` 上，`HIDDEN_LABEL_HELD`），不算可改正的拒收、不回喂；按用户的话维护风格的 `ingest`、`repair` 不带闸门，和 `[字幕长度]` 一样。prompt 里不讲它；条目里已有的那一行模型看得到，知识更新里改不了。
   - **写入检查**：`importer.classify_line` 对带 `values` 的标记查行体，不在表里就是 `invalid`，于是走各条写路径已有的出口——
     模型提案（`append_lines` 与 `update`）跳过并带原因回喂，`knowledge edit` 报错，`rendered/` 收割把那一行泊进「待归类」。
@@ -270,6 +270,7 @@ markdown 编辑只是一种录入方式。结构化人工编辑走 `python -m fi
     早先按实测学档位的那条路（精修与这次交付每行长度的比较给模型，由它决定写哪档）已删：一份精修稿的统计噪声大（换了精修者、
     双语稿、夹注释行都会让它偏），而档位改的是这套风格以后每个任务的合并上限。
   - `knowledge new style` 不抄档案节，新风格没有档位；`adopt-base-style` 只收出厂默认自己的标记，也写不进档位。
+- **背景媒体台词**（owner 2026-11-10）：「档案」节的非 core 标记 `[背景媒体台词]`，行体只能是 `显示` / `不显示`（preset 的 `values`），`model_hidden`，知识更新对它的增改删一律跳过（`hidden_label_gate`，同 `[任务]`）。用了旁轨的任务里，`不显示` 让模型标成 `media` 的行（作品自己的台词）不进成品字幕；不写等于 `显示`。读法是 `side_tracks.tracks.media_lines_hidden`：按写成品时库的现状读（这是渲染的选择、不是模型的输入），叠用取点名顺序里第一套写了的，几套不同（`style-media-lines-stacked`）或值不在表里（`style-media-lines-unknown`）告警。何时生效、成品怎么过滤见 [`llm_harness_behavior/side-tracks.md`「旁轨格式、预算与 media 行」](llm_harness_behavior/side-tracks.md#旁轨格式预算与-media-行)；用户向说明在 [`manual/guide/knowledge.md`「背景媒体台词」](manual/guide/knowledge.md#风格条目--style记住一套翻译习惯)。
 - **上限**在 preset 的节上（`max_lines` / `max_body_chars`）：apply 引擎在每条写路径上校验
   （模型提案与人改 `rendered/` 走同一处），节说明里渲染给模型看。三节各 **20 行 × 200 字
   （含 `[标记]`）**，owner 2026-09-02 拍的粗值、随时可改，不是标定值。⚠ 注入面付的是条目里
@@ -277,14 +278,14 @@ markdown 编辑只是一种录入方式。结构化人工编辑走 `python -m fi
 - **整条的注入上限**：preset 顶层的 `max_entry_tokens`（三个类别都是 6000）。逐节上限只管
   「一行多长、一节多少行」，三节都逼近上限时整条仍会很大。⚠ 它**不是写入规则**（owner
   2026-10-02）：超了照写，人改与模型写入都一样；注入时按行截到上限——纠错 system prompt 里的
-  style 块逐套截，`<kb_entries>` 等注入块按「统一注入预算」截（[`llm_harness_behavior.md`](llm_harness_behavior.md)
-  「注入上限」一节）。此前（2026-09-02 起）超过上限的 style 只准改短或删行，那条规则已删：拒绝写入会让新证据在
+  style 块逐套截，`<kb_entries>` 等注入块按「统一注入预算」截（[`llm_harness_behavior/windowing-and-budgets.md`](llm_harness_behavior/windowing-and-budgets.md)
+  「注入上限与预算公式」一节）。此前（2026-09-02 起）超过上限的 style 只准改短或删行，那条规则已删：拒绝写入会让新证据在
   有人压缩之前一直丢掉，压缩改由更新任务看到的提示来推动（见「条目的长度」）。
 - **配对是可校验的**：`正例`/`反例` 的 preset 带 `labels_from = "约定"`，带标记的例子必须
   指向一条真实存在的约定——加孤例会被拒，删掉约定却留着配对的例子同样会被拒（无标记的
   例子合法，只是不参与配对）。
 - **不进 resume 失效键**：`--style` 与 `extra_style` 都不作废已完成的窗（见
-  [`llm_harness_behavior.md`](llm_harness_behavior.md) 的失效键一节）。
+  [`llm_harness_behavior/resume-and-invalidation.md`](llm_harness_behavior/resume-and-invalidation.md)「失效键白名单与故意排除项」一节）。
 
 五节：`档案`（`[本名]` 即 `--style` 点名的串 / `[作者]` / `[适用范围]`）、`约定`、`正例`、
 `反例`、`待归类`。一个 node 装不下结构（行不能挂子行），所以**规则与它的例子靠标记配对**：
@@ -584,7 +585,7 @@ Phase B 之后 legacy 投影回放不再适用，替代对照面是该步的**�
 
 ## 游戏专名列表（`glossary/`）
 
-一款游戏的官方多语专名表（日 / 中 / 英写法、读音、标签），由维护者构建、作为公开仓库 Release 的资产发布，用户用 `knowledge glossary fetch <游戏>` 取回导入。它**不是知识库条目**：不在 `knowledge.sqlite` 里，也不在 `CATEGORIES` 里，所以知识更新、修复会话、`rendered/`、`knowledge edit`、共享、校验、候选扫描、长度提示都看不见它、改不了它。理由与重开条件在 [`llm_design_notes.md`「游戏专名列表的决策记录」](llm_design_notes.md#游戏专名列表的决策记录2026-11-1112)。用户向的说明在 [`manual/knowledge.md`「游戏专名列表」](manual/knowledge.md#游戏专名列表)。
+一款游戏的官方多语专名表（日 / 中 / 英写法、读音、标签），由维护者构建、作为公开仓库 Release 的资产发布，用户用 `knowledge glossary fetch <游戏>` 取回导入。它**不是知识库条目**：不在 `knowledge.sqlite` 里，也不在 `CATEGORIES` 里，所以知识更新、修复会话、`rendered/`、`knowledge edit`、共享、校验、候选扫描、长度提示都看不见它、改不了它。理由与重开条件在 [`ledgers/llm_design_notes.md`「游戏专名列表的决策记录」](ledgers/llm_design_notes.md#游戏专名列表的决策记录2026-11-1112)。用户向的说明在 [`manual/guide/knowledge.md`「游戏专名列表」](manual/guide/knowledge.md#游戏专名列表)。
 
 - **存储**（`llm/glossary_store.py`）：`<knowledge_root>/glossary/<sha256>.json` 是发布的原文件，按自身哈希命名、不改；`installed.json` 记每款游戏当前那份的哈希与条目头（名字、别名、简介）。再取一次整条覆盖；被替换的旧文件每款游戏留最近 3 份（`KEEP_FILES`），供开始时读它的任务续跑。
 - **取回**：按随包发的 `llm/glossary-manifest.json`（游戏、别名、地址、大小、sha256）下载，走模型文件同一套下载路线（地区、GitHub 镜像、退回官方地址，见 [`download-routes.md`](download-routes.md)），哈希对上才导入。清单里没有的名字报错并列出已发布的游戏。
@@ -595,10 +596,10 @@ Phase B 之后 legacy 投影回放不再适用，替代对照面是该步的**�
   - 常驻名单（`<game_glossary_core>`）：表里标成常驻、又不「有名」、没被标记移出的名字，每窗相同；
   - 本片反复出现的名字（`<game_glossary_frequent>`）：整份转写里原样写出在 2 行以上的实体（同一实体的几种写法合计），常驻名单上的不重复；
   - 本窗候选（`<game_glossary_candidates>`）：本窗原样写出的名字（日文与中文写法相同的不列；有名的除外：模型不靠名单也写得对；「有名」只在核心名字里判，老的有名名字如「鍾離」照样列出）与读音相近的名字，各带本窗行号与依据「原样 / 音近」；两份名单上已有的、本窗注入的用户条目里出现的日文名都不列（用户条目优先）。
-  - 列按源语言：日语、英语源写 `源语言写法=中文`，两边相同的不列。英语源的名字按整词匹配（Ei 不算 Either 里的），上游小写的普通词（contract、element）不收。中文素材只纠错、不读知识库，名单也不进窗；代码里中文源只列中文名的那一支现在走不到。
+  - 列按源语言：日语、英语源写 `源语言写法=中文`，两边相同的不列。英语源的名字按整词匹配（Ei 不算 Either 里的），上游小写的普通词（contract、element）不收。中文素材只纠错，不给名单（owner 2026-12-07）：窗口里没有名单块，准备任务的目录里也不列名单、点名也读不到。理由：名单的说明与候选是按翻译写的，中文源只有「原样」候选（已经写对的名字），读音匹配只对日语，写成别字的名字进不了候选；中文只纠错的用法本来就少。
   - 整块的预算是 3000 token（`routing/config.py` 的 `GAME_GLOSSARY_BLOCK_TOKENS`），不走知识库词条的注入预算；超了只丢候选、两份名单不裁（两份名单本身超出时整块照样超）：音近的先于原样，音近里背景误碰率高的、读音代价大的先丢，块尾写明略去了几个。
   - `--continuity parallel`：整份转写算一次，只留在 2 行以上出现的候选，音近的只留代价在片假名基础线（0.08）以内的、不按频率放宽，不标行号，定死在会话那一块里。
-- **读音匹配**（`llm/glossary_match.py`，只对日语源，要 `kb-phonetic` extra）：把一行切成片段（整段片假名与它的前后缀、带汉字的词、平假名词），按音位的加权编辑距离与名字读音比，每种片段有自己的线；本片原样写出过 2 行以上的名字放宽到 0.20（前后缀减半）。名单文件随附每对「名字 + ASR 写法」在一批与游戏无关的录音上的每行误碰率，达到万分之四的那一对不报。各条线与理由写在模块开头。没装 extra 时只给原样候选，告警 `game-glossary-readers`；非日语源本来就不做读音匹配，不告警。
+- **读音匹配**（`llm/glossary_match.py`，只对日语源，要 `kb-phonetic` extra；安装版在 `knowledge glossary fetch` 成功后由 shell 按需装到运行环境旁边，见 `finesub_bootstrap/addons.py`，源码运行时自己 `pip install -e ".[kb-phonetic]"`）：把一行切成片段（整段片假名与它的前后缀、带汉字的词、平假名词），按音位的加权编辑距离与名字读音比，每种片段有自己的线；本片原样写出过 2 行以上的名字放宽到 0.20（前后缀减半）。名单文件随附每对「名字 + ASR 写法」在一批与游戏无关的录音上的每行误碰率，达到万分之四的那一对不报。各条线与理由写在模块开头。没装 extra 时只给原样候选，告警 `game-glossary-readers`；非日语源本来就不做读音匹配，不告警。
 - **过时**：常驻名单的「最近 2 年」按构建日期算，构建日期离当天超过半年（`STALE_DAYS`）时每次任务告警 `game-glossary-stale`，提示重新取回。
 - **agent 工具**：`kb_read glossary/<游戏>` 返回简介与常驻名单；`kb_search` 搜不到它（它不在库里）。
 - **标签与标记**（文件格式 2，2026-11-13）：名单偏全，每条带一组可审计的 `tags`（它是什么、为什么重要、何时加入、探针答对几次，见下面「标签怎么定一个名字的去处」），构建按写明的规则从标签推出几个标记，运行时只读标记、不读标签：
@@ -618,7 +619,7 @@ Phase B 之后 legacy 投影回放不再适用，替代对照面是该步的**�
 - **只收官方名，可撤回**：名单只是从上游（社区整理的官方多语对照、解包的游戏文本表：genshin-langdata、StarRailRes、Hakush.in 与同类）里提出专名做成的对照词典，不带剧情文本、图片与代码，上游的许可不另作限制（owner 2026-11-13）。名单是单独的下载、不进 wheel，有人要求停止时撤下 Release 与清单那一行。
 - **每条是一个名字**（不是的标 `skip`、不删）：`ja` 是官方日文写法，`zh` 是官方简体中文名，`en` 是官方英文名，另有读音、标签与一句简注（40 字以内，只留完整的句子）。不收普通的句子与词、本身是日常说法的称呼（「相棒」「お嬢様」）、带「〇〇」的模板、一条写着两样东西的，以及日文以括号起头的说明性条目：它们进了候选会把普通说法引向游戏用语，所以标 `skip`。拿不准的先不标，之后再改。官方的尊称与外号（「岩王帝君」「栄誉騎士」）照收，但不进常驻名单。
 - **`zh` 是简体、是游戏写的字**：中文取自游戏自己的文本表的（星铁、绝区零）照原样，不转：游戏的简体中文偶尔用一个传统写法（迴星港、工造迴轮），通用的繁转简会改掉它（`Game.simplify` 关着）。上游是社区整理、中文混着繁体字与日文新字体（隠、髄）的（原神的 genshin-langdata），构建时转简，三类不转：官方名本来就用的字（篠、乾、濛、簾）、官方中文名里本来就有的日文汉字（薙草之稻光、天云峠）、简注里用「」引着的日文。`ja` 一律不转。
-- **常驻名单小而准**：它每窗都带，混进一个日常词就可能把普通说法改成游戏用语。收的是核心标签里**近两年**加入的，以及读音短到读音匹配接不住的老名字；减去**有名**的（闭卷探针问这个核心名字的池子，另问因短名字与普通词规则缺证据的重要名字，见[游戏专名列表的决策记录](llm_design_notes.md#游戏专名列表的决策记录2026-11-1112)），再减去另有日常意思的词（标 `core_skip`：「無効」日常是「无效」，游戏里是「免疫」机制）。核心标签（owner 2026-11-12 / 13）：
+- **常驻名单小而准**：它每窗都带，混进一个日常词就可能把普通说法改成游戏用语。收的是核心标签里**近两年**加入的，以及读音短到读音匹配接不住的老名字；减去**有名**的（闭卷探针问这个核心名字的池子，另问因短名字与普通词规则缺证据的重要名字，见[游戏专名列表的决策记录](ledgers/llm_design_notes.md#游戏专名列表的决策记录2026-11-1112)），再减去另有日常意思的词（标 `core_skip`：「無効」日常是「无效」，游戏里是「免疫」机制）。核心标签（owner 2026-11-12 / 13）：
   - 三款游戏同一条：`important:playable`、`important:faction`、`important:concept`（`CORE_REASONS`）。原神是可玩角色、组织、元素与机制，以及不是 NPC、不是敌人的愚人众（愚人众的杂兵与 NPC 原来占一半篇幅，在 A/B 的 8 片上几乎用不上）；星穹铁道是可玩角色、星神、命途、属性、阵营、敌人阵营与机制（令使、绝灭大君之类）；绝区零是代理人、阵营、属性、特性与机制（邦布、以太、空洞之类）。重要 NPC、大地点、首领常用但不进常驻名单。
   - 命途与属性的名字（存護、炎、量子、電気、強攻）本身是日常词，标 `core_skip`（标签 `everyday:listed`）。
   - 2026-11-13 这份：原神 71 个、星铁 49 个、绝区零 68 个。
@@ -627,8 +628,8 @@ Phase B 之后 legacy 投影回放不再适用，替代对照面是该步的**�
   - 事实标签：`kind:`（种类，按上游标签映射：playable、npc、place、place-minor、faction、concept、boss、enemy、quest、event、food、item、weapon、artifact、title、address 等）、`up:`（上游原样的标签）、`added:` 与 `version:`（加入游戏的日期与版本，「近两年」按它，`recent` 是在窗内；`version:≤2.6` 指数据覆盖的第一个版本、名字可能更早）、`short-reading`、`lines:` / `story-lines:`（台词数，表里有说话人时）、`mentions:`（游戏文本里被提到的次数，`signals.py`）、`famous:n/3`（闭卷探针答对几次）、`reading:carried`（读音沿用上一版名单，与本机读音库读的不同：读音库换机器、换版本会读出不同的假名，所以重建沿用上一版的，只读新名字）、`everyday:listed`（手写的日常词）/ `everyday:dictionary`（词典认得的普通词）、`variant-of:`。
   - 重要性标签 `important:`，按理由分：`playable`、`faction`、`concept`、`major-place`（地点，`place-minor` 与子区域除外）、`boss`（首领与周本 / 世界首领）、`alias`（官方尊称与外号）、`story-npc`（NPC：专名、两个字以上，台词数达 `Game.story_lines` 或被提到的次数达 `Game.story_mentions`；词典认得的普通词只认台词数）。
   - 推出的标记：有 `skip:` 就 `skip`；有 `important:` 就常用（带 `risk:` 的还要有 `evidence:`，并标 `exact`；其中纯片假名、三个假名以上、又不是普通词的另标 `fold`，这一步与别名继承「有名」在 `apply_rules` 里），否则 `rare`；`override:common:<理由>` / `override:rare:<理由>`（`Game.tiers`，逐条覆盖）优先；常驻池 = 常用、不是别名、带 `CORE_REASONS` 里的理由、`recent` 或 `short-reading`；有名 = 池里且 `famous:3/3`；`core_skip` = 池里且 `everyday:listed`。
-  - 重要 NPC 的门槛按游戏定（读数在 [`llm_design_notes.md`「游戏专名列表的决策记录」](llm_design_notes.md#游戏专名列表的决策记录2026-11-1112)）：原神只有提及数（上游与本地文本表都没有说话人），门槛 40；星铁的台词数含大世界闲聊，门槛 100 行或提及 60；绝区零 30 行或提及 60。全由普通词拼成、别处文本几乎不提（少于 5 次）的说话人标签是职务（拍卖师、维修工程师），不算；拿不准、又会在普通说话里出现的说话人标签（治安官、旁白）按条覆盖成不常用。
-- **短名字与普通词同形的名字**（2026-11-20；owner 把怎么分交给 agent 定，另一个 agent 2026-11-20 同意、按它的意见改过，见 [`llm_followups.md`](llm_followups.md)）：不按类别一刀切，按撞词风险打标签、再由标签推出去处（`build.py` 的 `risk_tags` 与 `derive`，开关 `Game.risk_rule`）：
+  - 重要 NPC 的门槛按游戏定（读数在 [`ledgers/llm_design_notes.md`「游戏专名列表的决策记录」](ledgers/llm_design_notes.md#游戏专名列表的决策记录2026-11-1112)）：原神只有提及数（上游与本地文本表都没有说话人），门槛 40；星铁的台词数含大世界闲聊，门槛 100 行或提及 60；绝区零 30 行或提及 60。全由普通词拼成、别处文本几乎不提（少于 5 次）的说话人标签是职务（拍卖师、维修工程师），不算；拿不准、又会在普通说话里出现的说话人标签（治安官、旁白）按条覆盖成不常用。
+- **短名字与普通词同形的名字**（2026-11-20；owner 把怎么分交给 agent 定，另一个 agent 2026-11-20 同意、按它的意见改过，见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md)）：不按类别一刀切，按撞词风险打标签、再由标签推出去处（`build.py` 的 `risk_tags` 与 `derive`，开关 `Game.risk_rule`）：
   - 风险标签：`risk:common-word`（`everyday:dictionary` / `everyday:listed`：这个词在日常话里有自己的意思）、`risk:short-reading`（读音短，读音匹配分不开）、`risk:noise`（`noise:` 即这个名字各对误碰率之和，只加低于 `NOISE_LINE` 万分之四的对，高于它的对匹配器本来就丢掉；和达 `NOISE_RISK` 万分之二算有风险。原神那批 25119 行背景录音上，万分之二约是 5 次误碰，千分之一约 25 次）。误碰率只在有背景录音的游戏上有：三款都在维护者本机用同一批录音量过（2026-11-20）。误碰率高不再直接跳过：误碰率数的是读音匹配，标了 `exact` 就没有读音匹配，跳过反而丢了原样写出的那一行（コナー）。文件里的误碰率表整份保留（含 `exact` 与跳过的名字的对，匹配器用不到，留着审计）。
   - 证据标签：`evidence:lines`（台词数达 `Game.story_lines`）、`evidence:mentions`（提及数达 `Game.story_mentions`；普通词不算，它的提及数数的是这个词）、`evidence:full-name:<全名>`（同一实体有包含它的更长的名字：心海 之于 珊瑚宮心海）、`evidence:famous`（探针三次全对；缺证据的重要名字都送探针，2026-11-20 答对的只有与中文同字的汉字名：荒海、石門、離島、歌劇場、行政区，片假名的一个没对；别名不替原名去探，探针问的是写出来的那个名字；与中文同字的汉字名答对只是把日文转成简体，作证据很弱，好在结果只是只认原样，候选里的中文也就是平常的译法）、`evidence:kind:<理由>`（上游把它列成可玩角色、阵营或概念：这本身说明它是游戏的名字，炎、銀狼也一样；剩下的问题只是某一行指不指它，交给 `exact`。大地点与首领只在不是普通词时算：ピーク（尖峰）、荒海、石門、鉄爪、スライム、彷徨这类普通词要有全名、探针或台词数，否则不常用；七国的稲妻、ナタ与执行官的称号淑女、博士按条覆盖成常用）。别名（`variant-of:`）没有自己的台词数与提及数，也不随原名的探针分（探针问的是写出来的原名），只随原名的 `important:`：原名是可玩角色、阵营或概念时有 `evidence:kind:`，被原名包含时有 `evidence:full-name`，否则普通词的别名没有证据（かざり 是 花散里 的称呼，原名不包含它）。
   - 规则：有风险又有证据的照常是常用，但标 `exact`，只认原样写出；有风险没证据的是不常用。没有风险标签的不受影响。发布的名单里因这条掉成不常用的：原神 12 个（称呼与 NPC：若、かざり、夢魔、おばば、兄弟；首领与大地点：アレフ、リライ、レジ、ピーク、鉄爪、バンダースナッチ、琅玕；石門、離島、荒海、歌劇場 探针答对、成了 `evidence:famous`），星铁 0 个（行政区 同样探针答对；エリュシオン 文本里提到近 300 次，按条覆盖成常用），绝区零 3 个（精鋭（ダブル）、スライム、彷徨）。隊長、黄金 是不常用是因为它们是没有 `important:` 的一般 NPC，跟这条无关；お嬢様 是 `Game.drop` 里的日常称呼，本来就跳过。逐条覆盖：`override:common:<理由>` 留成常用（仍是 `exact`），`override:sound:<理由>` 放回读音匹配。
@@ -687,7 +688,7 @@ artifact 里的 `retrieval_urls`（这一轮检索实际用到的来源）由 ha
 
 ### 只纠错的任务读到什么
 
-中文素材只纠错的任务（[`llm_harness_behavior.md`「只纠错」](llm_harness_behavior.md#只纠错)）读同一个库，不另设中文库：术语行第二列的中文定名就是它要的正确写法。它读的方式有四处不同（第五条可信标记 csv-v128 起翻译任务也带），都由任务的知识库上下文决定（`knowledge/base.py` 的 `KnowledgeRun.correct_only`，在钉修订号的同一处设好，线程池的 worker 跟着修订号一起拿到；agent 工具会话写进任务 manifest 的 `kb_correct_only`），调用点不传参数：
+中文素材只纠错的任务（[`llm_harness_behavior/correct-only.md`](llm_harness_behavior/correct-only.md)）读同一个库，不另设中文库：术语行第二列的中文定名就是它要的正确写法。它读的方式有四处不同（第五条可信标记 csv-v128 起翻译任务也带），都由任务的知识库上下文决定（`knowledge/base.py` 的 `KnowledgeRun.correct_only`，在钉修订号的同一处设好，线程池的 worker 跟着修订号一起拿到；agent 工具会话写进任务 manifest 的 `kb_correct_only`），调用点不传参数：
 
 - **条目的投影**（`render_subject(correct_only=True)`）：可匹配类别的条目只给条目头（H1、简介、子条目的关系行）、头部节（`档案`，`presets.head_section_names`）整节，其余各节只留术语行；自由句与节里的关系行不给，留不下行的节不出现。自由句多是译法与口吻，对转写没用。进程内所有可匹配条目的正文都经 `base.load_entry_texts`，投影做在那里；agent 的 `kb_read`（含 `sections=`）、超限时的节目录与 `kb_read_node` 照 manifest 做同一个投影。它只认条目与术语两种节点（`matching.CORRECT_ONLY_NODE_KINDS`），别的节点对它不存在：`kb_search` 不列、`kb_read_node` 按不认识的句柄答，标题撞上挂在自由句上的别名时 `match_terms` 也不带出那一句。术语行照四列原样给，不按语言滤第一列与别名。
 - **风格不投影**：风格条目全是自由句，是任务自己的要求；`load_style_entries`、`--style auto` 的候选表与 `kb_read style/<名>` 给的与翻译任务逐字节相同（`test_llm_correct_only_knowledge.py` 钉着）。
@@ -708,7 +709,7 @@ artifact 里的 `retrieval_urls`（这一轮检索实际用到的来源）由 ha
 - `artifacts_only`（无精修）：证据 = 按窗口分组的 `<window_csv>`（原始 ASR 与成品同行）+ context + feedback；写入标准从严（宁缺毋滥）。prompt **不含**风格一节，选中的 style 条目也**不注入**——它看到的是机器自己的原文与成品，让它改风格就是模型把自己的习惯学回去。
 - `refined_aligned`（`--refined-srt`）：精修行按窗口时间切成 `<refined_csv>`（`start|end|text`，harness 先按 start 重排；index 错乱/注释性重叠字幕因此可容忍），是最高优先级证据；**这一档才把 style 条目钉进 `<kb_entries>`**（至多一套，见上「style 类别」）。精修噪音（非音频注释、拆合行、时间偏移、与 final 不一一对应）由 prompt 明示，不做 harness 侧对齐健康检查，也不再生成/注入 `alignment-report.md`（`src/finesub/subtitles/alignment.py` 保留给人工使用）。
 
-中文素材只纠错的任务读库、不跑知识更新的提案（[只纠错的任务读到什么](#只纠错的任务读到什么)）：`--knowledge update` 下它的知识更新阶段只跑开头的[中文定名的核查](#任务里的核查)，能搜的准备任务与窗口只交 `name_checks` 一项反馈；单独跑的知识更新与参考字幕收录遇到记录为只纠错的任务，也只跑核查、不出提案（`skipped: correct_only`）。中文任务该往库里存什么（新建条目、登记中文同音误听）还没设计（[`llm_followups.md`](llm_followups.md) 只纠错一行）。
+中文素材只纠错的任务读库、不跑知识更新的提案（[只纠错的任务读到什么](#只纠错的任务读到什么)）：`--knowledge update` 下它的知识更新阶段只跑开头的[中文定名的核查](#任务里的核查)，能搜的准备任务与窗口只交 `name_checks` 一项反馈；单独跑的知识更新与参考字幕收录遇到记录为只纠错的任务，也只跑核查、不出提案（`skipped: correct_only`）。中文任务该往库里存什么（新建条目、登记中文同音误听）还没设计（[`ledgers/llm_followups.md`](ledgers/llm_followups.md) 只纠错一行）。
 
 ### 精修字幕怎么读
 
@@ -753,7 +754,7 @@ artifact 里的 `retrieval_urls`（这一轮检索实际用到的来源）由 ha
 - 每个纠错窗口一个窗口包：
   - `<context_slice>`：该窗口的背景调查专属背景（`window_contexts` 里按源序号区间选出的那几条；通用背景在全局块）。
   - `<feedback_slice>`：该窗口纠错调用产出的 `<task_update_feedback>`。
-  - `<window_csv>`：表头行 `# type|position|start|end|raw|corrected|translation|conf|note`（全局秒），原始 ASR 与机器成品放在同一行，按 `(start, end)` 排。成品行由 `*-annotated.csv` 按序号 1:1 overlay 后处理 final SRT 的时间与 translation，`corrected` 不 overlay；`raw` 是这一行合并的源的 ASR 原文，按纠错读的行（三个 pass 里带音频的裁判切开、补上之后的成品层），合并了几个源时每段前面标 `⟦源序号⟧`（ASR 不会写出的定界符，方括号会和 `[音楽]` 混淆）；`insert` 行没有 `raw`。没有任何成品行盖住的源（纠错的 `discard`、pass 1 的 `drop`）单独一行，`type` 写 `discard`，只有 `raw` 与它自己的时间。裁判听录音补上字的源（补了半句的、补出的整行）文本以 `〔听〕` 开头，这一窗有这种源时输入说明多一句：它与成品的差异不当作 ASR 听错。不带源的 `duration`、`gap` 与加权字数：知识更新没有规则读它们。2026-11-11 之前是两块（`<raw_csv>` 与 `<final_csv>`），合成一块的理由见 [`llm_design_notes.md`「知识更新合块的决策记录」](llm_design_notes.md#知识更新合块的决策记录2026-11-11)。
+  - `<window_csv>`：表头行 `# type|position|start|end|raw|corrected|translation|conf|note`（全局秒），原始 ASR 与机器成品放在同一行，按 `(start, end)` 排。成品行由 `*-annotated.csv` 按序号 1:1 overlay 后处理 final SRT 的时间与 translation，`corrected` 不 overlay；`raw` 是这一行合并的源的 ASR 原文，按纠错读的行（三个 pass 里带音频的裁判切开、补上之后的成品层），合并了几个源时每段前面标 `⟦源序号⟧`（ASR 不会写出的定界符，方括号会和 `[音楽]` 混淆）；`insert` 行没有 `raw`。没有任何成品行盖住的源（纠错的 `discard`、pass 1 的 `drop`）单独一行，`type` 写 `discard`，只有 `raw` 与它自己的时间。裁判听录音补上字的源（补了半句的、补出的整行）文本以 `〔听〕` 开头，这一窗有这种源时输入说明多一句：它与成品的差异不当作 ASR 听错。不带源的 `duration`、`gap` 与加权字数：知识更新没有规则读它们。2026-11-11 之前是两块（`<raw_csv>` 与 `<final_csv>`），合成一块的理由见 [`ledgers/llm_design_notes.md`「知识更新合块的决策记录」](ledgers/llm_design_notes.md#知识更新合块的决策记录2026-11-11)。
   - 可选 `<refined_csv>`：仅 `refined_aligned` 模式，见上文。
 - 全局块（跨所有窗口共享一份）：
   - `<general_context>`：背景调查的通用背景，连同准备任务转述的用户要求（`user_requests`）；分块调查时是整片视图：全片名字表在前，各块按块序拼，超 20k 从尾部整块丢。
@@ -831,7 +832,7 @@ apply 层（`finesub/llm/knowledge/node/proposals.py` 翻译 → `node/apply.py`
   整条与瘦身后的 token、提示到的术语、请求回合要回全文的条目 `whole_on_request`）记在 `correction_window_response` 的 `kb_slim` 里。
 - parallel 整个会话共用一块定死的词条块，照旧整条、不加提示。
 - 读音依赖在 `kb-phonetic` extra 里（`pip install -e ".[kb-phonetic]"`，pyopenjtalk-plus 连同 sudachi 词典约 330 MB），
-  不在 `harness` 与运行时锁里；没装时开关打一条 `Warning:`、整条注入。开关关着时纠错 prompt 逐字节不变。
+  不在 `harness` 与运行时锁里（安装版取回游戏专名列表时会把它作为附加包装上，见「游戏专名列表」的读音匹配）；没装时开关打一条 `Warning:`、整条注入。开关关着时纠错 prompt 逐字节不变。
 - 实现在 `llm/kb_phonetic_hints.py`，接线在 `stages/correction/serial.py` 的 `_carried_view` 与 `_window_entries`；离线重放与评估在
   `tools/kb_phonetic_eval/`。
 - **为什么默认关、翻默认要看什么**（2026-10-16 的两组 A/B，只量专名有没有写对，对称谓、措辞的影响没量）：
@@ -839,12 +840,12 @@ apply 层（`finesub/llm/knowledge/node/proposals.py` 翻译 → `node/apply.py`
   - 省多少取决于条目描述的分量：描述丰富的库（原神，词条块 4547 token）每窗总输入少约 8%；描述只一句的库（2013 token）不到 1%，
     提示说明与提示块把删描述省下的吃掉了；不到 2000 token 的块不触发闸门，原样注入。
   - 请求回合没被「可以要回全文」引出来（72 个 batched 窗一次也没开）；agent 也没读回过整条。
-  - 代价是那份读音依赖：翻默认要把 `kb-phonetic` 并进 `harness` 与运行时锁，已有安装会整个重建运行环境。
-  - 翻默认要做什么、由谁定，见 [`llm_design_notes.md`「词条瘦身默认关」](llm_design_notes.md#词条瘦身默认关owner-2026-10-16翻默认由-owner-择时)。
+  - 代价是那份读音依赖（约 330 MB）：安装版现在只在取回游戏专名列表后才把它作为附加包装上（`finesub_bootstrap/addons.py`），翻默认之后没取过名单的日语任务也要它。可以沿用附加包的按需安装，不必并进运行时锁、重建运行环境。
+  - 翻默认要做什么、由谁定，见 [`ledgers/llm_design_notes.md`「词条瘦身默认关」](ledgers/llm_design_notes.md#词条瘦身默认关owner-2026-10-16翻默认由-owner-择时)。
 
 词条透传链（v17；v18 起 prompt 明示词条 key = 条目 H1 / index 主 key）：research round 2 输出 `<keep_entries>`（≤8，选自其注入词条；持久化于 research-context.json 顶层 `keep_entries`）种子首窗口；每个纠错窗口的纠错轮再输出 `<keep_entries>`（选自本窗实际注入集合，canonical 化、截 8）决定链条续/断。
 
-**以上只适用于窗口能把词条再要回来的档位**（`task_graph.window_requests`：`retrieval=local`，或 2026-09-30 起任一 retrieval 只要知识库可读）。其余档位没有每窗请求，丢掉的词条无从要回，因此准备任务与纠错窗都不再被要求输出 `<keep_entries>`（prompt 无此块），harness 直接透传当前全集，上限用 `KB_WINDOW_TOTAL_ENTRIES`(12)；准备任务也因此拿满 12 条请求额度而非按每窗增量定的 8（`finesub.llm.prompts.r1_request_cap`）。逐档请求通道见 `docs/llm_harness_behavior.md`「准备任务与请求通道」。透传词条全文注入下一窗请求回合的 `<carried_entries>`（勿重复请求）并自动进入其交付轮 entry_details；请求回合新请求上限 8、与透传合计 ≤12（超出裁新请求，预算渲染透传优先完整）。透传 keys+正文 hash 仍记录在逐窗完整 `input_hash` 供审计，cache 另记 `keep_entries`/`injected_entries` 供回放续链；已提交窗口的复用只校验 stable 源对应的 core hash，不因词条正文后来变化而重做。
+**以上只适用于窗口能把词条再要回来的档位**（`task_graph.window_requests`：`retrieval=local`，或 2026-09-30 起任一 retrieval 只要知识库可读）。其余档位没有每窗请求，丢掉的词条无从要回，因此准备任务与纠错窗都不再被要求输出 `<keep_entries>`（prompt 无此块），harness 直接透传当前全集，上限用 `KB_WINDOW_TOTAL_ENTRIES`(12)；准备任务也因此拿满 12 条请求额度而非按每窗增量定的 8（`finesub.llm.prompts.r1_request_cap`）。逐档请求通道见 `docs/llm_harness_behavior/switches-and-task-graph.md`「准备任务与请求通道」。透传词条全文注入下一窗请求回合的 `<carried_entries>`（勿重复请求）并自动进入其交付轮 entry_details；请求回合新请求上限 8、与透传合计 ≤12（超出裁新请求，预算渲染透传优先完整）。透传 keys+正文 hash 仍记录在逐窗完整 `input_hash` 供审计，cache 另记 `keep_entries`/`injected_entries` 供回放续链；已提交窗口的复用只校验 stable 源对应的 core hash，不因词条正文后来变化而重做。
 
 使用示例：
 
@@ -857,14 +858,14 @@ python -m finesub.llm.correction_translation out/input/input-stable.json `
 # 只读，事后独立更新（位置参数 = 标准 final SRT，其余路径按 stem 派生）；
 # read 不采集反馈，事后的更新只以 `<window_csv>` 与 context 为证据，会提示没有反馈
 python -m finesub.llm.correction_translation ... --execute --knowledge read
-python -m finesub.llm.knowledge.update out/input/input.srt --execute
+python -m finesub.llm.knowledge.update out/input/input.srt --execute --apply
 
 # 有精修 SRT（精修对照模式）
-python -m finesub.llm.knowledge.update out/input/input.srt --execute --refined-srt data/manually-refined-subs/精修.srt
+python -m finesub.llm.knowledge.update out/input/input.srt --execute --apply --refined-srt data/manually-refined-subs/精修.srt
 
-# 只看 prompt（不调模型）/ 只生成不写库
+# 只看 prompt（不调模型）/ 只生成不写库（与 `finesub knowledge ingest` 等同样三步：写库要 `--execute --apply`）
 python -m finesub.llm.knowledge.update out/input/input.srt --prompt-dir out/ku-prompts
-python -m finesub.llm.knowledge.update out/input/input.srt --execute --no-apply
+python -m finesub.llm.knowledge.update out/input/input.srt --execute
 ```
 
 **降级行为**：独立 CLI 找不到 feedback artifact 时警告并降级继续（词条块为空、证据只剩 CSV/context）；找不到窗口元数据时全部行落入单一 fallback 窗口。
@@ -915,7 +916,7 @@ harness 逐条核对，核不上的丢弃并计数（`chunk_result["style_marks"
 **执行模型（三 bin 流水线）**：任务跑在 `src/finesub/scheduler.py` 的通用三 bin 引擎上——下载（×2 并行）→
 ASR（×1，单文件独占整个 profile）→ LLM（纠错 + 知识更新为一个不可拆单元）。后面任务的下载/ASR
 与前面任务的 LLM 重叠执行。LLM 并发自 2026-08-30 起由 `--max-parallel-tasks` 准入（task-parallelism
-默认 2，属用户偏好、不做标定，见 `manual/agent.md`）：同 `group` 的任务严格提交序串行
+默认 2，属用户偏好、不做标定，见 `manual/guide/agent.md`）：同 `group` 的任务严格提交序串行
 （批内知识累积保持有序——后一个任务的纠错能用上前一个任务刚提交的词条），组间按 LPT 派发、
 实际顺序记录在 batch-status 的 `llm-scheduled` 事件里。**reference_ingest 自 2026-08-30 起不带
 `group`**（owner）：它的任务与其它批一样可以重叠，放弃的正是上面那条批内累积顺序——素材通常
@@ -984,7 +985,7 @@ python -m finesub.workflows.reference_ingest --task "out/refined-ep12.srt|https:
   （核查会话查过、没查到），不是分数。它不改变哪些条目被注入；被标的行是要多看一眼的行，核过就摘掉标记，
   方向与上面那个死循环相反；三种状态各对应一种来历。证据不是修订，同一个钉住的修订号上，标记会随新记的证据变。
 
-**报告**：`python -m finesub.llm.knowledge.report`（只读、不调模型；`--subject`/`--rev`/
+**报告**：`finesub knowledge report`（源码运行 `python -m finesub.llm.knowledge report`，或模块自己的 `python -m finesub.llm.knowledge.report`；只读、不调模型；`--subject`/`--rev`/
 `--min-exposures`）——按节点/field 列各级计数与最近印证日期、从未命中的 item、高误触发候选
 （§5.2 准入：≥N 个 correction 曝光窗口且从未 landed，建议 `exact_enabled=false`）、按 matcher
 的转化率。证据按 `(node, field_path, value_hash)` 聚合：只有与当前字段值相符的行贴在当前值上，
@@ -1137,7 +1138,7 @@ CodeBuddy（`WebSearch`）、agy（单独的 native 项目，`search_web` 与 `r
   会话答案里的地址是搜索跳转链接的，解析之后、拿写锁之前跟随一次换成真实地址（只取 `Location`，不在锁里发请求），跟不到照存（owner 2026-11-20）；`knowledge verify` 照存会话给的地址。
 - **核查失败不挡知识更新**：没有路由、会话出错、账本写不进去，只告警（`kb-name-check-failed`）或打 `Note:`，知识更新照跑；这些行的
   分歧这次没人处理，任务报告写明下一个带 `--knowledge update` 的任务会再搜，或跑 `verify`。worktree 里跑、目标是主仓的知识库时整个
-  阶段跳过（与知识更新同一道闸）。`--no-apply` 照样判、写进报告，不落、不建账本。
+  阶段跳过（与知识更新同一道闸）。不写库的运行（`knowledge-update` 只加 `--execute`、`reference_ingest --no-apply`）照样判、写进报告，不落、不建账本。
 - **只纠错的任务**：知识更新阶段只跑核查这一步，不跑提案（owner 2026-11-20：中文任务该往库里写什么还没设计）；它的准备任务与窗口在 `update` 下
   只交 `name_checks` 一项反馈。没有能对上的记录就什么都不调用。
 - **任务报告**的「中文定名」一段：送判的行与它们的线索、每批的落库结果（印证、改正、查不到、过期、被挡、没答；本地路径另有搜索的
@@ -1147,7 +1148,7 @@ CodeBuddy（`WebSearch`）、agy（单独的 native 项目，`search_web` 与 `r
   证据不多记），再把剩下还该送的行组成新批去问；批靠存下的 claims 认、不靠批号。全部批都落了、也没有因为没有路由而剩下没问的行，才标成做完；之后再续跑，核实记录没变就只回放、不再问，记录变了（窗口重做过）或带 `--no-resume` 就重新选送判的行，已经答过的行照旧不再问。
   账本存不下就不落库（续跑说不清库里已经落了什么）；落库本身出错（写库超时、`rendered/` 写不进去）只告警，续跑再落。证据按去重键
   幂等；修正看这一行现在的值：要改的列都已是新值的不写第二次，会话之后又变过的不动。
-- 已经跑完的 `read` 任务加 `update` 重跑、或单跑 `finesub knowledge-update --execute`：已经提交的窗口与准备任务不重跑，没有核实记录，
+- 已经跑完的 `read` 任务加 `update` 重跑、或单跑 `finesub knowledge-update --execute --apply`：已经提交的窗口与准备任务不重跑，没有核实记录，
   不核任何名字；还欠核的行靠 `knowledge verify`。
 
 ## 维护面全清单
@@ -1156,7 +1157,7 @@ CodeBuddy（`WebSearch`）、agy（单独的 native 项目，`search_web` 与 `r
 「有哪些、谁触发、写到哪」，每一件的判据与取舍仍在它自己那节**。
 
 ⚠ 用户向的那一半（`ingest`/`edit`/`show`/`share pull`/`share conflicts`/`share review`
-——用户会主动对自己的知识库做的事）在 [`manual/knowledge.md`](manual/knowledge.md)，
+——用户会主动对自己的知识库做的事）在 [`manual/guide/knowledge.md`](manual/guide/knowledge.md)，
 按「动作与后果」写。这里不重复那些，只补它不该承载的：dry-run 档位的机制、产物落点、owner 模块。
 
 | 任务 | 谁触发 | 入口 | 档位 | 落到哪 |
@@ -1189,7 +1190,7 @@ CodeBuddy（`WebSearch`）、agy（单独的 native 项目，`search_web` 与 `r
 
 一份材料（用户的笔记、存下来的网页、别处的术语表）加一句可选交代 → 蒸馏成对**一个**条目的
 提案 → 走 `apply_model_proposals` 这条唯一写路径。三档与其他 LLM 入口一致：不带旗标只渲染
-prompt，`--execute` 跑会话，`--apply` 才落库。任务文档 `agent-tasks/knowledge-ingest/`。
+prompt，`--execute` 跑会话，`--apply` 才落库。操作规范见 `docs/manual/reference/knowledge-and-sidetracks.md`。
 
 ```powershell
 python -m finesub.llm.knowledge ingest --subject 星野灯 --material notes.txt
@@ -1226,7 +1227,7 @@ python -m finesub.llm.knowledge ingest --subject 星野灯 --material - --prompt
 # 服务端（本机模拟 / 轻量服务器；TLS 与域名归 Caddy/Tunnel，不在这层；
 # systemd/Caddy/litestream 模板与部署步骤见 deploy/share-server/README.md）
 # 口令只从 --maintainer-token-file 或 FINESUB_SHARE_MAINTAINER_TOKEN 读，不收命令行参数；
-# --signing-key-file 可选（签快照，见 docs/manual/share-server.md「签名密钥」）
+# --signing-key-file 可选（签快照，见 docs/manual/guide/share-server.md「签名密钥」）
 python -m finesub.llm.knowledge.share.server --root D:\share-data --port 8787 --maintainer-token-file <文件>
 
 # 信箱形态的维护者循环（deploy/share-worker/README.md）：收投稿 → 本机审核 → 送回裁定与快照。
@@ -1295,7 +1296,7 @@ python -m finesub.llm.knowledge.share conflicts --repair --execute --apply  # �
 写入的版本的父条目，没有就取第一个版本的；所以只换过节或顺序、被拉取认领的本地行照常跟随），只在库里**也**挪过、挪到别处时
 摘要记一句 `local kept: N line(s) currently moved both here and in the library`（三方比较：库里只是还留着旧位置——推送只加不减——
 不算分歧）；目标父条目在本地已退役时不挪也不建（合并后退役的条目不会把行收回去）；行活在用户自己的本地条目下时不另建。
-推送一侧只加不减，见 `docs/llm_followups.md`「共享推送只加不减」。
+推送一侧只加不减，见 `docs/ledgers/llm_followups.md`「共享推送只加不减」。
 ⚠ 纯本地的 `share conflicts --remote` 走离线解析（认已知地址，或直接给 corpus id），对从没打过交道的
 地址**报错而不是回「没有冲突」**。snapshot schema 因此升到 2，**链已存在却没有 `corpus_id` 的旧服务端
 库拒绝启动**——重新 seed 等于重算客户端已经锚定的每一个链接。
@@ -1358,7 +1359,7 @@ booking 的 `skipped`。改名会改 `rendered/` 的文件名，会话应用后�
 manifest。改名的查重排除被改名的条目自己（`resolve_in(..., exclude=)`，与人工改 H1 同一条规则），所以远端把本地的某个别名定为 H1、或两边只差繁简 / 大小写 / 全半角时都能改成；旧 H1 不会自动留作别名（引擎只改 `surface`；完整 op 契约提示模型旧名仍可能出现时用 `add_item` 留作别名，owner 2026-10-02「模型自会判断」；冲突修复轮的写入面不放行条目的 `add_item`，它的 op 小节也就不给这句，那里只能改名）。**`--repair --execute` 开会话前先收割 `rendered/`**（owner 2026-10-02；与纠错开跑前同一个入口 `harvest_rendered_edits_at_run_start`：worktree 闸门、跨进程写锁、逐文件隔离、解析失败的文件原样保留并告警，不让会话失败）：收割按条目整份 diff，没收割的旧文件会把会话刚改好的 H1 等字段改回旧值、下次拉取又报同一条冲突。dry-run（不带 `--execute`）只列出待收割的文件，不写库。`updated` 的结案判据（重读 `payload[field]` 与本地值比）对两者一样成立。**仍不进会话、只能人工的**
 （`human_only`）是会话没有 op 能兑现的：本地节点或它所属的条目已退役（没有条目可给会话看）、以及简介与 H1
 以外的条目层字段（没有 op；送进去只会得到「模型说改了、op 被跳过、行永远 open」的死循环）。它们都在列表里标出，出口是`--dismiss`/`--resolve`；
-放开它们的前提见 [`llm_design_notes.md`「知识库里只能人工的环节：先有会话能兑现的 op 与写入面限制才放开」](llm_design_notes.md#知识库里只能人工的环节先有会话能兑现的-op-与写入面限制才放开owner-2026-10-02)，两处缺口列在 [`llm_followups.md`「搁置的小项」](llm_followups.md#搁置的小项)。⚠ **`updated` 只有在字段真的动了才结案**——apply 回滚或
+放开它们的前提见 [`ledgers/llm_design_notes.md`「知识库里只能人工的环节：先有会话能兑现的 op 与写入面限制才放开」](ledgers/llm_design_notes.md#知识库里只能人工的环节先有会话能兑现的-op-与写入面限制才放开owner-2026-10-02)，两处缺口列在 [`ledgers/llm_followups.md`「搁置的小项」](ledgers/llm_followups.md#搁置的小项)。⚠ **`updated` 只有在字段真的动了才结案**——apply 回滚或
 提案被引擎跳过时该行保持未决，判据是重读那个字段而不是模型的说法（与 `node/repair.py` 用扫描
 复核候选是同一条纪律）。⚠ prompt 用**自己的模板** `share_conflict_repair_v1.md`，不复用知识更新的回喂轮
 `knowledge_proposal_repair_v1.md`：后者开口就是「你上一轮的提案已经提交」，而 pull 冲突里两侧

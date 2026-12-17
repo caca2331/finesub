@@ -21,7 +21,7 @@ mark. The build derives the marks from each term's ``tags``, which this module d
 
 The user's own entries win (owner O3): a name the window's injected entries carry is listed nowhere. Columns follow
 the source language: Japanese or English sources show ``source=中文`` pairs (a pair whose two sides are the same
-is dropped), a Chinese source shows the Chinese names. The block has its own token cap
+is dropped); a Chinese source only corrects and gets no glossary. The block has its own token cap
 (``GAME_GLOSSARY_BLOCK_TOKENS``): candidates go first, sound-alikes with the highest background rate first.
 
 ``--continuity parallel`` renders one fixed block for the whole session (``fixed_block``): the two lists and the
@@ -39,10 +39,14 @@ from . import glossary_match as gm
 from .prompt_tables import prompt_phrases
 from .glossary_store import Glossary, GlossaryTerm
 
+#: The template a correction window's glossary block renders (`exchange_metadata.game_glossary_text` measures it).
+FRAGMENT = "fragment_game_glossary_v2.md"
+
 FREQUENT_ROWS = 2
 PARALLEL_MIN_ROWS = 2
 NOTE_CHARS = 40
-COLUMN = {"ja": "日文", "en": "英文", "zh": "中文"}
+#: The source languages a window block is written for; a Chinese source only corrects and gets no glossary.
+COLUMN = {"ja": "日文", "en": "英文"}
 
 
 @dataclass(frozen=True)
@@ -115,8 +119,6 @@ class GlossaryView:
         return t.matched and bool(form) and not (self.source == "en" and form[:1].islower())
 
     def _pair(self, t: GlossaryTerm) -> str:
-        if self.source == "zh":
-            return t.zh
         src = self._form(t)
         return "" if src == t.zh else f"{src}={t.zh}"
 
@@ -170,17 +172,16 @@ class GlossaryView:
         phrases = prompt_phrases("game_glossary")
 
         def table(chosen: list[Candidate]) -> str:
-            lines = [f"{'rows|' if rows else ''}{head}|中文|依据|类别|注" if self.source != "zh" else
-                     f"{'rows|' if rows else ''}中文|依据|类别|注"]
+            lines = [f"{'rows|' if rows else ''}{head}|中文|依据|类别|注"]
             for c in chosen:
-                name = c.term.zh if self.source == "zh" else f"{self._form(c.term)}|{c.term.zh}"
+                name = f"{self._form(c.term)}|{c.term.zh}"
                 note = c.term.note.replace("|", "/").replace("\n", " ")[:NOTE_CHARS]
                 lines.append(f"{','.join(map(str, c.rows)) + '|' if rows else ''}{name}|{c.basis}|{c.term.label}|{note}")
             return "\n".join(lines)
 
         def whole(chosen: list[Candidate], dropped: int) -> str:
             return render(
-                "fragment_game_glossary_v2.md",
+                FRAGMENT,
                 games="、".join(self.games),
                 core=core or "（无）",
                 frequent=frequent or "（无）",
@@ -273,6 +274,7 @@ def _sound_available() -> bool:
         "game-glossary-readers",
         "the game glossary's sound matching needs the kb-phonetic extra",
         impact="correction windows get the glossary's lists and verbatim candidates, no sound-alike ones",
-        action='from a source checkout: pip install -e ".[kb-phonetic]" (the installed app cannot add it yet)',
+        action=('the installed app: run `finesub knowledge glossary fetch <game>` again, which installs it;'
+                ' from a source checkout: pip install -e ".[kb-phonetic]"'),
     )
     return False

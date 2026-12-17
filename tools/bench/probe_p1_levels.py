@@ -1,6 +1,6 @@
 """Absolute level of what the VAD admitted -- residue vs real sparse speech.
 
-`bench-baselines.md` 17.5 concluded that coverage alone cannot separate
+`docs/experiments/bench-baselines.md` 17.5 concluded that coverage alone cannot separate
 "separator residue got admitted" from "this recording really is mostly quiet".
 17.6b then asked the follow-up: is an ABSOLUTE floor any better? The first
 answer was wrong because it used the whole-file median, which on these files is

@@ -231,3 +231,74 @@ def test_explicit_ids_go_positional_when_halves_are_read():
 
 def test_a_payload_without_lines_is_not_read_as_an_empty_stable():
     assert rows({"metadata": {}}, None) is None
+
+
+# --- a rule cue's pieces (`cue_pieces`): carried to the readers, cut back in the product layer ---------------
+
+def cue_stable():
+    """A joint task's lines after the overlap-cue rule: `A` joined from two of its lines around `B`'s interjection,
+    with the pieces the rule records; the stable is the aligned file as it is (profile -1)."""
+    joined = {"start": 0.0, "end": 2.4, "text": "あいうえおかきく", "line_speaker": "A",
+              "words": [word("あいう", 0.0, 0.5), word("えお", 0.5, 0.9), word("かき", 1.6, 2.0), word("く", 2.0, 2.4)],
+              "cue_pieces": [{"word": 0, "start": 0.0, "end": 0.9, "speaker": "A"},
+                             {"word": 2, "start": 1.5, "end": 2.4, "speaker": "A"}]}
+    between = {"start": 1.0, "end": 1.4, "text": "うん", "line_speaker": "B", "words": [word("うん", 1.0, 1.4)]}
+    return {"segments": [joined, between]}
+
+
+def test_a_joint_stable_s_rule_cue_reaches_the_judge_s_layer_with_its_pieces(tmp_path):
+    from finesub.speech.diarization.stage import write_joint_rows
+    from finesub.subtitles.stable_rows import CUE_PIECES
+
+    path = tmp_path / "clip-stable.json"
+    path.write_text(json.dumps(cue_stable(), ensure_ascii=False), encoding="utf-8")
+    write_joint_rows(path, backend="mai2", model="m")
+    lines = read_rows(path)
+    assert lines[0][CUE_PIECES] == cue_stable()["segments"][0][CUE_PIECES]
+    assert CUE_PIECES not in lines[1] and lines[0]["speaker"]["track"] == 0
+
+
+def test_the_pieces_are_read_only_where_they_fit_the_line_s_words():
+    from finesub.subtitles.stable_rows import cue_pieces
+
+    line = cue_stable()["segments"][0]
+    assert cue_pieces(line) == line["cue_pieces"]
+    assert cue_pieces(cue_stable()["segments"][1]) is None, "a line the rule did not join"
+    for broken in ([{"word": 0, "start": 0.0, "end": 0.9}],                                      # one piece
+                   [{"word": 1, "start": 0.0, "end": 0.9}, {"word": 2, "start": 1.5, "end": 2.4}],  # not from word 0
+                   [{"word": 0, "start": 0.0, "end": 0.9}, {"word": 4, "start": 1.5, "end": 2.4}],  # past the words
+                   [{"word": 0, "start": 0.0, "end": 0.9}, {"word": 2, "start": 1.5}]):             # no end
+        assert cue_pieces({**line, "cue_pieces": broken}) is None
+    assert cue_pieces({**line, "text": "あいうえおかきけ"}) is None, "a hand fix to the text: the seams are unknown"
+
+
+def test_a_cue_cut_back_at_its_seam_is_the_two_lines_the_rule_joined():
+    from finesub.subtitles.stable_rows import CUE_PIECES, cue_parts
+
+    line = {**cue_stable()["segments"][0], "id": "7", "alignment_events": [{"start": 0.1}]}
+    left, right = cue_parts(line, [1])
+    assert (left["text"], left["start"], left["end"]) == ("あいうえお", 0.0, 0.9)
+    assert (right["text"], right["start"], right["end"]) == ("かきく", 1.5, 2.4), "the piece's own times, not its words'"
+    assert [w["word"] for w in right["words"]] == ["かき", "く"]
+    assert all(key not in part for part in (left, right) for key in ("id", "alignment_events", CUE_PIECES))
+    with pytest.raises(ValueError):
+        cue_parts(line, [2])
+
+
+def test_a_cue_of_three_pieces_cut_at_one_seam_keeps_the_others_joined():
+    from finesub.subtitles.stable_rows import cue_parts
+
+    line = {"start": 0.0, "end": 3.0, "text": "abc", "words": [word("a", 0.0, 0.5), word("b", 1.0, 1.5), word("c", 2.0, 3.0)],
+            "cue_pieces": [{"word": 0, "start": 0.0, "end": 0.5}, {"word": 1, "start": 0.9, "end": 1.5},
+                           {"word": 2, "start": 2.0, "end": 3.0}]}
+    first, last = cue_parts(line, [2])
+    assert (first["text"], first["start"], first["end"]) == ("ab", 0.0, 1.5)
+    assert (last["text"], last["start"], last["end"]) == ("c", 2.0, 3.0)
+    assert [part["text"] for part in cue_parts(line, [1, 2])] == ["a", "b", "c"]
+
+
+def test_a_half_does_not_keep_the_whole_line_s_pieces():
+    from finesub.subtitles.stable_rows import CUE_PIECES
+
+    left, right = halves(cue_stable()["segments"][0], 1)
+    assert CUE_PIECES not in left and CUE_PIECES not in right

@@ -35,7 +35,7 @@
 
 **四道准入门必须在 [§12 模块边界与分阶段实施](#12-模块边界与分阶段实施) 第 1 步之前定案**，它们不是"能力方向"而是正确性/安全前提：
 A 全调用 fencing（[§4 统一任务协议与状态机](#4-统一任务协议与状态机)）、B 队列终止语义（[§4 统一任务协议与状态机](#4-统一任务协议与状态机)）、C 知识库真快照（[§8 知识库：完整读取，协议写入](#8-知识库完整读取协议写入)）、D 隐含历史进入调用身份（[§7 Prompt、重复上下文与 compact](#7-prompt重复上下文与-compact)）。
-每一道都在所属章节就地展开；`docs/llm_followups.md` 只保留状态摘要，不重复内容。
+每一道都在所属章节就地展开；`docs/ledgers/llm_followups.md` 只保留状态摘要，不重复内容。
 
 ---
 
@@ -128,7 +128,7 @@ Sonnet 是纯文本，排在媒体 target 之前是**有意的**：文本窗优�
 
 Codex / Claude Code 的那些 target 不再被任何出厂预设绑定，但仍然是**声明过的 target**：想用就在
 `[llm.model_groups]` 里列出来，或者直接把格子绑到 target id 上（快速选模型，见
-`docs/manual/model-routing.md`）。这也正是原先依赖 policy prepend 的人的迁移路径。
+`docs/manual/guide/model-routing.md`）。这也正是原先依赖 policy prepend 的人的迁移路径。
 
 **`--retrieval native` 三家都通**，绑哪个 target 都一样（[§14 当前实现与迁移注意事项](#14-当前实现与迁移注意事项) 有 Codex/Claude 的真机
 记录：Luna 真实 `web_search`，Sonnet/Haiku 真实 `WebSearch`+`WebFetch`，逐 call 记账与 URL
@@ -142,12 +142,12 @@ Claude 在后使得只装了其中一个 CLI 的机器仍有可用链路（readi
 能力档（2026-11-08 从分数改成四档，取自 owner 的派遣目标表，表里没有的由 owner 定）：Luna 低、Terra 中、Sol 高、
 Claude Code 的 Opus 与 Sonnet 高、Haiku 低；agy 的 Opus 5.5、Sonnet 5.5 高（与 Claude Code 那两行是同一个模型）、Gemini 3.8 Flash 与 Gemini 4 Hydrogen 中、Gemini 4 Neon 高。抽象 high/medium/low 的映射为
 Luna `xhigh/high/medium`、Sol 与 Terra `high/high/low`、Opus 5 `xhigh/high/low`、
-Sonnet `high/medium/low`、Haiku `xhigh/high/medium`（2026-11-08 owner 提一档，与 Luna 同）、agy 的 Claude 两行恒等，而 **agy Gemini 3.8、Gemini 4 Hydrogen 与 Gemini 4 Neon 是 `medium/medium/low`**
+Sonnet `high/high/medium`（Claude Code 与 agy 两行；2026-11-11 owner 提一档：Sonnet 在 `medium` 多数窗口不思考，见 [`ledgers/llm_design_notes.md`「Sonnet 思考映射的决策记录」](ledgers/llm_design_notes.md#sonnet-思考映射的决策记录2026-11-11)）、Haiku `xhigh/high/medium`（2026-11-08 owner 提一档，与 Luna 同）、agy 的 Opus 恒等，而 **agy Gemini 3.8、Gemini 4 Hydrogen 与 Gemini 4 Neon 是 `medium/medium/low`**
 （它同档多想约 1.5 倍，high 被压回 medium；medium 那格故意不再下探，见
 [`llm_harness_routing.md`](llm_harness_routing.md)「LLM thinking effort」）。
 **agy 的每个模型都收 `--effort low|medium|high`，Claude 不带就拒绝发车**（2026-10-03 实测，agy 1.2.16：
 `--model claude-sonnet-5-5 requires --effort (available: low, medium, high)`），所以 agy driver 只要有档位就带上。
-`[llm].local_agent_reasoning_effort` 由 client 折进每次调用的档、压过 catalog 的映射（写了 `thinking = false` 的行除外；额度探针用同一条规则），它允许的 `xhigh` agy 当初没有（1.4.11 起 Gemini 4 Hydrogen 的模型表有，别的没核，见 [`llm_followups.md`](llm_followups.md)「搁置的小项」），
+`[llm].local_agent_reasoning_effort` 由 client 折进每次调用的档、压过 catalog 的映射（写了 `thinking = false` 的行除外；额度探针用同一条规则），它允许的 `xhigh` agy 当初没有（1.4.11 起 Gemini 4 Hydrogen 的模型表有，别的没核，见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md)「搁置的小项」），
 `AgyLocalAgentDriver._argv` 经 `_agy_effort` 按 `high` 发——不然是发车前的硬失败，归 transient，
 两次就会让额度探测把整个池冻 2 小时。agy 1.1.x 时 Claude 只有把档位烘进名字的 `claude-opus-4-6-thinking`，
 带 `--effort` 反而失败，那一行当时是 `thinking = false`；那个模型已下架。
@@ -519,7 +519,7 @@ Agent conversation 与某个 worker/assignment 绑定，而不是与某个 harne
 整个 conversation，也不采信 compact summary 保存人物或术语真相。
 
 **【准入门 D：隐含历史必须进入调用身份——2026-08-13 定 B，2026-08-19 改定 C；两条生产路径均已是 C】** 上面「不复读 session protocol」与「task 不依赖 Agent
-记忆」这两条放在一起，会悄悄破坏 L1（`docs/llm_harness_behavior.md` §12）：
+记忆」这两条放在一起，会悄悄破坏 L1（`docs/llm_harness_behavior/resume-and-invalidation.md`「L1 会话级续跑」）：
 `session_input_hash` 只哈希**显式**的 messages / call config / execution identity，而
 **L1 的“精确”只相对于它哈希的内容成立**。逐次 REST 调用时 messages 就是全部输入，这条恒等成立；
 长驻 conversation 一落地就不成立了——同一份 task delta 接在不同历史、不同 compact 世代、
@@ -547,8 +547,7 @@ artifact 与 route plan；区别只在 conversation 生命周期和 semantic ide
 **C 的爆炸半径只有 L1，这一点要说准**（2026-08-19 复核更正：本节初稿写成「那些窗口重跑」，
 高估了）。
 
-先记住那句人话口径（[`llm_harness_behavior.md`](llm_harness_behavior.md)「LLM session 级
-resume」）：**一个 harness LLM session 跑完、校验通过，就是一个 checkpoint**。下面这三层回答的
+先记住那句人话口径（[`llm_harness_behavior/resume-and-invalidation.md`](llm_harness_behavior/resume-and-invalidation.md)「L1 会话级续跑」）：**一个 harness LLM session 跑完、校验通过，就是一个 checkpoint**。下面这三层回答的
 不是「复用单位是什么」，而是**「改了什么之后它不算数」**——严格程度是**故意**不同的（见
 `stages/correction/commit.py` 顶部与 [§11 安全、readiness 与 executi…](#11-安全readiness-与-execution-identity)）：
 
@@ -699,7 +698,7 @@ byte/token、墙钟与并发数。预算 ledger 持久化；compact、重连、e
   response_tokens 192k、wall 600s（单次 search 实测 ~12k token，旧 64k 四次就见顶而
   次数没用完；`DEFAULT_RETRIEVAL_BUDGET`）。
 - **fetch 必须来自本 task 已完成的 search**：ledger 维护 `allowed_fetch_urls`，未展示过的 URL
-  在调用前被拒。这就是 `llm_followups.md` 里"extract URL 只能选已展示过的"那条的执行点。
+  在调用前被拒。这就是 `ledgers/llm_followups.md` 里"extract URL 只能选已展示过的"那条的执行点。
 - `request_id` 跨 task 复用直接判冲突；同 task 复用但输入不同也判冲突。
 - **租约过期留下的预留会被作废**：结算两端都要求预留时那个 lease，所以换了 generation 之后
   没人还能关掉它。下一次预留时按 generation 把这类行标成 `abandoned`，否则它会一直占着
@@ -758,7 +757,7 @@ Task lease TTL 是正确性/回收机制，纳入正式实现。Provider convers
 
 无事件 stall watchdog **已实现但默认关闭**（`stall_timeout_seconds=0`）。它盯的是**到达 pump
 的字节**而不是解析后的事件：pump 本来就在抽管子，让监督循环去解析等于又加一个可能落后于它的
-东西（长任务的 stdio 背压教训见 `wt-parallelism.md`）。默认关的理由是没有阈值依据——所以**每次
+东西（长任务的 stdio 背压教训见 `experiments/wt-parallelism.md`）。默认关的理由是没有阈值依据——所以**每次
 调用都记 `max_event_gap_seconds`**（含最后一个事件到进程退出的尾部静默），先把真实静默分布攒
 出来再定数字。启动阶段的静默也算在内，这是故意的：卡在启动正是它要抓的一类。Claude Code 带 `--include-partial-messages`，生成中的逐字块也先到 pump、算作有输出，之后才丢掉（2026-11-11 起），所以它的静默是真没在出字，长回复写到一半不再算静默。
 
@@ -781,8 +780,9 @@ provenance 和 capsule 取证；这些继续保留。现状缺口也必须在目
 **`broken`**（有、但探测命令失败/超时/project 建不起来，probe 抛异常也归这类），装了但缺本次调用
 所需能力位的是 **`unusable`**；三种都 warning（`agent-cli-<kind>`），**每 driver 每种每进程一次**——
 去重靠进程级表而不是 `probe()` 缓存，因为一次 run 里 driver 随 `RoleClient` 各建一份。拒绝理由
-落进 route decision trace（`provider_disabled` 旁的 `detail`）、链路耗尽摘要与 `ensure_eligible_target`
-的报错文本，事后能回答「那天为什么没走 agy」。整组落空本就报错（无候选），现在带着上述理由。
+落进 route decision trace（`provider_disabled` 旁的 `detail`）与链路耗尽摘要，也写进两处无候选报错的
+`[agent CLIs refused: <目标>: <理由>]`（`client._agent_refusals`，同一理由的目标并成一条）：整条链落空时的 `NoEligibleTargetError`
+与 `ensure_eligible_target`。前端多半只显示报错文本，理由不在里面，用户就得去翻 `events.jsonl`（finesub#23）。
 契约漂移 tripwire 的现状（agy hook fail closed、Claude `system.init` 只 warning）不动；agy 的 agent 文档核对（2026-10-06）在工具 project 上 fail closed、在 capsule project 与 probe 上只发 `agent-cli-agent-document-ignored` / `agent-cli-agent-document-unverifiable`，见 [`llm_agent_tool_protocol.md`「6. 各 driver 接线」](llm_agent_tool_protocol.md#6-各-driver-接线)的 agy 一行。缺
 `supports_mcp_config` 的回退 warning 在传输派生处发（[§12.1 会话形态](#121-会话形态四档已决定什么还差什么接在哪)）。**判定为可用之后**还会跑两项
 只警告不改判定的检查（CLI 版本钉、dsh 插件白名单），见 [§11.2 CLI 版本钉与 dsh 插件白名单](#112-cli-版本钉与-dsh-插件白名单已实施2026-09-02)。
@@ -818,7 +818,7 @@ provider tier 一份（一个订阅背着整个 tier 时才对）；哨兵 `per-
 
 ✱ **这两个 tier 上留空是加载期错误**（`TIERS_METERED_PER_LINE`），报错文本直接给出两个可写的
 值。理由是那里「留空」没有正确答案——不是猜错了，是没回答，而猜哪一边都会在某类行上错；
-`manual/model-routing.md` 又明确邀请用户自己加行，所以那句报错就是这条守卫的主体。
+`manual/guide/model-routing.md` 又明确邀请用户自己加行，所以那句报错就是这条守卫的主体。
 另有一条**只告警**的：`is_free=true` 的行与 `is_free=false` 的行共用一个池必定有一个记错了帐
 ——但 `is_free` 至今不驱动任何东西、全表的值都是没人有理由维护准的注解，把它升成硬闸会因为
 一列没人管的字段停掉能用的配置（它第一次运行就在 owner 本机的 override 上撞到了一条）。
@@ -945,7 +945,7 @@ opt-in、知识写策略。改变这些会使尚未提交、且无法证明状�
 [§11 安全、readiness 与 executi…](#11-安全readiness-与-execution-identity) 的分级只回答「这个 CLI 能不能用」。本节的两件事回答另一个问题：**它还是不是我们验证过的
 那个东西**。两者都**只警告、不改判定**——那是分级判据的直接推论（可能改行为 → warning；违背
 显式意图才报错），实现上都走 `driver_readiness` 在判定可用**之后**的那段，共用
-`_warn_readiness_once` 的「每 driver 每种每进程一次」。
+`_warn_readiness_once` 的「每 driver 每种每进程一次」（只有真显示出来才算说过：没绑 reporter 时的检查，比如路由的预筛，不占这一次）。
 
 #### 版本钉
 
@@ -992,7 +992,7 @@ native 工具协议窗口——第一次 `next_task → web_search ×2 → web_f
 
 **思考档放在模型选择上**（2026-11-15 起）。dsh 有两处能设思考档：`llm-deepseek` 的 `reasoningEffort` 只是传输层的默认值，模型选择里没写思考档时才用；`agent-default-model` 是「这次用哪个 provider、哪个模型、哪一档」的选择，它的 `reasoningEffort` 是显式选择、优先于前者。driver 原先改的是前者，而 dsh 的 patch 整段替换一个条目的配置，用户若在自己的 profile patch 里给 `llm-deepseek` 配了端点或 key 名，就被冲掉了。现在思考档跟 provider、模型一起写进 `agent-default-model`——这一条本来就由每次调用整段接管，`llm-deepseek` 不再碰。会话日志的请求头里能看出来：思考档是显式值，不再列在 `adapterDefaults` 里（0.2.2-rc.1 与 rc.3 上实测）。用户自带网关（`llm-pi-ai`）的路线也写在这里，怎么发见 [thinking：打包路由要过一张翻译表，用户的网关照 catalog 发](#thinking打包路由要过一张翻译表用户的网关照-catalog-发)。
 
-`min_version` 提到 0.2.2-rc.1（npm 的 `latest` 标签；0.2.2-rc.3 试过、没升，升级时要做的记在 [`llm_followups.md`「Agent：会话、长驻 worker、工具协议」](llm_followups.md#agent会话长驻-worker工具协议) 的「dsh 升到 0.2.2-rc.3」一行）。rc.1 上用现在的 driver 验证过插件清单、inline 额度探测（两个模型都通）、一次 native 检索轮（DeepSeek V4.1 Flash，2026-11-15：`web_search` 加几次 `web_fetch`，全部完成，来源进了 `search_events`；模型拿到的工具同下）与一次纠错工具会话（DeepSeek V4.1 Flash，uchida 10 分钟切成 5 窗、纠错加校对，2026-11-15：十次调用全部首次即被接受，没有违规、没有修复轮，审计 `global_instructions` 全是 `excluded`；十份会话日志的请求头都带显式的 `reasoningEffort: low`（纠错窗映射到中间那格），标题都是取首行的那种、没有起标题的请求）。
+`min_version` 提到 0.2.2-rc.1（npm 的 `latest` 标签；0.2.2-rc.3 试过、没升，升级时要做的记在 [`ledgers/llm_followups.md`「Agent：会话、长驻 worker、工具协议」](ledgers/llm_followups.md#agent会话长驻-worker工具协议) 的「dsh 升到 0.2.2-rc.3」一行）。rc.1 上用现在的 driver 验证过插件清单、inline 额度探测（两个模型都通）、一次 native 检索轮（DeepSeek V4.1 Flash，2026-11-15：`web_search` 加几次 `web_fetch`，全部完成，来源进了 `search_events`；模型拿到的工具同下）与一次纠错工具会话（DeepSeek V4.1 Flash，uchida 10 分钟切成 5 窗、纠错加校对，2026-11-15：十次调用全部首次即被接受，没有违规、没有修复轮，审计 `global_instructions` 全是 `excluded`；十份会话日志的请求头都带显式的 `reasoningEffort: low`（纠错窗映射到中间那格），标题都是取首行的那种、没有起标题的请求）。
 
 0.2.2 另有两处改动要 driver 跟着改：headless profile **关掉了 dsh 自己的凭据库**，API key 路由只读启动环境、`<cwd>/.env`、`$DSH_HOME/.env`，所以 `DEEPSEEK_API_KEY` 改成每次调用都传（见 [12.1.0 dsh：第四家 driver](#1210-dsh第四家-driver只落在-per-window-一格2026-08-25-接线) 的「凭据」一段）；`llm-deepseek` 拆成传输层 `dsh-llm-deepseek` 与 profile 组装的 API key 插件，patch 里设思考档的条目原先带着包名，名字是断言、对不上就整条跳过，思考档于是悄悄没生效。0.2.2-rc.1 上跑过一次两窗的纠错工具会话（DeepSeek V4.1 Flash，uchida 两窗纠错加校对，2026-11-15：四个窗口都被接受、没有违规、没有修复轮，审计 `global_instructions` 全是 `excluded`，会话日志里没有 `$DSH_HOME/AGENTS.md` 的内容；纠错第一窗的第一次调用模型把答案写成最终回复、没调 `submit`（`premature_stop`），重发一次后交上）。会话日志在 0.2.2 上叫 `session.v4.jsonl`，照下面那条规则读得到。新版要求 Node ≥ 24.9。更旧的安装每个进程报一次 `agent-cli-stale`，而且可能起不来：它们独有的插件不在快照里、按未知关掉，其中若有运行时必需的就会像这次一样响亮地坏掉。
 
@@ -1150,7 +1150,7 @@ identity builder 对 assignment scope 缺少 durable digest / repair-history dig
 | --- | --- | --- | --- | --- | --- |
 | **`api`（基线）** | 一次调用 | 无会话可言 | 两档；第一档靠显式修复上下文，agy 退化为盲重掷 | ✅ `HeadlessTaskWorker` | ✅ 设 `api` 即全程逐调用新会话 |
 | `per-window` | 一个窗口 | 用户轮 | 两档 | ✅ 工具会话（有 MCP）/ capsule 窄路 | ✅ **出厂默认**；2026-08-22 起在报 MCP 的 driver 上就是工具会话 |
-| `resume` | 一次 run | **用户轮**：进程退出，下次靠 handle 续 | 两档 | ✅ capsule 窄路（恒） | ✅ 实验开关：显式设 `resume` 才跨窗复用（每 lane 一条会话），供 `llm_local_agent_experiments.md` [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的重测走生产路径 |
+| `resume` | 一次 run | **用户轮**：进程退出，下次靠 handle 续 | 两档 | ✅ capsule 窄路（恒） | ✅ 实验开关：显式设 `resume` 才跨窗复用（每 lane 一条会话），供 `experiments/llm_local_agent_experiments.md` [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的重测走生产路径 |
 | `pseudo-conversational` | 一次 run | **内部工具轮**：会话不退出，挂在一次取活调用上等下一个 task | 两档 | ✅ 工具会话 + 长驻 CLI（`agent_session_host.py`） | ✅ 2026-08-22 接线：一次 run 里绑到同一 agent model 的全部文本调用骑一条会话（按 lane），无 MCP 的链在路由前硬拒，见 [§12.1.3 pseudo-conversational](#1213-pseudo-conversational已接线2026-08-22形态如下) |
 | conversational（不由该旋钮选择） | 由宿主决定 | 宿主 agent 自己的轮次 | 两档：task 内修复由宿主 agent 做，替换轮进新 task | ✅ 协议/CLI + `ConversationalQueue`（`agent_session_host.py`） | ✅ 2026-08-22 接线：绑 `conversational-agent` 模型组的格子，其文本调用排队等宿主自己的 agent，见 [§12.1.4 conversational](#1214-conversational已接线2026-08-22) |
 
@@ -1165,7 +1165,7 @@ dev-only 的 `FINESUB_AGENT_TRANSPORT` 可强制。两条边界写在表外：
   `session_scope=task` 全重放钉成必须长期保留的基线，所以这条路不会消失，只是不再默认。
 
 两档重试由 runtime 内修复与 harness 外层替换共同落地
-（[`llm_harness_behavior.md`](llm_harness_behavior.md)「重试与拼接」，`attempts.py`），对四档一体适用——
+（[`llm_harness_behavior/validation-retry-and-merge.md`](llm_harness_behavior/validation-retry-and-merge.md)「两档重试与单层拆窗」，`attempts.py`），对四档一体适用——
 `api`/无复用 driver 上第二档退化为盲重掷，正是该设计对无状态端点的读法。
 
 **为什么要分成四档而不是两档**：
@@ -1197,7 +1197,7 @@ dev-only 的 `FINESUB_AGENT_TRANSPORT` 可强制。两条边界写在表外：
   一层」，与实施不符）。`attempts.py` 无条件按乘积展开：第一档的定义是**带修复上下文**的重试，
   这在 `api` 档与纯 API 后端上照样成立（追加 assistant/user 两轮）；有会话时它额外享受"续同一条
   会话"的更强形态。**唯一空转成盲重掷的是 agy**——它 decline 掉不属于自己会话的修复上下文，
-  那是一家 driver 的限制，不是这一档的定义。详见 [`llm_harness_behavior.md`](llm_harness_behavior.md)「重试与拼接」；
+  那是一家 driver 的限制，不是这一档的定义。详见 [`llm_harness_behavior/validation-retry-and-merge.md`](llm_harness_behavior/validation-retry-and-merge.md)「修复轮与补丁修复」；
 - **跨窗两种形态的差别在断点**（owner 2026-08-19）：`resume` 的会话停在**用户轮**上，进程退出、
   下次用 handle 续；`pseudo-conversational` 的会话**不退出**，挂在一次「取下一个 task」的工具
   调用上等着。二者收益接近（都吃跨窗前缀缓存），代价不同——见 [§12.1.3 pseudo-conversational](#1213-pseudo-conversational已接线2026-08-22形态如下)。
@@ -1222,8 +1222,8 @@ runtime 的 `submit → repairable` 循环语义互斥），`per-window` 与 `ps
 两个身份洞已答：`agent_session` 进 `routing_identity_digest`（改档位作废 checkpoint）；实际传输
 **不进**身份、只进 route decision trace 的 `agent_transport`（owner 显式接受：同档位下两种传输消费
 同一 prompt、同一 validator）。当时的接线顺序与逐轮拍板留在维护者的本地归档里；`resume` 在工具会话下
-仍未定义，见 [`llm_followups.md`](llm_followups.md)「未做：`resume` 档在工具会话下仍未定义」；pseudo /
-conversational 已冻结，见 [`llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」](llm_design_notes.md#pseudo-conversational-与-conversational-冻结owner-2026-10-01)。
+仍未定义，见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md)「未做：`resume` 档在工具会话下仍未定义」；pseudo /
+conversational 已冻结，见 [`ledgers/llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」](ledgers/llm_design_notes.md#pseudo-conversational-与-conversational-冻结owner-2026-10-01)。
 
 ### 12.1.0 dsh：第四家 driver，只落在 `per-window` 一格（2026-08-25 接线）
 
@@ -1261,7 +1261,7 @@ shell-free 写法，也正是 shim 会去执行的东西；每次 probe 现算�
 单独传过去（只这一个名字：它是这个 driver 所用账号自己的 key，不是 harness 的凭据）；不传时模型路由报 `MISSING_CREDENTIAL`
 （2026-11-15 实测）。`deepseek-official` 路由与搜索插件 `@deepseek-ai/dsh-web-search-deepseek` 都读这个名字；用户自带网关的
 key 按它声明的名字写进 `$DSH_HOME/.env`，所以可以拿别家 key 跑模型、只拿 DeepSeek key 用于搜索。
-面向用户的说法在 `docs/manual/agent.md` 4.1。
+面向用户的说法在 `docs/manual/guide/agent.md` 4.1。
 
 出去的方向另有一道闸，且不在 dsh 的 patch 里：`DEFAULT_MAX_RESULT_BYTES = 1 MiB`，五家 driver
 共用（dsh 的 stdout 就是答案，超了判 `LocalAgentPolicyViolationError`）。目前没有配置开关。
@@ -1325,7 +1325,7 @@ and the workspace-write escalation could not be approved (no approval channel av
 - `resume` 是实验开关：跨窗续同一条会话，**每 worker lane 一条**，两条并行 lane 绝不
   争一个 handle；继承了隐含历史的那次调用按准入门 D 的 C 案打上 `resumable=False`，不产出
   可复用 L1（见 [§7 Prompt、重复上下文与 compact](#7-prompt重复上下文与-compact)）。默认关闭，供
-  [`llm_local_agent_experiments.md`](llm_local_agent_experiments.md) [§3.5](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的生产尺寸重测走
+  [`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md) [§3.5](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的生产尺寸重测走
   生产代码路径。**这一档的会话边界有三条要说准**：
 
   1. **一条 lane 的会话服务这条 lane 上的所有 harness session**，不分种类。这是本档的定义
@@ -1333,19 +1333,19 @@ and the workspace-write escalation could not be approved (no approval channel av
      派发下窗口由空闲 worker 动态领取，一条 lane 的历史里会有多个窗口的轮次，某窗的纠错也
      可能骑在查询历史属于别的窗的 lane 上——**窗口↔lane 亲和不作保证**（reviewer 2026-08-30
      P2-3 指出的就是这条；serial 单 lane 下「同窗查询+纠错同骑」自然成立）。
-     [`llm_local_agent_experiments.md`](llm_local_agent_experiments.md) [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 第二阶段的
+     [`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md) [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 第二阶段的
      parallel A/B 必须把这份混合历史算进基线；
   2. **绝不跨 task**：handle 缓存挂在 `RoleClient` 实例上，而一次纠错 run 自建一个
      （`stages/correction/run.py`），所以 batch 里连着跑的两个任务不可能串到一起；
   3. **`continuity=parallel` 下一条 lane 的会话跨阶段延续**（2026-08-30 起，任务级并行 W1，
-     总览见 [`llm_harness_behavior.md`](llm_harness_behavior.md)「任务级并行」节）。lane 不再
+     总览见 [`llm_harness_behavior/concurrency-and-slots.md`](llm_harness_behavior/concurrency-and-slots.md)「逻辑 Lane 与跨线程上下文绑定」节）。lane 不再
      随线程走：ordinal 由
      run 的 `LaneOrdinalPool` 发放（`run_context.py`），阶段线程池起步时 worker 经 initializer
      领号、阶段结束还给 run，所以查询池与纠错池领到**同一组 1..N**，lane N 在两个阶段是同一条
      会话。此前 thread-local 计数器让两个先后池拿到 `1..N` 与 `N+1..2N`，pseudo 档下阶段一的
      host 无人再查却持槽到 run 结束——是槽位泄漏，不只是身份丢失。注意**哪个窗口落在哪条 lane
      上仍不确定**（空闲 worker 动态取活），这是 A/B 的噪声源（plan [§5 Bootstrap、授权与 Goal](#5-bootstrap授权与-goal)），跨阶段延续对质量与
-     token 的影响仍归 [`llm_local_agent_experiments.md`](llm_local_agent_experiments.md) [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写)
+     token 的影响仍归 [`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md) [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写)
      第二阶段（parallel A/B）测。
 
   > lane 身份**不是 `threading.get_ident()`**：OS 线程 id 在线程退出后会被回收，回收一次就会把
@@ -1378,7 +1378,7 @@ and the workspace-write escalation could not be approved (no approval channel av
   映射到 `api`（`HeadlessTaskWorker`）就是把会话内修复退回盲重掷的行为倒退——
   `HeadlessTaskWorker` 的修复循环不传 `session_scope`，agy 的 `accepts_repair_context`
   会把修复上下文打成 `declined_by_driver`；
-- **两档重试已经跨层接通**（见 [`llm_harness_behavior.md`](llm_harness_behavior.md)「重试与拼接」）：A 步把第一档
+- **两档重试已经跨层接通**（见 [`llm_harness_behavior/validation-retry-and-merge.md`](llm_harness_behavior/validation-retry-and-merge.md)「两档重试与单层拆窗」）：A 步把第一档
   迁入 runtime 的 `submit → repairable` 循环；耗尽后返回 `repair_exhausted`，`attempts.py` 跳到
   下一条 replacement chain。每次外层调用自建 assignment，因此不借用 `_give_up` 前的
   `reset_conversation`；
@@ -1386,10 +1386,10 @@ and the workspace-write escalation could not be approved (no approval channel av
   上。A 步实施后，第一档内部修复不再逐轮重路由或重算输入上限；第二档 replacement 仍重新走
   `client.complete`。这是现行已知差异，见 `llm_agent_tool_protocol.md` [§7 未做与闸门](llm_agent_tool_protocol.md#7-未做与闸门)。
 
-**`resume` 默认不开的理由**：[`llm_local_agent_experiments.md`](llm_local_agent_experiments.md)
-[§3.1](llm_local_agent_experiments.md#31-agy-上的-ab复用是净亏2026-08-14) 实测 agy 上会话复用是净亏 46%，而且那批测量整体落在缓存不生效的小前缀区间。在
+**`resume` 默认不开的理由**：[`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md)
+[§3.1](experiments/llm_local_agent_experiments.md#31-agy-上的-ab复用是净亏2026-08-14) 实测 agy 上会话复用是净亏 46%，而且那批测量整体落在缓存不生效的小前缀区间。在
 Codex/Claude 上重测出正收益之前，开着它只是换一种方式亏钱。重测的臂、固定量、逐次记录项与
-判据已写死在同文 [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写)，按它跑，不要另起一套口径。
+判据已写死在同文 [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写)，按它跑，不要另起一套口径。
 
 ### 12.1.2 `resume`：transport 齐了，缺的是「谁来保证租约盖得住」
 
@@ -1421,12 +1421,12 @@ Codex/Claude 上重测出正收益之前，开着它只是换一种方式亏钱�
    今天 runtime 里是「按插入序取第一个 `queued` 且 executor 匹配的 task」
    （`_first_ready_task`），没有任何亲和性概念。两条待验证的假设，**第一条优先**：
    - **连续窗口尽量给同一个 worker**——相邻窗口讲的是相邻的话，同一条会话里连着做，跨窗一致性
-     （专名、人称、语气）可能更好。这是**质量假设**，而按 `llm_local_agent_experiments.md`
-     [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的判据，质量正是接线与否的那一项，所以它优先；
+     （专名、人称、语气）可能更好。这是**质量假设**，而按 `experiments/llm_local_agent_experiments.md`
+     [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的判据，质量正是接线与否的那一项，所以它优先；
    - **同类型 session 归同一个 agent**——把 correction 与 query/research 轮分给不同 worker，
      让每个 agent 只面对一种任务形状，可能更 focus，顺带前缀更稳定、更容易吃到缓存。
 
-   两条都要按 [`llm_local_agent_experiments.md`](llm_local_agent_experiments.md) [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的口径测，
+   两条都要按 [`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md) [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写) 的口径测，
    不要靠直觉选调度策略——`_first_ready_task` 上加一维亲和性是小改动，**难的是证明它有用**。
 
    **三个并发数的关系也要一并写死**，它们今天各自为政：`parallel_windows`（默认 4，harness 同时
@@ -1442,7 +1442,7 @@ Codex/Claude 上重测出正收益之前，开着它只是换一种方式亏钱�
 
 ### 12.1.3 `pseudo-conversational`：已接线（2026-08-22），形态如下
 
-**冻结（owner 2026-10-01）**：保留现状、不再投入，理由见 [`llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」](llm_design_notes.md#pseudo-conversational-与-conversational-冻结owner-2026-10-01)。
+**冻结（owner 2026-10-01）**：保留现状、不再投入，理由见 [`ledgers/llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」](ledgers/llm_design_notes.md#pseudo-conversational-与-conversational-冻结owner-2026-10-01)。
 
 **实现**：`agent/agent_session_host.py`。一次 run 一个**会话注册表**（`agent_session_scope()`，
 `stages/correction/run.py` 的 `execute_correction_windows` 整个包在里面；不在任何 scope 里的
@@ -1528,7 +1528,7 @@ CLI 会话，`continuity=parallel` 下每条 lane 一条。
 - **等待必须有期限**。挂在工具调用上的会话对 stall watchdog 是不可见的（它确实"在运行"），
   所以 `next_task` 走长轮询 + 截止时间（上限见上）而不是无限等；
 - **反过来它对缓存最有利**：会话一直热着，不会在窗口之间被 idle TTL 收走——但前缀不到 ~16k 根本
-  不进缓存（[`llm_local_agent_experiments.md`](llm_local_agent_experiments.md) [§3.2 缓存为什么没接上](llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14)），小任务上这
+  不进缓存（[`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md) [§3.2 缓存为什么没接上](experiments/llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14)），小任务上这
   份收益可能根本不存在，这也是四档对照（[§14.2 Headless 会话模式开关](#142-headless-会话模式开关2026-08-14-三值2026-08-19-重定义为四档并接线)）要量的东西之一；
 - **它也让静态块台账最划算**：一个 epoch 覆盖很多 task，"拉一次就够"真正兑现
   （[`llm_agent_tool_protocol.md`](llm_agent_tool_protocol.md) [§3 必读块台账与 submit 门](llm_agent_tool_protocol.md#3-必读块台账与-submit-门runtime-协议-v4) 的作用域正是 context）；
@@ -1542,7 +1542,7 @@ CLI 会话，`continuity=parallel` 下每条 lane 一条。
 
 ### 12.1.4 conversational：已接线（2026-08-22）
 
-**冻结（owner 2026-10-01）**：保留现状、不再投入，按需并发与更多真机覆盖都不做；理由见 [`llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」](llm_design_notes.md#pseudo-conversational-与-conversational-冻结owner-2026-10-01)。
+**冻结（owner 2026-10-01）**：保留现状、不再投入，按需并发与更多真机覆盖都不做；理由见 [`ledgers/llm_design_notes.md`「`pseudo-conversational` 与 conversational 冻结」](ledgers/llm_design_notes.md#pseudo-conversational-与-conversational-冻结owner-2026-10-01)。
 
 **形态**：把某个 cell 的模型组绑到 `conversational-agent`（两个 agent policy 都放行该 backend），
 该 cell 的**文本**调用不再打出去，而是进 run 级的 `ConversationalQueue`（`agent_session_host.py`，
@@ -1569,7 +1569,7 @@ CLI 会话，`continuity=parallel` 下每条 lane 一条。
   assignment（一次性工具会话、pseudo host、conversational 队列）现在都走同一个 `lease_ttl_for`，
   所以那条守卫在本进程建的 runtime 上**不可能触发**，留着当断言。
 - **等人来领不是旋钮**：它唯一的职责是别让 run 无限挂着，而「我三小时后回来」有更好的答案——
-  `docs/manual/agent.md` 的分两步跑（先 `--stage raw-srt`，人到场了再跑纠错），比排一个任务空等
+  分两步跑（先 `--stage raw-srt`，人到场了再加 `--stage final-srt` 续跑纠错），比排一个任务空等
   三小时严格更优。所以给一个宽松常量，不给键。
 - **认领即重置 + 次数封顶**：预算算的是这个 task **无人持有**的时长，有人持活租约期间不流失。
   一次 claim（`lease_generation` +1）把预算**加满**——有人来过就是「这条 run 有人看着」的证据，
@@ -1710,7 +1710,7 @@ PATH 目录中的 `node_modules/@tencent-ai/codebuddy-code/bin/codebuddy` 加系
 （`hy4flash-free` / `hy4flash` / `deepseek-v4.1-flash`；owner 2026-09-04
 明确**不收 `glm-5.3`**——不在甜点位上；2026-09-11 Flash 换成 V4.1、拿掉 hy4 免费线；2026-11-16
 拿掉 `glm-5.3-flash`，`hy3` 换成混元 4 Flash 的免费线与它的付费孪生，`deepseek-v4-pro`
-全面不如 Flash，也拿掉），别的套餐由用户按 `docs/manual/custom-models.md` 自己加行、
+全面不如 Flash，也拿掉），别的套餐由用户按 `docs/manual/guide/custom-models.md` 自己加行、
 自动拿到 target。
 
 ⚠ **厂商会把旧名字留成别名**：2026-11-16 的产品配置里 `hy4flash-free` 带着别名 `hy3`、`hy3-x`、`hy4flash-dev`，
@@ -1726,7 +1726,7 @@ PATH 目录中的 `node_modules/@tencent-ai/codebuddy-code/bin/codebuddy` 加系
 从来不是厂商数字，而 hy3 当时是这层上最便宜的健康行，让它永久告警是没有意义的。
 
 接线之外的实验记录——思考档与 1680s 死线、checkpoint 提示的四组对照——在下文
-「`--effort` 不需要翻译表」之后那几段；纠错窗输出倍率的读数与复算方法在 `llm_design_notes.md` 的「输出预算公式的推导」。
+「`--effort` 不需要翻译表」之后那几段；纠错窗输出倍率的读数与复算方法在 `ledgers/llm_design_notes.md` 的「输出预算公式的推导」。
 
 **额度分两份：一条免费线一份，付费的共用积分**（2026-09-05 修正为三份，2026-09-11
 `hy4-preview` 不再是免费线、出厂行删掉，剩下 hy3 + 积分；2026-11-16 免费线换成 `hy4flash-free`）。
@@ -1904,8 +1904,8 @@ capsule 路；可见输出用逐行写数字的长清单）：
 | 未来项 | 当前决定 | 预留点 |
 | --- | --- | --- |
 | **单任务 Agent 模式** | 不做独立产品入口，但 `session_scope=task` 必须长期保留为全重放基线、兼容路径和无可靠 lineage driver 的 fallback | `AgentTransport.start → execute one → close` 与 assignment scope 共用协议/validator；A/B 报告必须能显式选择它 |
-| **Provider cache TTL ping/keepalive** | 搁置（owner 2026-10-01）。TTL 参数/过期后重建 conversation 本身纳入正式 driver profile；搁置的是主动发 ping 保活：现有数据里没有需要它的情形。触发条件：同一会话两次调用之间出现超过 TTL 的空档，或量到 compact/重连之后缓存明显丢失（见 [`llm_design_notes.md`「Agent cache ping 搁置」](llm_design_notes.md#agent-cache-ping-搁置owner-2026-10-01)）；heartbeat 只续 task lease | `AgentTransport.refresh_conversation(handle)` 可选能力；不进入正确性和 execution identity，未实现时直接开新 conversation |
-| **第二种知识写入：Agent 直接编辑** | 低优先级，有空再做（owner 2026-10-01）。当前只有 proposal/update 协议；做的话收取标准与人直接编辑一致，验收对比成功率与 token 效率（[`llm_followups.md`](llm_followups.md)「Agent 直接编辑知识库」） | `KnowledgeWriteStrategy` 预留 `staged-edit`；未来只能编辑隔离 worktree，由 harness 校验 diff、测试、合并并提交，不能直写 live knowledge |
+| **Provider cache TTL ping/keepalive** | 搁置（owner 2026-10-01）。TTL 参数/过期后重建 conversation 本身纳入正式 driver profile；搁置的是主动发 ping 保活：现有数据里没有需要它的情形。触发条件：同一会话两次调用之间出现超过 TTL 的空档，或量到 compact/重连之后缓存明显丢失（见 [`ledgers/llm_design_notes.md`「Agent cache ping 搁置」](ledgers/llm_design_notes.md#agent-cache-ping-搁置owner-2026-10-01)）；heartbeat 只续 task lease | `AgentTransport.refresh_conversation(handle)` 可选能力；不进入正确性和 execution identity，未实现时直接开新 conversation |
+| **第二种知识写入：Agent 直接编辑** | 低优先级，有空再做（owner 2026-10-01）。当前只有 proposal/update 协议；做的话收取标准与人直接编辑一致，验收对比成功率与 token 效率（[`ledgers/llm_followups.md`](ledgers/llm_followups.md)「Agent 直接编辑知识库」） | `KnowledgeWriteStrategy` 预留 `staged-edit`；未来只能编辑隔离 worktree，由 harness 校验 diff、测试、合并并提交，不能直写 live knowledge |
 
 ## 14. 当前实现与迁移注意事项
 
@@ -1949,9 +1949,9 @@ capsule evidence、execution identity 和 smoke 数据在迁移期间继续有�
     续会话的 rollout 也写在这里，同一条修复链一直用同一个 home；目录不自动清，`agent-clean` 删协调域时一起删。
   - **登录 home**：登录存在 Codex home 里的连接（ChatGPT，或 `codex login --with-api-key` 存下的 key）用 FineSub 自己的一个固定目录：
     checkout 是仓库根下被忽略的 `.agent-codex-home/`（worktree 解析回主 checkout），安装版是 `user-data` 下的同名目录（`paths.resolve_codex_login_home`）。
-    所有协调域共用它，用户在里面单独登录一次（`codex_login.py`；用法在 [`manual/agent.md`](manual/agent.md)）。命令按运行形态给（`codex_login.login_command`）：安装版是 `finesub agent-codex-login`；checkout 是 `python -m finesub.llm.agent.codex_login`——checkout 的 `PATH` 上没有 `finesub`，装了的 `finesub` 在 checkout 里跑又登进它自己 `user-data` 下的那个目录。
+    所有协调域共用它，用户在里面单独登录一次（`codex_login.py`；用法在 [`manual/guide/agent.md`](manual/guide/agent.md)）。命令按运行形态给（`codex_login.login_command`）：安装版是 `finesub agent-codex-login`；checkout 是 `python -m finesub.llm.agent.codex_login`——checkout 的 `PATH` 上没有 `finesub`，装了的 `finesub` 在 checkout 里跑又登进它自己 `user-data` 下的那个目录。
     是否登录过由 `codex login status`（带同一组连接设置）判断，每个 driver 查一次并缓存。不复制、不链接用户的 `auth.json`，理由见
-    [`llm_design_notes.md`「Codex 的 ChatGPT 登录用 FineSub 专用 home 单独登录」](llm_design_notes.md#codex-的-chatgpt-登录用-finesub-专用-home-单独登录不复制-authjsonowner-2026-10-17)。
+    [`ledgers/llm_design_notes.md`「Codex 的 ChatGPT 登录用 FineSub 专用 home 单独登录」](ledgers/llm_design_notes.md#codex-的-chatgpt-登录用-finesub-专用-home-单独登录不复制-authjsonowner-2026-10-17)。
     fork 的父会话与续会话的 rollout 都留在这里，`agent-clean` 不删（它不属于任何协调域）；安装版的 `finesub uninstall` 只在 `--purge-user-data` 时删，checkout 的那个不由任何命令删。
     从登录 home 跑的调用非零退出、stderr 里有认证失败的字样（`401` 状态、`unauthorized`、`refresh token`、`not logged in` 等）时报不可用（不算额度失败，攒不到额度探测与冻结），信息里点名这个 home、给出登录命令。
   - **用户自己的 home**：上面两种都用不上（登录 home 还没登录，或解析不到数据根）时照旧从用户的 `CODEX_HOME` 跑，全局 `AGENTS.md` 会进来；
@@ -1981,19 +1981,21 @@ capsule evidence、execution identity 和 smoke 数据在迁移期间继续有�
     关掉之后这几种回到一份；改模型目录（去掉 `base_instructions` 或 `model_messages`）不起作用。关掉的代价只在工具或模型会在会话中途变的时候：旧方式每次重建请求开头，一变就整段不吃缓存。
     FineSub 的一次调用工具与模型都不变，有工具的调用（工具会话、`openai` provider 的 native 调用）工具不变、请求体相差不到 100 字节，父会话 fork 与缓存照常（0.171.0 + Luna 实测）。
     窗口按哪种方式走由它开头时定，续会话与 fork 跟着原会话的历史：续一个改动之前开的、没带工具的会话，重复的那份到压缩开新窗口之前都还在。
-    父会话的键是整条命令行的哈希，多了这个开关就对不上旧父会话：每种形态第一次调用不 fork、协议随开场带上，下一次才建新的父会话。上游修好之后开回来，见 [`llm_followups.md`](llm_followups.md)「搁置的小项」。这张表是 my-agent-dispatch `none` 档那张减去 `code_mode_host`、`code_mode`、`code_mode_only`：
+    父会话的键是整条命令行的哈希，多了这个开关就对不上旧父会话：每种形态第一次调用不 fork、协议随开场带上，下一次才建新的父会话。上游修好之后开回来，见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md)「搁置的小项」。这张表是 my-agent-dispatch `none` 档那张减去 `code_mode_host`、`code_mode`、`code_mode_only`：
     关掉 code mode 的 host 模型一个工具都没有（[`llm_local_agent_agy.md`](llm_local_agent_agy.md) 讲 Codex 截断的那段）；code mode 自己的工具改由下面的模型目录去掉。
     `plugins`、`remote_plugin` 还让空 home 不再每次启动把远端插件仓库克隆进 `.tmp`（约 25 MB、不删，退出前还要等它，每次调用多约 3.5 秒，2026-10-16 实测）。
-- **Codex 自己的几段说明每次调用都关**（`CODEX_INSTRUCTION_OVERRIDES`，2026-11-14）：权限、协作模式、apps、skills 的 developer 说明，多 agent 的角色与 `request_user_input`
-  （`include_permissions_instructions=false` 等七个键，`--ignore-user-config` 下照样生效）。非 native 调用另加 `web_search="disabled"` 与 `include_environment_context=false`；
-  native 检索轮留着 `<environment_context>`：FineSub 自己的 prompt 不带日期，那是检索轮唯一的日期来源。
+- **Codex 自己的几段说明每次调用都关**（`CODEX_INSTRUCTION_OVERRIDES`，2026-11-14）：权限、协作模式、apps、skills 的 developer 说明，多 agent 的角色、`request_user_input`
+  与 `<environment_context>`（`include_permissions_instructions=false` 等八个键，`--ignore-user-config` 下照样生效）。非 native 调用另加 `web_search="disabled"`。
+  `<environment_context>` 把每次调用各自的 capsule 目录当 cwd 写在 FineSub 的消息之前，两窗的输入在这里就分叉，各窗相同的规则与协议吃不上跨窗缓存
+  （[3.11 的验收](experiments/llm_local_agent_experiments.md#311-单任务工具会话开场带上任务验收与对-capsule2026-10-16)）；它原本是 native 检索轮唯一的日期来源，2026-12-05 起
+  日期由 FineSub 自己的检索 prompt 给（[`llm_prompts.md`「检索 prompt 里的日期」](llm_prompts.md#检索-prompt-里的日期)），native 轮也关掉它。
 - **模型目录**（`CODEX_CATALOG_CLEARED`，2026-11-14）：code mode 的 `exec` / `wait`、多 agent 工具、patch 工具、`request_user_input_async` 挂在模型目录的元数据上，没有 feature 开关。
   driver 给一份只含本模型一条、把 `tool_mode`、`multi_agent_version`、`apply_patch_tool_type`、`experimental_supported_tools` 清空的目录（`model_catalog_json`）。
   来源依次是用户 home 的 `models_cache.json`、调用所用 home 的同名文件、`codex debug models --bundled`。缓存只在它记的 `client_version` 与本次探到的 CLI 版本相同时才用：用户的 home 也被别的 Codex 客户端（Desktop、别的版本的 CLI）写，那样的条目这个版本未必解析得了；文件按内容命名、放在协调域的 `.codex-model-catalog/` 里，
   同样内容路径不变（fork 父会话的键是整条命令行的哈希）。三处都找不到这个模型时不传目录、每个进程告警一次（`agent-codex-catalog-missing`），这个结果每个 driver 记一次、进程内不再重查（之后这次调用所用的 home 写出了版本对得上的缓存也一样，重启进程才用上）：
   拿别的模型的目录会让它吃到 Codex 的兜底元数据（上下文窗口与基础提示都可能变），这时 code mode 的工具会回来，FineSub 的工具仍由直调 override 保持顶层
   （[`llm_agent_tool_protocol.md`「各 driver 接线」](llm_agent_tool_protocol.md#6-各-driver-接线)的 Codex 直调）。
-- **还留着的**（2026-11-14 抓包，Codex 0.160.0；2026-11-20 在 0.171.0 上重抓，工具清单不变）：Codex 的基础提示（各家 CLI 自带的系统提示都留着，替换见 [`llm_followups.md`](llm_followups.md)「各家 CLI 自带的系统提示」）；
+- **还留着的**（2026-11-14 抓包，Codex 0.160.0；2026-11-20 在 0.171.0 上重抓，工具清单不变）：Codex 的基础提示（各家 CLI 自带的系统提示都留着，替换见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md)「各家 CLI 自带的系统提示」）；
   工具会话里 Codex 自带的 `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` 三个 MCP 资源工具（没找到开关，FineSub 的 MCP server 不提供资源，调了也读不到东西）。
   原生搜索只在 Codex 自带的 `openai` provider 上有：`env_key` 的自定义 provider 带 `--search` 也拿不到 `web_search`（改前就如此）。
   抓包对照：首个请求 capsule 50→21 KB、工具会话 58→29 KB；改前非 native 调用还能在 code mode 的 `exec` 里用到搜索，这次一并关上。
@@ -2113,14 +2115,14 @@ per-session completion 与生产 checkpoint 行为，不代表新 task-runtime /
 | Driver | 闲置 TTL | 备注 |
 | --- | --- | --- |
 | Codex | **30 min** | |
-| Claude Code | **60 min** | 与本仓 400s 探针仍命中一致（`llm_local_agent_experiments.md` [§3.4 Claude Code 的 resume 确…](llm_local_agent_experiments.md#34-claude-code-的-resume-确实吃到缓存n1-信号2026-08-14)） |
-| agy | **约 5 min** | 与供应商分析里的 180–300s 服务端释放一致（[§3.2 缓存为什么没接上](llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14)） |
+| Claude Code | **60 min** | 与本仓 400s 探针仍命中一致（`experiments/llm_local_agent_experiments.md` [§3.4 Claude Code 的 resume 确…](experiments/llm_local_agent_experiments.md#34-claude-code-的-resume-确实吃到缓存n1-信号2026-08-14)） |
+| agy | **约 5 min** | 与供应商分析里的 180–300s 服务端释放一致（[§3.2 缓存为什么没接上](experiments/llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14)） |
 
 **跨会话的前缀缓存各家能读到哪**（2026-10-16/17 实测；动开场、协议放哪或 cwd 之前先看，现在的接法就是按这几条定的）：
 
 - **Codex**（GPT-6 Luna）：新会话的第一次请求只能读到所有会话共有前缀里的几个离散档（7,296 / 11,776 / 13,312；后两档落在工具定义加 base instructions 末尾，7,296 没找到对应边界），
   读到 0 还是读到档取决于会话路由到哪台机器（约一半一半，关插件、预热都没用）。cwd 稳不稳、固定段放 stdin 还是 `developer_instructions` 都一样，
-  所以 FineSub 自己的内容跨窗读不到；唯一读得到的办法是从同一条父会话 `--ephemeral fork`（沿用父会话的 cache key，探针 10/10 读到整段前缀，
+  所以 FineSub 自己的内容跨窗读不到；唯一读得到的办法是从同一条父会话 `fork`（沿用父会话的 cache key，探针 10/10 读到整段前缀，
   空闲 32 分钟后也读到），即现在的 `fork` 形态。全局 `AGENTS.md` 没有开关能单独关，只能换 home（现在的三种 home 见 [§14](#14-当前实现与迁移注意事项)）。后端哪天读到 13,312 以上，这几条要重看。
 - **Claude Code**（Haiku 5.5）：缓存断点在 system prompt 末尾。协议放 user 消息或只挪进 system prompt，后续调用只读约 650；
   再加 `--exclude-dynamic-system-prompt-sections`（把 cwd 这类每次不同的段挪出 system prompt）才读到整段（约 1.36 万）。
@@ -2149,11 +2151,11 @@ per-session completion 与生产 checkpoint 行为，不代表新 task-runtime /
 `pseudo-conversational` **故意不静默降级**：探不到 per-invocation MCP 能力就报错，而不是按 `api`
 跑——设它的人就是想要另一种会话形状，悄悄降级比拒绝更糟。
 
-**观察**：`resume` 对 `per-window` 的对照已做（`llm_local_agent_experiments.md` [3.8 会话档位与传输试跑](llm_local_agent_experiments.md#38-会话档位与传输试跑q1q32026-09-30每臂-n1)、
-[3.9 `resume` 对 `per-window`](llm_local_agent_experiments.md#39-resume-对-per-window跨窗信息传递与单窗质量2026-10-02agy-每臂-n5codex-luna-每臂-n3)）：`resume` 把前窗信息带到后面、专名更统一，单窗质量只有方向相反的弱信号，缓存读取多 4–20 倍；
-owner 2026-10-02 定两家都不接入、默认值不动，理由是还没探索完（进生产前的两项前提见 [`llm_followups.md`](llm_followups.md)）。
+**观察**：`resume` 对 `per-window` 的对照已做（`experiments/llm_local_agent_experiments.md` [3.8 会话档位与传输试跑](experiments/llm_local_agent_experiments.md#38-会话档位与传输试跑q1q32026-09-30每臂-n1)、
+[3.9 `resume` 对 `per-window`](experiments/llm_local_agent_experiments.md#39-resume-对-per-window跨窗信息传递与单窗质量2026-10-02agy-每臂-n5codex-luna-每臂-n3)）：`resume` 把前窗信息带到后面、专名更统一，单窗质量只有方向相反的弱信号，缓存读取多 4–20 倍；
+owner 2026-10-02 定两家都不接入、默认值不动，理由是还没探索完（进生产前的两项前提见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md)）。
 更早的零散读数：agy 上"小任务复用净亏、
-生产窗能命中缓存"（`llm_local_agent_experiments.md` [§3.1 agy 上的 A/B](llm_local_agent_experiments.md#31-agy-上的-ab复用是净亏2026-08-14)/[§3.3 生产尺寸纠错窗实测](llm_local_agent_experiments.md#33-生产尺寸纠错窗实测门槛确实被越过2026-08-14)）与 Claude Code 的 n=1 正向信号（同文档 [§3.4 Claude Code 的 resume 确…](llm_local_agent_experiments.md#34-claude-code-的-resume-确实吃到缓存n1-信号2026-08-14)）。重测协议在同文档 [§3.5 生产尺寸复用 A/B 的协议](llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写)。
+生产窗能命中缓存"（`experiments/llm_local_agent_experiments.md` [§3.1 agy 上的 A/B](experiments/llm_local_agent_experiments.md#31-agy-上的-ab复用是净亏2026-08-14)/[§3.3 生产尺寸纠错窗实测](experiments/llm_local_agent_experiments.md#33-生产尺寸纠错窗实测门槛确实被越过2026-08-14)）与 Claude Code 的 n=1 正向信号（同文档 [§3.4 Claude Code 的 resume 确…](experiments/llm_local_agent_experiments.md#34-claude-code-的-resume-确实吃到缓存n1-信号2026-08-14)）。重测协议在同文档 [§3.5 生产尺寸复用 A/B 的协议](experiments/llm_local_agent_experiments.md#35-生产尺寸复用-ab-的协议未跑2026-08-19-补写)。
 
 ### 14.3 会话记录：三处，各自活多久（2026-08-15）
 
@@ -2181,12 +2183,12 @@ owner 2026-10-02 定两家都不接入、默认值不动，理由是还没探索
 | 文档 | 装什么 | 什么时候读 |
 | --- | --- | --- |
 | **本文**（[§1](#1-定位与所有权边界)–[§14 当前实现与迁移注意事项](#14-当前实现与迁移注意事项)、[§15 相关文件](#15-相关文件)） | 定位与边界、任务协议与状态机、prompt/知识/retrieval、安全与 execution identity、模块边界、当前实现 | 要知道 agent 后端**是什么、已接线到哪**——尤其 [§12.1 会话形态](#121-会话形态四档已决定什么还差什么接在哪) |
-| [`llm_local_agent_experiments.md`](llm_local_agent_experiments.md)（[§1](llm_local_agent_experiments.md#1-约束放松准则owner-定2026-08-13)–[§3 单 agent session 连续处理多个…](llm_local_agent_experiments.md#3-单-agent-session-连续处理多个-harness-sessiong-b会话复用已实施ab-未做)） | 约束放松准则、会话复用 A/B、缓存门槛的成因与实测 | 要动会话复用默认值，或想知道某个数字是怎么量出来的 |
+| [`experiments/llm_local_agent_experiments.md`](experiments/llm_local_agent_experiments.md)（[§1](experiments/llm_local_agent_experiments.md#1-约束放松准则owner-定2026-08-13)–[§3 单 agent session 连续处理多个…](experiments/llm_local_agent_experiments.md#3-单-agent-session-连续处理多个-harness-sessiong-b会话复用已实施ab-未做)） | 约束放松准则、会话复用 A/B、缓存门槛的成因与实测 | 要动会话复用默认值，或想知道某个数字是怎么量出来的 |
 | [`llm_local_agent_runtime.md`](llm_local_agent_runtime.md)（[§1 执行环境卫生](llm_local_agent_runtime.md#1-执行环境卫生episode-落在哪g-c已实施)–[§2 capsule 是一次性 episode](llm_local_agent_runtime.md#2-capsule-是一次性-episode不是持久-storeg-d已实施)） | episode 落在哪、capsule 是一次性的、滚动上限与清理 | 排查现场残留、动清理命令或搬盘 |
 | [`llm_local_agent_agy.md`](llm_local_agent_agy.md) | agy 的 catalog 行、音频容器化、视频分辨率、`read_file` 准入硬门、原生搜索 | 只跟 agy 打交道时 |
 
 **每份文档的章节号从 1 起、各自独立**，这样才能在中间插入新节。跨文档引用一律写成 `` `文件名` §N ``，由 `test_doc_links.py` 守着——指不到的章节号会红。
-外部引用（`data-index.md`、`llm_followups.md`、`AGENTS.md`）按这张表改文件名即可，编号不动。
+外部引用（`data-index.md`、`ledgers/llm_followups.md`、`AGENTS.md`）按这张表改文件名即可，编号不动。
 `§15.1`/`§15.2` 本来就不存在——那批实施编年在更早的一次整理里迁进了
 维护者的本地归档，编号留了个洞，不是排版错误。
 

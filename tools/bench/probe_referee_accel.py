@@ -1,6 +1,6 @@
 """Qwen referee efficiency: timing sweep and the decision-level acceptance check.
 
-Five sub-commands (docs/bench-baselines.md 二十一、22.3); `recheck <out/stem>...`
+Five sub-commands (docs/experiments/bench-baselines.md 二十一、22.3); `recheck <out/stem>...`
 prices a full re-check of every Whisper segment and `calls <out/stem>` shows
 the compiled path over consecutive batches (21.6); `bs <out/stem>` sweeps the batch size (22.3):
 
@@ -13,7 +13,7 @@ the compiled path over consecutive batches (21.6); `bs <out/stem>` sweeps the ba
     PYTHONPATH="$(pwd)/src:$(pwd)" python -m tools.bench.probe_referee_accel agreement \\
         out/ts-baseline-20260831 out/ts-baseline-20260831-hq
 
-Discipline (bench-baselines.md P4): check `nvidia-smi` first -- an 83% external
+Discipline (docs/experiments/bench-baselines.md P4): check `nvidia-smi` first -- an 83% external
 load inflated the first sweep 1.5-2.5x; absolute numbers sit beside ratios.
 """
 
@@ -165,7 +165,7 @@ def agreement(args) -> int:
 
 def recheck(args) -> int:
     """Every Whisper segment of a finished product through the referee: what a
-    full re-check would cost (bench-baselines.md 21.6). Eager at B=8/16, then
+    full re-check would cost (docs/experiments/bench-baselines.md 21.6). Eager at B=8/16, then
     the compiled path unless --eager-only."""
 
     import torch
@@ -208,7 +208,7 @@ def recheck(args) -> int:
 def calls(args) -> int:
     """The compiled path over many consecutive generate calls: 12 different
     batches, then the same batch 6 times. Per-call time separates a periodic
-    re-record from a per-length recompile (bench-baselines.md 21.6)."""
+    re-record from a per-length recompile (docs/experiments/bench-baselines.md 21.6)."""
 
     import torch
 
@@ -246,7 +246,7 @@ def calls(args) -> int:
 
 def batch_sizes(args) -> int:
     """Batch size vs throughput and peak VRAM, eager and compiled, on
-    production-shaped short clips and on 15 s clips (bench-baselines.md 22.3)."""
+    production-shaped short clips and on 15 s clips (docs/experiments/bench-baselines.md 22.3)."""
 
     import gc
 

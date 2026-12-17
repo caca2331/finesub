@@ -23,7 +23,7 @@ keeps one trailing frame that the seek loop's slice drops, so the two arrays
 coincide only when both truncate at the full 3000 frames -- i.e. only for
 windows that fill all 30 s. Recovering the remainder would mean changing what
 gets encoded, which is a behaviour change needing quality validation, not a
-free lunch. See `docs/bench-baselines.md`.
+free lunch. See `docs/experiments/bench-baselines.md`.
 
 Lives in its own module rather than inside `fw_refine_backend` so its guards
 run without the `[asr]` extra, which CI cannot install.

@@ -4,7 +4,7 @@ Two halves. **Nemotron-3-Diarization** (`nemotron3_model`) gives frame-level act
 eight arrival-ordered tracks -- boundaries, overlap, who is locally different from whom. **vbx**
 then gives the global identity: that timeline, smoothed and cut into DiariZen's 16 s / 1.6 s
 windows, stands in for DiariZen's local segmentation, and the clustering half of the DiariZen
-port (`diarizen_embed` / `diarizen_cluster` / `diarizen_assemble`: WeSpeaker ResNet34 voiceprints,
+port (`speaker_embed` / `vbx_cluster` / `chunk_assemble`: WeSpeaker ResNet34 voiceprints,
 PLDA, VBx) runs on it unchanged. DiariZen's own WavLM segmentation takes no part.
 
 Why both: on its own Nemotron-3 collapses similar voices into one track and cannot hold more than
@@ -18,16 +18,18 @@ against DiariZen's 6%). All of it is in `docs/diarization-findings.md` 2.6.
 rasterises the activity, how the windows are cut, which (window, track) pairs get a voiceprint.
 Each of those decides which embeddings the clustering sees.
 
-⚠ Identity evidence comes out in the same shape as DiariZen's (`ClusterEvidence`), so hints
-and samples need nothing new.
+⚠ Identity evidence comes out in the same shape as DiariZen's (`ClusterEvidence`), so the hints
+need nothing new.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+import math
+from dataclasses import dataclass
 from pathlib import Path
 
 from .backend import ARTIFACT_ENV, Backend, BackendOutput, DiarizationUnavailable, artifact_candidates
+from .chunk_assemble import SEGMENTATION_DURATION, SEGMENTATION_STEP_RATIO
 from .evidence import ClusterEvidence
 
 MODEL_NAME = "nvidia/Nemotron-3-Diarization"
@@ -50,13 +52,36 @@ def required_files(device: str) -> tuple[str, ...]:
     return (*MODEL_FILES, embedding_file(device), *PLDA_FILES)
 
 
-#: The windows vbx cuts the timeline into: DiariZen's segmentation geometry, which the clustering
-#: half was built for. `diarizen_embed` and `diarizen_assemble` read the same two numbers.
-WINDOW_SECONDS = 16.0
-STEP_SECONDS = 1.6
+#: The windows vbx cuts the timeline into: the chunk geometry the clustering half was built for,
+#: which `speaker_embed` and `chunk_assemble` read from the same place.
+WINDOW_SECONDS = SEGMENTATION_DURATION
+STEP_SECONDS = SEGMENTATION_DURATION * SEGMENTATION_STEP_RATIO
 
 #: The rate the activity comes back at: the clustering half's native 20 ms.
 NATIVE_STEP = 0.02
+
+
+def resample(probabilities, frame_seconds: float, frames: int):
+    """Model-rate probabilities -> `frames` frames of `NATIVE_STEP`, each the overlap-weighted mean.
+
+    The `slot_probs` the per-line confidence marks read (`marks.py`) are this on Nemotron's output.
+    """
+    import numpy as np
+
+    probabilities = np.asarray(probabilities)
+    ratio = NATIVE_STEP / frame_seconds
+    t = np.arange(frames, dtype=np.float64)
+    lo, hi = t * ratio, (t + 1) * ratio
+    first = np.floor(lo).astype(np.int64)
+    width = int(math.ceil(ratio)) + 1
+    index = first[:, None] + np.arange(width)[None, :]
+    stop = np.minimum(np.ceil(hi).astype(np.int64), len(probabilities))
+    weight = np.minimum(index + 1, hi[:, None]) - np.maximum(index, lo[:, None])
+    weight = np.where((index < stop[:, None]) & (weight > 0), weight, 0.0)
+    values = probabilities[np.clip(index, 0, len(probabilities) - 1)].astype(np.float64)
+    total = weight.sum(axis=1)
+    mean = (values * weight[:, :, None]).sum(axis=1) / np.where(total > 0, total, 1.0)[:, None]
+    return np.where(total[:, None] > 0, mean, 0.0).astype(np.float32)
 
 
 @dataclass(frozen=True)
@@ -118,7 +143,7 @@ def ensure(artifacts: str | Path | None, device: str = "cuda") -> Handle:
         current_reporter().warning(
             "nemotron3-download",
             "首次使用：正在下载说话人分离模型（Nemotron-3 与声纹模型，约 450 MB，只下这一次）",
-            action="说明与许可见 docs/manual/diarization.md",
+            action="说明与许可见 docs/manual/guide/diarization.md",
         )
     directories = {}
     for entry in (HOSTED_MODEL, HOSTED_EMBEDDING):
@@ -158,19 +183,19 @@ def rasterised(probabilities, *, samples: int, source_step: float, sample_rate: 
 def windows(grid):
     """`(chunks, frames_per_window, tracks)`: the 20 ms map cut the way DiariZen's segmentation is.
 
-    Chunk `c` starts at `closest_frame(c * step + half a frame)` -- the frame `diarizen_assemble`
+    Chunk `c` starts at `closest_frame(c * step + half a frame)` -- the frame `chunk_assemble`
     will put it back at -- and runs one window's worth of frames, zero past the end.
     """
     import numpy as np
 
-    from . import diarizen_assemble
+    from . import chunk_assemble
 
-    per_window = int(round(WINDOW_SECONDS / diarizen_assemble.FRAME_STEP))
-    duration = grid.shape[0] * diarizen_assemble.FRAME_STEP
+    per_window = int(round(WINDOW_SECONDS / chunk_assemble.FRAME_STEP))
+    duration = grid.shape[0] * chunk_assemble.FRAME_STEP
     chunks = max(1, int(np.ceil(max(0.0, duration - WINDOW_SECONDS) / STEP_SECONDS)) + 1)
     local = np.zeros((chunks, per_window, grid.shape[1]), dtype=np.float32)
     for index in range(chunks):
-        start = diarizen_assemble.closest_frame(index * STEP_SECONDS + 0.5 * diarizen_assemble.FRAME_DURATION)
+        start = chunk_assemble.closest_frame(index * STEP_SECONDS + 0.5 * chunk_assemble.FRAME_DURATION)
         piece = grid[max(0, start):start + per_window]
         local[index, :len(piece)] = piece
     return local
@@ -187,7 +212,7 @@ def frame_activity(waveform, *, handle: Handle, device):
         return nemotron3_model.speaker_probabilities(network, waveform, device=device)
     finally:
         # ⚠ Released before the voiceprints load: a batch run builds one of these per file, and
-        # torch's caching allocator never hands blocks back on its own (`diarizen_runtime.loaded_model`).
+        # torch's caching allocator never hands blocks back on its own (`ts_runtime.loaded_model`).
         del network
         if str(device).startswith("cuda"):
             torch.cuda.empty_cache()
@@ -198,21 +223,20 @@ def vbx(probabilities, waveform, *, handle: Handle, device, max_speakers=None):
     activity the clustering's windows were cut from."""
     import numpy as np
 
-    from . import diarizen_assemble, diarizen_cluster, diarizen_embed, nemotron3_model
+    from . import chunk_assemble, vbx_cluster, speaker_embed, nemotron3_model
 
     grid = rasterised(probabilities, samples=int(waveform.shape[-1]), source_step=nemotron3_model.FRAME_SECONDS)
     local = windows(grid)
-    embeddings = diarizen_embed.embed(handle.embedding, waveform, local, device=device, only_active=True)
-    clustered = diarizen_cluster.cluster(embeddings, local, handle.plda_dir, max_speakers=max_speakers)
-    return diarizen_assemble.assemble(local, clustered.hard).astype(np.float32), clustered, grid
+    embeddings = speaker_embed.embed(handle.embedding, waveform, local, device=device, only_active=True)
+    clustered = vbx_cluster.cluster(embeddings, local, handle.plda_dir, max_speakers=max_speakers)
+    return chunk_assemble.assemble(local, clustered.hard).astype(np.float32), clustered, grid
 
 
 def activity(waveform, *, handle: Handle, device, max_speakers=None) -> BackendOutput:
     """Nemotron-3 activity, then voiceprints and VBx over its windows, to one 20 ms map."""
     import torch
 
-    from . import marks, nemotron3_model
-    from .samples import pick_samples
+    from . import nemotron3_model
 
     probabilities = frame_activity(waveform, handle=handle, device=device)
     native, clustered, grid = vbx(probabilities, waveform, handle=handle, device=device,
@@ -228,16 +252,9 @@ def activity(waveform, *, handle: Handle, device, max_speakers=None) -> BackendO
                                single_speaker_log_bayes=clustered.single_speaker_log_bayes,
                                log_bayes_embeddings=clustered.log_bayes_embeddings,
                                slot_grid=grid, hard=clustered.hard,
-                               slot_probs=marks.resample(probabilities, nemotron3_model.FRAME_SECONDS,
+                               slot_probs=resample(probabilities, nemotron3_model.FRAME_SECONDS,
                                                          native.shape[0]))
-    picks = pick_samples(native, step=NATIVE_STEP, evidence=evidence, chunk_step=STEP_SECONDS)
-    return BackendOutput(
-        torch.from_numpy(native),
-        replace(evidence, samples=tuple(
-            {"track": s.track, "start": s.start, "end": s.end, "closeness": s.closeness}
-            for s in picks
-        )),
-    )
+    return BackendOutput(torch.from_numpy(native), evidence)
 
 
 BACKEND = Backend(

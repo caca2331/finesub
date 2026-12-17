@@ -41,7 +41,7 @@ python -m tools.wt_refine_validation.run `
 
 不依赖 GPU/patched CT2 的只读第二入口：扫描已完成 run 的 aligned/stable JSON，把最终输出里的
 `alignment_events[]` 与词级判定、已知幻觉短语、stable 丢弃/打标做段级对照。口径限制与
-2026-08-04 的结论见 [`docs/wt-refine-validation.md`](../../docs/wt-refine-validation.md)
+2026-08-04 的结论见 [`docs/experiments/wt-refine-validation.md`](../../docs/experiments/wt-refine-validation.md)
 「生产产物离线复核」一节——它只看得到救援后的存活解码，测不出 decode-time recall。
 
 ```powershell
@@ -54,7 +54,7 @@ python -m tools.wt_refine_validation.artifact_survey out/acceptance --report tmp
 生产配置 greedy 解码（无救援），逐窗 dump 词级规则命中、path 事件、覆盖率；
 `window_score.py`（离线）在 dump 上计算每个现有规则与信号候选判定器的命中，配合人工
 裁决标注输出覆盖率/误报对照表。2026-08-04 的 405 窗口结果与结论见
-[`docs/wt-refine-validation.md`](../../docs/wt-refine-validation.md)「生产窗口覆盖率对比」；
+[`docs/experiments/wt-refine-validation.md`](../../docs/experiments/wt-refine-validation.md)「生产窗口覆盖率对比」；
 裁决标注入库为 `window_sweep_labels_20260804.json`（window id 绑定当次分组，分组参数漂移
 后需重扫重标）。2026-08-05 VAD 改版后的重扫标注在
 `window_sweep_labels_20260805_vadv2.json`（重叠映射 + 新窗补裁决；旧异常未复现的窗按

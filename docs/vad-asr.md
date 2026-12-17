@@ -30,7 +30,7 @@ python -m finesub.speech.recognition.cli.vad_asr out/input/input-vocal.ogg \
 | `--language` | 自动检测 | Whisper 语言覆盖 |
 | `--gap` | `0.3` 秒 | ASR 合批组尾静音时长（inter-interval 静音为自适应，不受此参数控制） |
 | `--split-length-scale` | `1.0`（或 `config.toml` 的 `[segmentation] length_scale`） | 分句器的长度目标缩放 γ ∈ [0.6, 1.6]，只缩放「多长算长」的上墙与 DP 剪枝界，下墙不动；<1 = 字幕更短、刀更多。三层优先级（代码默认 < config.toml < 本参数）在 stage 入口解析，越界立刻报错并指出值的来源；生效值写入 aligned metadata `asr_align.segment_split.length_scale`。设计与标定要求见 [segmentation-split.md](segmentation-split.md#长度缩放旋钮-length_scale唯一面向用户的分句参数)；`python -m finesub.pipeline` 同名 flag 透传 |
-| `--asr-context` | `terms`（`--knowledge none` 时 `off`） | 告诉 Qwen 裁判多少知识库内容（P9）：`off` 不注入 / `terms` **只给名字**——带 label 的条目与术语行的前三列（源语言·中文定名·别名），**丢掉一句话描述** / `full` 与纠错层看到的同投影。选词复用纠错层已有的检索（条目级 key+alias 匹配 + 小词条匹配），输入是 **`extra-info` 整块**——里面已经含自动抓取的视频标题，外加用户自己写的备注（用户点名的 subject 至少和标题一样有用）。⚠ **默认 `terms`**（owner 2026-10-14），它改变第二个模型听到的东西；显式给的档位优先于 `--knowledge none`，没给时 `--knowledge none` 让它为 `off`（那个开关承诺知识库「不读也不注入」）。默认解析只在 `stages.resolve_asr_context`。测量已经做了（`bench-baselines.md` 13.5–13.7，生产口径 n=59：`off` 3.4% → `terms` 30.5%，误插 0/59；`full` 28.8% 与 `terms` 分不出高下、只是贵 3.6 倍），但那些数**量的是与纠错器一致、不是准确率**，而且它改动了 49/59 条输出（更近 29 / 更远 8）。P9 原先要求的**逐段听审**没有做就结案了（owner 2026-10-14）：使用中没看到任何负面影响。⚠ **层次**：`speech` 不得 import `llm`，所以选词发生在 `pipeline.py`，跨边界的是一个**字符串**——识别侧永远不知道名字从哪来。命中明细进 run metadata 的 `asr_context` |
+| `--asr-context` | `terms`（`--knowledge none` 时 `off`） | 告诉 Qwen 裁判多少知识库内容（P9）：`off` 不注入 / `terms` **只给名字**——带 label 的条目与术语行的前三列（源语言·中文定名·别名），**丢掉一句话描述** / `full` 与纠错层看到的同投影。选词复用纠错层已有的检索（条目级 key+alias 匹配 + 小词条匹配），输入是 **`extra-info` 整块**——里面已经含自动抓取的视频标题，外加用户自己写的备注（用户点名的 subject 至少和标题一样有用）。⚠ **默认 `terms`**（owner 2026-10-14），它改变第二个模型听到的东西；显式给的档位优先于 `--knowledge none`，没给时 `--knowledge none` 让它为 `off`（那个开关承诺知识库「不读也不注入」）。默认解析只在 `stages.resolve_asr_context`。测量已经做了（`experiments/bench-baselines.md` 13.5–13.7，生产口径 n=59：`off` 3.4% → `terms` 30.5%，误插 0/59；`full` 28.8% 与 `terms` 分不出高下、只是贵 3.6 倍），但那些数**量的是与纠错器一致、不是准确率**，而且它改动了 49/59 条输出（更近 29 / 更远 8）。P9 原先要求的**逐段听审**没有做就结案了（owner 2026-10-14）：使用中没看到任何负面影响。⚠ **层次**：`speech` 不得 import `llm`，所以选词发生在 `pipeline.py`，跨边界的是一个**字符串**——识别侧永远不知道名字从哪来。命中明细进 run metadata 的 `asr_context` |
 | `--lang-redecode` | `auto` | 解码循环内的语言票翻转重解（auto=装了 transformers 5.x 就跑 / on=必须 / off=跳过；仅 auto 语言 run 生效）：group 语言票与近期众数不符时用 Qwen referee 按 VAD interval 逐一重认取证，以众数语言强制重跑 `align_group`，证据同意才替换。首版不覆盖「语言票仍正确、但文本崩成外语」的形态；阈值的真外语负例标定仍未完成。行为、取舍、实测与待标定见 [asr-align.md](asr-align.md)「语言票翻转重解」。开关进 checkpoint key；事件写入 aligned metadata `asr_align.lang_redecode`；`python -m finesub.pipeline` 同名 flag 透传。**`on` 比 `auto` 多买一件事**：全局语言审计（抽 8 段交 referee 重认、比时长加权众数，不一致只报警），因为一轮约 16.9 s 所以不进默认；`on` 在 `--language X` 下也不再空转，转为 `audit-only`（专抓「用户强制错了语言」，且**不进 checkpoint key**——它只读不改解码）。四格模式的唯一真相是 `lang_audit.resolve_mode()`，见 [asr-align.md](asr-align.md)「全局语言审计」 |
 | `--vad-prefix` | `<output 去掉 -aligned.json>-vad.json` | VAD 阶段产物的路径（见下「VAD 阶段产物」）。匹配就复用、不匹配就重算并覆写 |
 | `--vad-silero-assist` | **开**（`--no-vad-silero-assist` 关闭；`config.toml` 的 `[vad] silero_assist` 可覆盖） | 两信号后置组合（energy AND silero）：(1) voicing 门控 cap——floor 压至滚动最小锚+10dB,仅在 silero voicing（右向膨胀 0.3s,不向前）处生效,解禁被 creep 压掉的响句,silero 失灵=回落原行为,只增不减;(2) ghost-drop——silero peak<0.3 且峰值≤0dB 且 ≤12s 的区间整段丢弃;(3) 无声 span carve——区间内无证据（无 voicing、<0dB）的前缀/尾部/桥接修剪切分;(4) 接缝恢复——被合并吞掉的基础检测 gap 按原边界还原,除非缝内有 ≥-5dB 的捞回内容。概率搭车在 energy 的流式 block 上算（见下「资源与失败行为」）,60min 素材约 +3s(CPU)/+1s(CUDA)。**默认开**：管线一律先过分离器，这个后置组合正是为那种残留噪声的人声存在的;**干净的、未经分离的源音频建议 `--no-vad-silero-assist`**（打包扰动白付）。解析链在 `finesub.settings.VAD_SILERO_ASSIST`：flag > `[vad] silero_assist` > 代码默认。标定与验收：FINDINGS 附录 V2/W/Z 及后续。统计写入 aligned metadata `vad.silero_assist`;`python -m finesub.pipeline` 同名 flag 透传 |
@@ -38,7 +38,7 @@ python -m finesub.speech.recognition.cli.vad_asr out/input/input-vocal.ogg \
 生产中通常由 `python -m finesub.pipeline --stage aligned`（或更下游 stage）调用 `run_vad_asr()`，随后由
 [`python -m finesub.speech.postprocessing.stabilization`](asr-stabilize.md) 从 aligned 生成 stable；stage 间直接调用函数，不使用 subprocess。
 **ASR 固定单 worker**：2026-08-02 移除了单文件分片与 `--wt-workers` 开关，GPU profile 现在只
-决定人声分离的实例数。理由与回溯点见 [`wt-parallelism.md`](wt-parallelism.md)。
+决定人声分离的实例数。理由与回溯点见 [`experiments/wt-parallelism.md`](experiments/wt-parallelism.md)。
 
 `fw-refine` 是唯一 backend：正常 greedy 和 beam=5 timestamp span 都在同一次 CT2 decode 中完成
 WT-compatible word refine。非单温度/多 hypothesis 等非主契约，或 compact trace 无法与最终 segments
@@ -108,7 +108,7 @@ normalized vocal audio
 `transformers` 5.x 就跑）：Whisper 池释放后用 Qwen3-ASR-0.6B（bf16 eager 峰值 ~1.8GB，
 批内 padded 音频封顶 120 s 时 ~2.3GB，所有 GPU 档位可容纳；inline 已在同设备加载时复用，
 设备不同时重新加载）。**2026-09-01 起裁判的三项效率改动**（实测与验收见
-`bench-baselines.md` [二十一 Qwen 裁判的每分钟成本、与 Whispe…](bench-baselines.md#二十一qwen-裁判的每分钟成本与-whisper-的对照三项效率改动的落地)）：① 片段按长度排序后**成批解码**（≤16 条/批、批内
+`experiments/bench-baselines.md` [二十一 Qwen 裁判的每分钟成本、与 Whispe…](experiments/bench-baselines.md#二十一qwen-裁判的每分钟成本与-whisper-的对照三项效率改动的落地)）：① 片段按长度排序后**成批解码**（≤16 条/批、批内
 `条数×最长` ≤120 s，`plan_batches`），每步解码成本与 batch 无关，16 条生产片段 12.7 s→1.5 s；
 ② `standard` 及以上档位在 Whisper 解码期间用后台线程**预热**裁判（`referee_warm_device`，
 放置判据与 inline 裁判同源；entry 档仍等池释放），一跑省 ~3 s 加载，产物里记
@@ -131,7 +131,7 @@ CJK 主导 run 里的 Latin 段、stabilize 噪声腿将标记丢弃的段。三
 ⚠ **切块的实现是共享的**（`recognition/segments.uncovered_speech_pieces`），
 与 stable 的 `speech_gaps` 同一套；两者只差保留什么——这里只留够长、值得再听一遍的块，
 那边一块不漏，因为它回答的是「观众是不是丢了这段」。扩探测面的代价实测见
-`docs/bench-baselines.md` [二十六 collect_gaps 扩探测面的代价](bench-baselines.md#二十六collect_gaps-扩探测面的代价--计划里假设的那个口径抓不到目标案例)（⚠ 那里量出计划假设的「区间内累计」口径**抓不到目标案例**）。
+`docs/experiments/bench-baselines.md` [二十六 collect_gaps 扩探测面的代价](experiments/bench-baselines.md#二十六collect_gaps-扩探测面的代价--计划里假设的那个口径抓不到目标案例)（⚠ 那里量出计划假设的「区间内累计」口径**抓不到目标案例**）。
 `qwen_verify` 的 run 级字段是 `model` / `device` / `suspects` / `gaps_probed`——**`device`
 记的是裁判实际跑在哪**（2026-09-02 补）。它不是用户给的：`lang_redecode.referee_device`
 拿档位的空闲显存减去 Whisper 常驻算出来，所以少了这个字段，一次「悄悄退到 CPU」的运行
@@ -139,7 +139,7 @@ CJK 主导 run 里的 Latin 段、stabilize 噪声腿将标记丢弃的段。三
 `device`、energy VAD 恒为 `cpu`、silero assist 的 `device`、ASR 的 `asr_align.device`
 （`resolve_device` 解析之后的值）、inline 语言重解的 `lang_redecode.device`。
 决策全部留给下游（stabilize 消费，见 docs/asr-stabilize.md）。67 clip 标定与
-已知弱点（喊叫盲区）见 docs/wt-refine-handoff.md P1。
+已知弱点（喊叫盲区）见 docs/experiments/wt-refine-handoff.md P1。
 **失败不再带走整趟运行**（2026-09-04）：裁判只产证据、从不做决策，所以 `auto` 下它抛出的
 任何异常都降级成一条 `qwen-verify-failed` warning（impact「少一层校验证据」，与
 `qwen-verify-unavailable` 同一字段面）并继续；`on` 照旧原样抛出——那个档位是调用方在要这份
@@ -172,7 +172,7 @@ Qwen3-ASR-0.6B-hf 首次运行时下载至 HF 缓存 ~1.5GB，与分离器模型
 不满足任一条件的微跨度段照常保留、走后续零时长延长与既有异常阶梯。删除明细
 （`index`/`start`/`end`/`text` 逐条一条记录，2026-08-31 起带 `end`，为的是能回到音频复核那一段）
 写入 `metadata.asr_align.ghost_duplicate_segments_dropped` 并逐条输出
-Warning，产物内可审计。验证记录见 docs/wt-refine-validation.md「已纳入生产」。
+Warning，产物内可审计。验证记录见 docs/experiments/wt-refine-validation.md「已纳入生产」。
 
 零时长 segment（映射单调钳位塌缩或 whisper 自身的零时长词）会被延长
 `0.01` 秒——下游消费者（`finesub.subtitles.rendering`、LLM 层入口）都会静默过滤 `end <= start`
@@ -206,7 +206,7 @@ stabilize 的每一条丢弃腿都要 `duration` 或 `energy`，零跨度段因�
 ⚠ **时长本身写在 `metadata.asr_align.audio_duration`**，是它自己的键，不借用旁边
 `audio_coverage.audio_sec`——那是统计，这是契约的界，统计的形状可以变。
 ⚠ **渲染侧还会再加一次结尾延长**（`[postprocess] end_extend_seconds`，默认 0.3 s），所以只钳
-这里不够，见 `docs/manual/outputs.md` 与 `subtitles/postprocess.py` 的 `TimelineParams`。
+这里不够，见 `docs/manual/guide/outputs.md` 与 `subtitles/postprocess.py` 的 `TimelineParams`。
 
 ⚠ **同一个契约在 stable 写出路径上再跑一次**（`docs/asr-stabilize.md`「时间轴格式契约」）：
 stable 可以从一份早于这次修复的 aligned 重建，那条路绕不过下游的静默丢弃。
@@ -263,10 +263,10 @@ cue 里，起点落在它跳过的那一段里的 cue 照样截前一条、不�
 文字永不改动，只缩短显示时长，且缩短量就是重叠量。发生时向 stderr 打 `Warning:`
 ——不变式在这里恢复，但成因在上游，不要当成已修。
 
-**一体转写任务的重叠是有意的**：一体转写（`--asr moss-pro` / `moss-local` / `gemini-35t` / `mai2`）的段带说话人
+**一体转写任务的重叠是有意的**：一体转写（`--asr moss-pro` / `moss-local` / `gemini-transcribe` / `mai2`）的段带说话人
 `line_speaker`，几个人同时说话时各自的段本来就重叠。时间轴整理、`resolve_overlaps`、后处理与 SRT
 校验都只在同一个 `line_speaker` 的行之间求不重叠（`subtitles/line_groups.py`），不同说话人的重叠留到
-`-stable.json`、纠错输入与 SRT（两条 cue 同时显示，见 [`manual/asr-backend-choice.md`](manual/asr-backend-choice.md)）。
+`-stable.json`、纠错输入与 SRT（两条 cue 同时显示，见 [`manual/guide/asr-backends.md`](manual/guide/asr-backends.md)）。
 本地链路的段没有这个字段、是一组，上面的缺陷与兜底照旧；唯一的例外是坍缩行挪过去、下一行整段落在它里面（或切开会让一行又挤成一闪而过）的那一段，带叠拉道（`overlap_lane`）、与它压住的行同时显示（[`asr-stabilize.md`](asr-stabilize.md)「坍缩行」）；没有坍缩行挪过去压到下一行上的任务产物逐字节不变。
 
 能量在所有 ASR 边界处理完成后计算，不会把一个 VAD interval 的单值复制给其下多个 aligned
@@ -412,8 +412,8 @@ segment。聚合公式为：
 ## 分离器吃掉耳语的提示
 
 耳语没有基频，人声分离把它当噪声去掉（单个 30 s 窗衰减 20–60 dB，普通说话 0–1 dB），Whisper 就没东西可转，任务照常完成、字幕几乎是空的。
-Whisper 链路**不修**这种情况，改成一行 `Note:`，建议换一个直接读原始混音的后端（`--asr moss-local`、`gemini-35t`、`moss-pro`）重跑，
-理由在 [`decisions.md`](decisions.md)「Whisper 链路不修耳语，交给一体转写」。
+Whisper 链路**不修**这种情况，改成一行 `Note:`，建议换一个直接读原始混音的后端（`--asr moss-local`、`gemini-transcribe`、`moss-pro`）重跑，
+理由在 [`ledgers/decisions.md`](ledgers/decisions.md)「Whisper 链路不修耳语，交给一体转写」。
 
 判定在 `speech/verification/separator_wipe.py`，跑在裁判复核之后、裁判还没释放的时候，三步，前一步不过就停：
 
@@ -425,7 +425,7 @@ Whisper 链路**不修**这种情况，改成一行 `Note:`，建议换一个直
 
 ✱ `--qwen-verify off`、或裁判不可用时整段不跑，也就不提示——宁可漏，不误报。只在分离真的跑了（不是 `--no-separate`）时看。
 判定的记录写进 `-aligned.json` 的 `metadata.asr_align.separator_wipe`（`stopped_at` 说停在哪一步）。阈值的出处与验证在
-[`bench-baselines.md`](bench-baselines.md)「17.19 耳语重测：一体转写不丢，Whisper 链路改成提示」。
+[`experiments/bench-baselines.md`](experiments/bench-baselines.md)「17.19 耳语重测：一体转写不丢，Whisper 链路改成提示」。
 
 ## 资源与失败行为
 

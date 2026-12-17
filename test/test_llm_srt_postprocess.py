@@ -260,6 +260,39 @@ def test_flash_cleanup_and_out_of_bounds_tail_obey_audio_end() -> None:
     assert all(a.end <= b.start for a, b in zip(cues, cues[1:]))
 
 
+_TAIL_PAST_END = (
+    "1\n00:00:04,000 --> 00:00:04,900\nfirst\n\n"
+    "2\n00:00:05,100 --> 00:00:05,300\nsecond\n\n"
+    "3\n00:00:05,400 --> 00:00:05,600\nthird\n"
+)
+
+
+def test_the_report_names_the_squeezed_tail_cues() -> None:
+    _, report = postprocess_srt_text(_TAIL_PAST_END, profile=0, audio_end=5.0)
+    assert report.squeezed_cues == (2, 3)
+    _, report = postprocess_srt_text(_TAIL_PAST_END, profile=0, audio_end=6.0)
+    assert report.squeezed_cues == ()
+
+
+def test_the_writer_of_a_delivered_file_warns_with_its_name_and_cue_numbers(tmp_path) -> None:
+    import io
+
+    from finesub.reporting import TerminalReporter, reporting_to
+    from finesub.subtitles.postprocess import postprocess_srt_file, warn_squeezed_tail
+
+    source = tmp_path / "show-zh.srt"
+    source.write_text(_TAIL_PAST_END, encoding="utf-8")
+    stream = io.StringIO()
+    with reporting_to(TerminalReporter(stream, isatty=False)):
+        # `postprocess_srt_file` also writes pass 2's intermediate products: it leaves the warning to its caller.
+        report = postprocess_srt_file(source, profile=0, audio_end=5.0)
+        assert "条字幕" not in stream.getvalue()
+        warn_squeezed_tail(report, where=source)
+    warning = stream.getvalue()
+    assert warning.count("show-zh.srt: 2 条字幕") == 1
+    assert "#2, #3" in warning
+
+
 # ------------------------------------------------------ `[postprocess]` in config
 
 

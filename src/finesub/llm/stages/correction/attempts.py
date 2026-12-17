@@ -13,7 +13,7 @@ from dataclasses import replace as dataclass_replace
 
 import re
 import threading
-from typing import Any, Callable, Dict, List, Mapping
+from typing import Any, Callable, Dict, List, Mapping, Sequence
 
 from finesub.reporting import current_reporter
 
@@ -41,11 +41,13 @@ from ...exchange_metadata import (
     result_uses_high_resolution_video,
 )
 from ...knowledge.base import append_task_artifact, load_entry_texts
+from ...token_books import call_trace, error_fields
 from ...knowledge.feedback import remap_feedback_source_ids
 from ...knowledge.style import record_style_injected, render_style_block
 from ...length_tier import warn_window_pick
 from ... import inline_proofread
 from ...correction_patch import PATCH_TAG, PatchMerge, RepairBase, apply_patch, patch_instruction, repair_base
+from ...validation_codes import coded
 from ...output_protocol import (
     PACING_PASS_RATIO,
     PACING_PASS_RATIO_TEST_PROFILE,
@@ -115,7 +117,7 @@ class _Repair:
 
     @property
     def all_errors(self) -> List[str]:
-        tail = [self.guidance] if self.guidance and self.base is None else []
+        tail = [coded("long_merge_guidance", self.guidance)] if self.guidance and self.base is None else []
         return [*self.patch_errors, *self.errors, *tail]
 
     def instruction(self) -> str:
@@ -232,6 +234,33 @@ def _pass_fields(run: CorrectionRun, window: SubtitleWindow, validation: Any) ->
     signals = _pass2(run, window, validation)
     assert signals is not None
     return {**({"over_cap_rows": rows} if rows else {}), "degeneration": signals.to_metadata()}
+
+
+def _edit_counts(window: SubtitleWindow, rows: Sequence[Any]) -> Dict[str, int]:
+    """How much the committed answer changed its window's own lines, as counts (usage telemetry reads them; no
+    text): the rows it wrote, those that merge several lines, the one-line rows whose corrected text differs from
+    their line (spacing aside), and the lines no row carries. Only rows that touch the window's core count: the
+    leading overlap lines belong to the previous window, which already answered them, so a sum across windows
+    counts each line once. In a grouped window (pass 2 of the three passes) a line is a pass-1 group."""
+
+    def plain(text: str) -> str:
+        return " ".join(str(text or "").split())
+
+    original = {segment.id: plain(segment.text) for segment in window.segments}
+    core = {segment.id for segment in window.segments[len(window.overlap_segments):]}
+    carried: set[str] = set()
+    written = merged = edited = 0
+    for row in rows:
+        ids = tuple(getattr(row, "source_ids", ()) or ())
+        if not core.intersection(ids):
+            continue
+        written += 1
+        carried.update(ids)
+        if len(ids) > 1:
+            merged += 1
+        elif plain(getattr(row, "corrected_text", "")) != original.get(ids[0]):
+            edited += 1
+    return {"rows": written, "merged_rows": merged, "edited_rows": edited, "dropped_lines": len(core - carried)}
 
 
 def correction_role_for_profile(profile: TranslationProfile) -> LLMRole:
@@ -579,7 +608,7 @@ def _proofread(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, 
             )
         except Exception as exc:  # noqa: BLE001 - the turn can never cost the window
             outcome, again = inline_proofread.Outcome(inline_proofread.FALLBACK, draft, errors=(
-                f"{type(exc).__name__}: {exc}",), flagged=tuple(flagged)), ""
+                coded("call_error", f"{type(exc).__name__}: {exc}"),), flagged=tuple(flagged)), ""
             rounds.append({"round": round_, "error": f"{type(exc).__name__}: {exc}"})
             break
         outcome, again = inline_proofread.next_step(draft, result.content, current, variant, validate,
@@ -605,8 +634,6 @@ def _proofread_round(run: CorrectionRun, current: SubtitleWindow, result: Any, r
     """One proofread call as the run keeps it: its response record (the task report's call count and token book),
     its exchange, its token row, and its line in the turn's record."""
 
-    from ...token_books import call_trace
-
     tokens = extract_token_distribution(result.raw_response)
     run.token_rows.append({"call": "correction_proofread", "chunk_id": current.chunk_id, "attempt": round_,
                            "model": result.model, "capability_tier": result.capability_tier.value,
@@ -614,7 +641,9 @@ def _proofread_round(run: CorrectionRun, current: SubtitleWindow, result: Any, r
     session = f"correction-{current.chunk_id}-proofread{round_}"
     if run.task_artifact_dir:
         append_task_artifact(run.task_artifact_dir, kind="correction_proofread_response", task_id=run.task_id,
-                             payload={"call": session, "model": result.model, "usage": tokens, **call_trace(result)})
+                             payload={"call": session, "model": result.model, "usage": tokens,
+                                      **call_trace(result, prompt_version=window_prompt_version(current)),
+                                      "validation_ok": not outcome.errors, "validation_errors": list(outcome.errors)})
     if exchange_block is not None:
         exchange_block.log(session, messages=messages, response_text=result.content, metadata=llm_exchange_metadata(
             result, session=session, chunk_id=current.chunk_id, attempt=round_, proofread_status=outcome.status,
@@ -717,6 +746,7 @@ def _accept(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, inj
             "turn_violations": [list(ids) for ids in validation.turn_violation_rows],
             # Translations that slid off their rows, accepted with a warning (`translation_shift`).
             "translation_shift": asdict(validation.translation_shift) if validation.translation_shift else None,
+            "edits": _edit_counts(current, validation.segments),
             **({"redo": dict(redo)} if redo is not None else {}),
             **({"spk_unchecked": True} if spk_unchecked else {}),
             **({"inline_proofread": str(proofread.get("status") or "")} if proofread is not None else {}),
@@ -795,7 +825,7 @@ def _pin_style_pick(run: CorrectionRun, window: SubtitleWindow, choice: Any) -> 
 
 def _warn_accepted_turns(window: SubtitleWindow, validation: Any) -> None:
     """A merge across a speaker turn is accepted with a warning, never sent back for repair on its own (owner
-    2026-10-16, docs/llm_harness_behavior.md 「Prompt 信息」)."""
+    2026-10-16, docs/llm_harness_behavior/validation-retry-and-merge.md「跨换人合并（非阻塞告警）」)."""
 
     if validation.turn_violation_rows:
         # three passes' pass 2 merges only where pass 1 marked 可并
@@ -811,7 +841,7 @@ def _warn_accepted_turns(window: SubtitleWindow, validation: Any) -> None:
 
 def _warn_translation_shift(window: SubtitleWindow, validation: Any) -> None:
     """Translations that slid off their rows while the corrected text stayed in place are accepted with a warning,
-    never sent back (owner 2026-11-11, docs/llm_harness_behavior.md 「重试与拼接」)."""
+    never sent back (owner 2026-11-11, docs/llm_harness_behavior/validation-retry-and-merge.md「内容错位与占位答案检测」)."""
 
     shift = validation.translation_shift
     if shift is not None:
@@ -848,7 +878,7 @@ def run_window_attempts(
     as fresh units.
 
     The retry budget is two-tiered (owner decision 2026-08-19,
-    docs/llm_harness_behavior.md 「重试与拼接」): ``max_retries_per_window`` repairs
+    docs/llm_harness_behavior/validation-retry-and-merge.md「两档重试与单层拆窗」): ``max_retries_per_window`` repairs
     *within one session chain* -- each retry carries the previous output
     and the exact validation errors, and an agent backend resumes the
     conversation that wrote them -- and once that is spent the window is
@@ -1037,8 +1067,7 @@ def run_window_attempts(
                             file_ref=window_file_ref,
                             max_tokens=run.planning_limits.output_limit,
                         ),
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
+                        **error_fields(exc),
                         "api_attempts": list(
                             getattr(exc, "_harness_api_attempts", []) or []
                         ),
@@ -1308,8 +1337,7 @@ def run_window_attempts(
                 **({"keep_entries": next_transfer} if chained else {}),
                 "usage": token_distribution,
                 "api_attempts": list(result.api_attempts),
-                "execution_attempts": list(result.execution_attempts),
-                "route_decision": dict(result.route_decision),
+                **call_trace(result, prompt_version=window_prompt_version(current)),
                 "input_components": window_input_components,
                 "window": window_to_metadata(current),
                 "request": request_reference,

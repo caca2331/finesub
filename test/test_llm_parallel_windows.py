@@ -1,4 +1,4 @@
-"""Parallel window dispatch (docs/llm_harness_behavior.md).
+"""Parallel window dispatch (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」).
 
 The parallel executor gives up the chained inter-window context (advice
 ledger, transfer chain) for wall-clock; these tests pin what that trade must

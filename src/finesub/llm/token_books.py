@@ -35,11 +35,12 @@ TOKEN_KEYS = (
 #: reads (`exchange_metadata.SESSION_RESPONSE_KINDS`); each spends tokens all the same.
 _STAGE_RESPONSE_KINDS = frozenset(
     {"speaker_judge_response", "proofread_response", "correction_proofread_response",
-     "knowledge_proposal_repair_response"}
+     "knowledge_proposal_repair_response", "chat_condense_response"}
 )
 
 #: Record-kind prefix -> phase, in the order a task runs them.
 _PHASES = (
+    ("chat_condense", "chat condense"),
     ("prepare_task", "prepare"),
     ("speaker_judge", "speaker judge"),
     ("correction_", "correction"),
@@ -72,14 +73,37 @@ class Booking:
     thinking_reported: bool = True
 
 
-def call_trace(result: Any) -> dict[str, Any]:
-    """What a call record carries beside its usage for the books: who answered, and
-    the attempts that spent on the way (`LLMCallResult`)."""
+def call_trace(result: Any, *, prompt_version: str = "") -> dict[str, Any]:
+    """What a call record carries beside its usage for the books: who answered, the
+    attempts that spent on the way; and, read by usage telemetry, the thinking setting
+    the call was sent with, the repair rounds an agent's task runtime ran inside it
+    (`LLMCallResult.agent_repair_rounds`) and the version of the prompt it was sent."""
 
-    return {
+    trace: dict[str, Any] = {
         "route_decision": dict(getattr(result, "route_decision", None) or {}),
         "execution_attempts": list(getattr(result, "execution_attempts", None) or []),
     }
+    level = getattr(result, "thinking_level", "")
+    budget = getattr(result, "thinking_budget", 0)
+    if isinstance(level, str) and level:
+        trace["thinking_level"] = level
+    if isinstance(budget, int) and not isinstance(budget, bool) and budget:
+        trace["thinking_budget"] = budget
+    rounds = getattr(result, "agent_repair_rounds", 0)
+    if isinstance(rounds, int) and not isinstance(rounds, bool) and rounds:
+        trace["agent_repair_rounds"] = rounds
+    if getattr(result, "repair_exhausted", False) is True:
+        trace["repair_exhausted"] = True
+    if prompt_version:
+        trace["prompt_version"] = prompt_version
+    return trace
+
+
+def error_fields(error: BaseException) -> dict[str, str]:
+    """How a `*_call_error` record names what was raised: the class and its module apart from the message,
+    so usage telemetry can send the class (or a third party's top-level package) without the text."""
+
+    return {"error_type": type(error).__name__, "error_module": type(error).__module__, "error": str(error)}
 
 
 def append_call_error(
@@ -91,8 +115,7 @@ def append_call_error(
         return
     append_task_artifact(artifact_dir, kind=kind, task_id=task_id, payload={
         "call": call,
-        "error_type": type(error).__name__,
-        "error": str(error),
+        **error_fields(error),
         "execution_attempts": list(getattr(error, "_harness_execution_attempts", None) or []),
         "route_decision": dict(getattr(error, "_harness_route_decision", None) or {}),
     })

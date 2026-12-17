@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import httpx
 import pytest
 
 from finesub.llm import provider_transports
@@ -147,6 +148,123 @@ def test_openai_compat_empty_thinking_sends_no_parameter(monkeypatch, tmp_path) 
     )
 
 
+OPENAI_OK = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+# OpenAI's answer to `max_tokens` on a reasoning model, verbatim.
+OPENAI_REFUSES_MAX_TOKENS = (
+    '{"error": {"message": "Unsupported parameter: \'max_tokens\' is not supported with this model. '
+    'Use \'max_completion_tokens\' instead.", "type": "invalid_request_error", "param": "max_tokens", '
+    '"code": "unsupported_parameter"}}'
+)
+
+
+def _http_error(status: int, body: str) -> provider_transports.ProviderHTTPError:
+    return provider_transports.ProviderHTTPError(f"HTTP {status} {body}", httpx.Response(status, text=body))
+
+
+def _openai_cap_call(model: str, base_url: str = "https://api.openai.com/v1") -> None:
+    provider_transports.openai_compat_generate(
+        base_url=base_url,
+        api_key="k",
+        model=model,
+        messages=[{"role": "system", "content": "规则"}, {"role": "user", "content": "hi"}],
+        max_tokens=4096,
+        thinking_level=None,
+        timeout=5.0,
+        progress=StreamProgress(),
+    )
+
+
+@pytest.fixture
+def fresh_endpoint_memory(monkeypatch):
+    from finesub.llm import prompt_cache
+
+    monkeypatch.setattr(provider_transports, "_completion_tokens_models", set())
+    monkeypatch.setattr(prompt_cache, "_rejecting_endpoints", set())
+
+
+def test_a_model_refusing_max_tokens_is_asked_again_with_the_new_name_and_remembered(
+    monkeypatch, fresh_endpoint_memory
+) -> None:
+    sent: list[tuple[str, dict]] = []
+
+    def fake_stream(url, *, headers, payload, assembler, timeout):
+        sent.append((url, dict(payload)))
+        if payload.get("model") == "o-reasoner" and "max_tokens" in payload:
+            raise _http_error(400, OPENAI_REFUSES_MAX_TOKENS)
+        return OPENAI_OK
+
+    monkeypatch.setattr(provider_transports, "_stream_json", fake_stream)
+
+    _openai_cap_call("o-reasoner")
+    _openai_cap_call("o-reasoner")
+    _openai_cap_call("gpt-plain")  # same endpoint, a model that takes the old name
+    _openai_cap_call("o-reasoner", base_url="https://relay.example/v1")  # learned per endpoint too
+
+    caps = [next(k for k in ("max_tokens", "max_completion_tokens") if k in payload) for _, payload in sent]
+    # refused, re-sent under the new name; the next call uses it at once; the
+    # others start from the old name
+    assert caps == ["max_tokens", "max_completion_tokens", "max_completion_tokens", "max_tokens", "max_tokens",
+                    "max_completion_tokens"]
+    assert all(payload[cap] == 4096 for cap, (_, payload) in zip(caps, sent))
+
+
+def test_a_max_tokens_error_that_names_no_replacement_surfaces_as_it_is(
+    monkeypatch, fresh_endpoint_memory
+) -> None:
+    """DeepSeek's range error: re-sending it as `max_completion_tokens` would
+    hit a server that ignores the name and caps the answer at its default."""
+
+    sent: list[dict] = []
+
+    def fake_stream(url, *, headers, payload, assembler, timeout):
+        sent.append(dict(payload))
+        raise _http_error(400, '{"error": {"message": "Invalid max_tokens value, the valid range of max_tokens is [1, 8192]"}}')
+
+    monkeypatch.setattr(provider_transports, "_stream_json", fake_stream)
+
+    with pytest.raises(provider_transports.ProviderHTTPError, match="valid range"):
+        _openai_cap_call("deepseek-v4-flash", base_url="https://api.deepseek.com")
+    assert len(sent) == 1
+
+
+def test_the_new_name_is_not_kept_when_the_re_sent_call_fails(monkeypatch, fresh_endpoint_memory) -> None:
+    sent: list[dict] = []
+
+    def fake_stream(url, *, headers, payload, assembler, timeout):
+        sent.append(dict(payload))
+        if "max_tokens" in payload:
+            raise _http_error(400, OPENAI_REFUSES_MAX_TOKENS)
+        raise _http_error(400, '{"error": {"message": "max_completion_tokens is too large"}}')
+
+    monkeypatch.setattr(provider_transports, "_stream_json", fake_stream)
+
+    with pytest.raises(provider_transports.ProviderHTTPError, match="too large"):
+        _openai_cap_call("o-reasoner")
+    assert [("max_tokens" in p, "max_completion_tokens" in p) for p in sent] == [(True, False), (False, True)]
+    assert not provider_transports._completion_tokens_models
+
+
+def test_a_strict_server_refusing_the_cache_key_and_the_old_cap_gets_both_fixed(
+    monkeypatch, fresh_endpoint_memory
+) -> None:
+    sent: list[dict] = []
+
+    def fake_stream(url, *, headers, payload, assembler, timeout):
+        sent.append(dict(payload))
+        if "prompt_cache_key" in payload:
+            raise _http_error(422, '{"detail": "Extra inputs are not permitted: prompt_cache_key"}')
+        if "max_tokens" in payload:
+            raise _http_error(400, OPENAI_REFUSES_MAX_TOKENS)
+        return OPENAI_OK
+
+    monkeypatch.setattr(provider_transports, "_stream_json", fake_stream)
+
+    _openai_cap_call("o-reasoner", base_url="http://localhost:8000/v1")
+
+    assert len(sent) == 3
+    assert "prompt_cache_key" not in sent[-1] and sent[-1]["max_completion_tokens"] == 4096
+
+
 STREAMS = Path(__file__).parent / "fixtures" / "llm_streams"
 
 
@@ -251,6 +369,28 @@ def test_anthropic_refusal_counts_as_blocked_prompt(monkeypatch, tmp_path) -> No
     assert is_prompt_blocked("", response)
 
 
+def test_an_anthropic_refusal_keeps_its_category_and_explanation(monkeypatch) -> None:
+    from finesub.llm.client import refusal_details
+
+    details = '{"type":"refusal","category":"reasoning_extraction","explanation":"asks for the reasoning"}'
+    lines = [
+        'data: {"type":"message_start","message":{"id":"m","model":"m","usage":{"input_tokens":10,"output_tokens":0}}}',
+        "",
+        'data: {"type":"message_delta","delta":{"stop_reason":"refusal","stop_details":' + details + '},'
+        '"usage":{"output_tokens":0}}',
+        "",
+        'data: {"type":"message_stop"}',
+        "",
+    ]
+    monkeypatch.setattr(provider_transports, "_stream_json", _feeding(lines))
+    response = provider_transports.anthropic_generate(
+        base_url="https://api.anthropic.com", api_key="k", model="m", messages=[{"role": "user", "content": "hi"}],
+        max_tokens=1000, thinking_level="", timeout=5.0, progress=StreamProgress(),
+    )
+    assert refusal_details(response) == ("reasoning_extraction", "asks for the reasoning")
+    assert refusal_details({"choices": [{"finish_reason": "stop"}]}) == ("", "")
+
+
 def test_quota_classification_for_non_gemini_providers() -> None:
     # DeepSeek insufficient balance is a 402; OpenAI reports an exhausted
     # account as 429 insufficient_quota. Both must advance the group (quota),
@@ -287,7 +427,7 @@ def test_correction_planning_limits_follow_the_group_envelope(
     # The row declares no `context_window`, which means "input and output are
     # independent pools" -- so the envelope is the declared input limit, not
     # input minus output. A single-pool endpoint has to say so with the
-    # column; see docs/manual/custom-models.md, 「模型事实表（catalog）」.
+    # column; see docs/manual/reference/routing-and-custom-models.md, 「常用配置键速查」.
     assert limits.prompt_input_limit == 128_000
 
     # Difficulty fallback (2026-08-11): the user preset binds only high, so

@@ -1,6 +1,6 @@
-"""The joint backends' text-side sentence-boundary model (`docs/joint-asr.md`; the P18 model, `docs/bench-baselines.md`).
+"""The joint backends' text-side sentence-boundary model (`docs/joint-asr.md`; the P18 model, `docs/experiments/bench-baselines.md`).
 
-35t's lines lost to production's on fragmenting; the probability that a sentence ends after each word, taken
+Gemini's lines lost to production's on fragmenting; the probability that a sentence ends after each word, taken
 off the cost of cutting there, put 83% of the readers' windows on its side, Scribe's 81% and MAI2's 68% (2026-11
 Scribe report). Fixed on for all three (owner 2026-11-11: light enough, and no switch to add) and for both MOSS
 backends, in every language (owner 2026-11-19 for Japanese, 2026-11-20 for the rest: no reason to differ from the
@@ -12,8 +12,15 @@ The model (xlm-roberta punctuation / sentence boundary, ONNX, about 1.1 GB, CPU)
 `sentence-boundary` entry: fetched and verified on the project's download route (`docs/download-routes.md`). Its
 graph only returns a thresholded boolean; the probability before the threshold is exposed
 as one more graph output, which adds no computation and changes no weights. That graph is written once beside
-the download (`EXPOSED`) and loaded from there: rebuilding it in memory on every run held the model three times
-over (5.3 GB at the peak against 1.9 GB, measured 2026-10-30 on a 30-minute source; 1 s to load, 4 s to run).
+the download (`EXPOSED`) and loaded from there, at the cost of a second 1.1 GB on disk. Rebuilding it in memory
+on every run instead was measured twice and rejected: 2026-10-30, 5.3 GB at the peak against 1.9 GB on a 30-minute
+source; 2026-12-13, with the order pinned so the proto is dropped before the session is built (`onnx.load` ->
+add the output -> `SerializeToString` -> drop the proto -> `InferenceSession(bytes)`), still 4.66 GiB peak working
+set against 1.82 and 2.15 GiB resident after the load against 1.11, for 1-2 s more load time and identical
+probabilities. The parse alone holds the file's bytes and the proto together, so no ordering gets under the
+file path's peak; the disk copy is the cheaper of the two. Half precision and int8 were measured too and not taken
+(`docs/ledgers/decisions.md`, "分句模型不换形态"): the probability is conditioned on an argmax over punctuation, so
+a word whose two punctuation scores tie can jump from about 0 to about 1 under any rounding of the weights.
 """
 
 from __future__ import annotations

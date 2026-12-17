@@ -3,7 +3,7 @@
 Runs the vad-asr stage on finished products (their `-vocal.ogg` and
 `-vad.json`, so neither the separator nor VAD is re-run) once per batch size,
 then scores every arm against the B=1 arm of the same file with the metrics of
-docs/bench-baselines.md 第十 (10.2/10.3): segment text similarity via
+docs/experiments/bench-baselines.md 第十 (10.2/10.3): segment text similarity via
 `tools/wt_refine_validation.run.edit_similarity` over `match_stable` pairs,
 word-start deltas on text-identical words, the rescue counters, and
 `asr_align_sec`.

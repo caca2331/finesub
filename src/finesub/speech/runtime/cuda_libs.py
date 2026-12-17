@@ -1,14 +1,15 @@
 """Make cuBLAS findable before CTranslate2 goes looking for it.
 
 The patched CTranslate2 links the CUDA runtime statically but loads cuBLAS
-**by name at runtime**: `cublas64_12.dll` appears as a string in the binary and
-not in its import table (2026-08-05 teardown, recorded in
-`docs/ct2-distribution.md`). Our wheel does not ship that DLL, so something
-else has to have put its directory on the process search path first.
+**by name at runtime**: `cublas64_13.dll` appears as a string in the binary and
+not in its import table (2026-08-05 teardown of the CUDA 12 build, recorded in
+`docs/ct2-distribution.md`; the CUDA 13 build differs only in the number). Our
+wheel does not ship that DLL, so something else has to have put its directory
+on the process search path first.
 
 Until now that something was torch, by accident of ordering. `import torch`
-calls `add_dll_directory` on `torch/lib`, where the cu128 build keeps its own
-bundled `cublas64_12.dll`, and the VAD stage happens to import torch before the
+calls `add_dll_directory` on `torch/lib`, where the cu130 build keeps its own
+bundled `cublas64_13.dll`, and the VAD stage happens to import torch before the
 ASR stage builds a model. The accident holds today and is invisible when it
 stops holding -- reordering stages, a torch build that stops bundling CUDA, or
 anything that reaches CTranslate2 without touching torch first all end in a
@@ -29,17 +30,20 @@ changes the search order for the whole process -- user directories included --
 rather than only for Python's own loads. That is the same mechanism torch's
 accidental fix rides on, which is why the experiment above behaved as it did.
 
-**CUDA 12 is the target, not a debt.** The SONAME is compiled into the binary
-and stays there on purpose: CUDA 13 is a new major with a far narrower
-compatibility surface. So a `cublas64_13.dll` next door is not a newer version
-of what we want -- it is the wrong environment, and this says so by name.
+**The CUDA generation is the build's.** The SONAME is compiled into the binary
+from the toolkit's major version: any 13.x cuBLAS serves a CUDA 13 build, and
+no other major does. So a `cublas64_12.dll` next door (a cu12x torch left over
+from an older install) is not an older version of what we want -- it is the
+wrong environment, and this says so by name.
 
-**Linux** has the same by-name load (`libcublas.so.12`, via ``dlopen``) and a
+**Linux** has the same by-name load (`libcublas.so.13`, via ``dlopen``) and a
 harder version of the problem: the loader's search path is fixed when the
 process starts, so ``LD_LIBRARY_PATH`` cannot be amended from here. What does
 work is loading the library first, by full path, with ``RTLD_GLOBAL``: a later
 ``dlopen`` of the same SONAME finds it already loaded. The copy comes from the
-``nvidia-cublas-cu12`` wheel that a CUDA build of torch depends on there.
+``nvidia-cublas`` wheel that a CUDA build of torch depends on there (CUDA 13's
+pip packages dropped the ``-cu13`` suffix and unpack into ``nvidia/cu13/lib``
+-- ``nvidia/cu13/bin/x86_64`` on Windows -- rather than ``nvidia/cublas``).
 ``libcublasLt`` goes first because ``libcublas`` needs it. Under WSL2 the
 driver-side libraries live in ``/usr/lib/wsl/lib`` instead of the usual place,
 but cuBLAS is a user-space library from the wheel on both, so this path is the
@@ -68,24 +72,30 @@ import importlib.metadata
 import importlib.util
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
 from ...doc_links import CT2_WHEEL_DOC, REPO_INSTALL_DOC
 from ...reporting import current_reporter
 
-#: Compiled into the patched CTranslate2, deliberately. CUDA 12.x keeps this
-#: SONAME across its minor versions, which is the whole compatibility budget
-#: this project wants; CUDA 13 does not.
-CUBLAS_DLL = "cublas64_12.dll"
+#: The CUDA generation of the locked torch and of the patched CTranslate2.
+#: Everything below that names a cuBLAS or a build is derived from it.
+CUDA_MAJOR = 13
+#: The torch / CT2 build tag of that generation, as in `+cu130`.
+CUDA_BUILD_TAG = f"cu{CUDA_MAJOR}0"
 
-#: Where a wheel keeps it, best candidate first. `nvidia-cublas-cu12` is not a
+#: Compiled into the patched CTranslate2 from the CUDA it was built with.
+#: CUDA 13.x keeps this SONAME across its minor versions.
+CUBLAS_DLL = f"cublas64_{CUDA_MAJOR}.dll"
+
+#: Where a wheel keeps it, best candidate first. `nvidia-cublas` is not a
 #: dependency of this project -- on Windows torch vendors its own copy instead
 #: of depending on the `nvidia-*` packages -- but an environment that has it
 #: (a Linux-style install, or a user who added it) is the more deliberate of
 #: the two answers, so it is asked first.
 _CANDIDATES: tuple[tuple[str, str], ...] = (
-    ("nvidia.cublas", "bin"),
+    (f"nvidia.cu{CUDA_MAJOR}", "bin/x86_64"),
     ("torch", "lib"),
 )
 
@@ -97,10 +107,18 @@ _CANDIDATES: tuple[tuple[str, str], ...] = (
 ROCM_SDK_LIBRARIES = ("amdhip64", "hipblas", "hipblaslt")
 
 #: The Linux counterpart: the SONAMEs, in load order, and where wheels keep them.
-CUBLAS_SONAMES = ("libcublasLt.so.12", "libcublas.so.12")
+CUBLAS_SONAMES = (f"libcublasLt.so.{CUDA_MAJOR}", f"libcublas.so.{CUDA_MAJOR}")
 _LINUX_CANDIDATES: tuple[tuple[str, str], ...] = (
-    ("nvidia.cublas", "lib"),
+    (f"nvidia.cu{CUDA_MAJOR}", "lib"),
     ("torch", "lib"),
+)
+
+#: Where the CUDA 12 pip wheel (`nvidia-cublas-cu12`) kept its copy. Never a
+#: candidate -- nothing there can serve this build -- only looked at to name the
+#: wrong generation when it is all an environment has.
+_CUDA12_PLACES: tuple[tuple[str, str], ...] = (
+    ("nvidia.cublas", "bin"),
+    ("nvidia.cublas", "lib"),
 )
 
 #: `add_dll_directory` hands back a handle that removes the directory again
@@ -113,8 +131,14 @@ _HANDLES: list[object] = []
 _RESOLVED: str | None = None
 
 
-def _package_directory(name: str) -> Path | None:
-    """Where an installed package lives, without importing it."""
+def _package_roots(name: str) -> tuple[Path, ...]:
+    """Every directory an installed package lives in, without importing it.
+
+    More than one for a namespace package: every CUDA 13 `nvidia-*` wheel
+    unpacks into `nvidia/cu13`, so with packages split across site directories
+    (a venv over system site-packages, a user site, `FINESUB_EXTRA_PYTHONPATH`)
+    the one holding cuBLAS need not be the first.
+    """
 
     try:
         spec = importlib.util.find_spec(name)
@@ -122,12 +146,20 @@ def _package_directory(name: str) -> Path | None:
         # A partially installed namespace package raises rather than returning
         # None. Not finding cuBLAS is a warning; crashing the run over the
         # search for it would be worse than the problem.
-        return None
+        return ()
     if spec is None:
-        return None
-    for location in spec.submodule_search_locations or []:
-        return Path(location)
-    return None
+        return ()
+    return tuple(Path(location) for location in spec.submodule_search_locations or ())
+
+
+def _directories(candidates: tuple[tuple[str, str], ...]) -> list[Path]:
+    """The candidate directories, in candidate order, every root of each package."""
+
+    return [
+        root / subdirectory
+        for package, subdirectory in candidates
+        for root in _package_roots(package)
+    ]
 
 
 def ensure_cublas_available() -> str:
@@ -152,6 +184,7 @@ def ensure_cublas_available() -> str:
         # On Linux the wheel links the system ROCm; ldconfig finds it.
         _RESOLVED = ""
         return _RESOLVED
+    _warn_if_ct2_is_another_generation()
     if os.name != "nt":
         if not sys.platform.startswith("linux"):
             _RESOLVED = ""
@@ -160,11 +193,7 @@ def ensure_cublas_available() -> str:
         if not _RESOLVED:
             _warn_missing()
         return _RESOLVED
-    for package, subdirectory in _CANDIDATES:
-        root = _package_directory(package)
-        if root is None:
-            continue
-        directory = root / subdirectory
+    for directory in _directories(_CANDIDATES):
         if not (directory / CUBLAS_DLL).is_file():
             continue
         try:
@@ -178,23 +207,58 @@ def ensure_cublas_available() -> str:
     return _RESOLVED
 
 
+def _ct2_version() -> str:
+    """The installed CTranslate2's version, "" when it is not installed."""
+
+    try:
+        return importlib.metadata.version("ctranslate2")
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
 def _ct2_is_hip_build() -> bool:
     """Whether the installed CTranslate2 is the AMD (ROCm/HIP) build of our wheel."""
 
-    try:
-        return "rocm" in importlib.metadata.version("ctranslate2")
-    except importlib.metadata.PackageNotFoundError:
-        return False
+    return "rocm" in _ct2_version()
+
+
+def _ct2_cuda_major() -> int | None:
+    """The CUDA major our wheel's local label says it was built with.
+
+    The label ends in `cu<major><minor>` (`4.8.1+finesub0.8.0.cu130`); stock
+    CTranslate2 and the CPU and ROCm builds carry none, and get None.
+    """
+
+    match = re.search(r"\.cu(\d+)\d$", _ct2_version())
+    return int(match.group(1)) if match else None
+
+
+def _warn_if_ct2_is_another_generation() -> None:
+    """Name a CTranslate2 built for another CUDA, whatever cuBLAS is found.
+
+    A source install moved to the cu130 torch keeps its cu12x CTranslate2:
+    `4.8.1+finesub0.6.0.cu128` satisfies `ctranslate2==4.8.1`, so reinstalling
+    the extra leaves it in place. The search below then finds torch's
+    `cublas64_13.dll` and is satisfied, and the wheel fails at the first GEMM
+    looking for `cublas64_12.dll` -- the one state the cuBLAS warnings cannot see.
+    """
+
+    major = _ct2_cuda_major()
+    if major is None or major == CUDA_MAJOR:
+        return
+    current_reporter().warning(
+        "ct2-cuda-generation",
+        f"装着的 CTranslate2 是 {_ct2_version()}，按 CUDA {major} 的 cuBLAS 编译；"
+        f"本项目的 torch 与 cuBLAS 是 CUDA {CUDA_MAJOR}。",
+        impact="若系统里也没有它要的 cuBLAS，GPU 解码会在第一次矩阵运算时失败",
+        action=f"把补丁 CTranslate2 换成 Release 里带 {CUDA_BUILD_TAG} 的 wheel，见 {CT2_WHEEL_DOC}",
+    )
 
 
 def _preload_linux_cublas() -> str:
     """Load cuBLAS by full path with RTLD_GLOBAL; return its directory, or ""."""
 
-    for package, subdirectory in _LINUX_CANDIDATES:
-        root = _package_directory(package)
-        if root is None:
-            continue
-        directory = root / subdirectory
+    for directory in _directories(_LINUX_CANDIDATES):
         if not (directory / CUBLAS_SONAMES[-1]).is_file():
             continue
         loaded = 0
@@ -381,9 +445,10 @@ def _warn_missing() -> None:
         ),
         impact="若系统里也没有它，GPU 解码会在第一次矩阵运算时失败",
         action=(
-            "本项目钉在 CUDA 12：请把 torch 换回 cu12x 构建"
+            f"本项目用 CUDA {CUDA_MAJOR}：torch 三件套与补丁 CTranslate2 都换成 {CUDA_BUILD_TAG} 构建，"
+            f"见 {REPO_INSTALL_DOC}"
             if wrong
-            else "确认 torch 是 cu12x 构建，或安装 nvidia-cublas-cu12"
+            else f"确认 torch 是 {CUDA_BUILD_TAG} 构建，或安装 nvidia-cublas（{CUDA_MAJOR}.x）"
         ),
     )
 
@@ -391,10 +456,10 @@ def _warn_missing() -> None:
 def _other_sonames() -> list[str]:
     """Which cuBLAS *is* installed, when the one we want is not.
 
-    A cu13x torch is the likely way to get here, and "cuBLAS not found" would
-    send the reader looking for a missing file while the file sits right there
-    under a name this build cannot use. Naming it turns the message into the
-    actual diagnosis.
+    A cu12x torch left over from an older install is the likely way to get
+    here, and "cuBLAS not found" would send the reader looking for a missing
+    file while the file sits right there under a name this build cannot use.
+    Naming it turns the message into the actual diagnosis.
     """
 
     found: set[str] = set()
@@ -402,12 +467,11 @@ def _other_sonames() -> list[str]:
         candidates, pattern = _CANDIDATES, "cublas64_*.dll"
     else:
         candidates, pattern = _LINUX_CANDIDATES, "libcublas.so.*"
-    for package, subdirectory in candidates:
-        root = _package_directory(package)
-        if root is None:
-            continue
+    for directory in _directories((*candidates, *_CUDA12_PLACES)):
         try:
-            found.update(path.name for path in (root / subdirectory).glob(pattern))
+            found.update(path.name for path in directory.glob(pattern))
         except OSError:
             continue
+    # Present but refused (a failed load) is not "only the other generation".
+    found.discard(CUBLAS_DLL if os.name == "nt" else CUBLAS_SONAMES[-1])
     return sorted(found)

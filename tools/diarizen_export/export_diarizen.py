@@ -105,7 +105,7 @@ def verify(traced, eager, device: str, batches=(1, 2, 3), repeats: int = 4) -> N
     TorchScript's profiling executor only recompiles with fused kernels AFTER a shape's first run.
     It therefore could not see the thing it existed to see: measured later on real audio, call 1
     matched and calls 2+ were off by 1.5e-3, which the hard powerset argmax turns into flipped
-    labels. Production disables fusion (`diarizen_runtime.jit_fusion_disabled`); this check runs
+    labels. Production disables fusion (`ts_runtime.jit_fusion_disabled`); this check runs
     under the same condition and repeats the call so a regression there turns it red.
 
     ⚠ Gaussian noise alone was also too weak a probe. The repeat is what makes the difference
@@ -113,7 +113,7 @@ def verify(traced, eager, device: str, batches=(1, 2, 3), repeats: int = 4) -> N
     """
     import torch
 
-    from finesub.speech.diarization.diarizen_runtime import jit_fusion_disabled
+    from finesub.speech.diarization.ts_runtime import jit_fusion_disabled
 
     torch.manual_seed(20260919)
     for batch in batches:
@@ -162,9 +162,7 @@ def _copy_plda(out: Path) -> int:
 
     The clustering needs `plda.npz` and `xvec_transform.npz`, which ship inside the DiariZen repo
     rather than being derived from it. ⚠ They belong here and not behind `hf_weights.prepare()`:
-    production never fetches the raw checkpoint -- it loads the EXPORTED artifacts, exactly as the
-    Sortformer backend does. The manifest entries exist so this exporter can get the weights, not
-    so a run can.
+    production never fetches the raw checkpoint -- it loads the EXPORTED artifacts.
     """
     import shutil
 
@@ -258,7 +256,7 @@ def _check_production_fbank(model, device: str) -> None:
     import torch
 
     sys.path.insert(0, str(REPO / "src"))
-    from finesub.speech.diarization.diarizen_features import compute_fbank
+    from finesub.speech.diarization.speaker_fbank import compute_fbank
 
     torch.manual_seed(20260919)
     for samples in (5 * 16000, 3 * 16000 + 137):

@@ -1,0 +1,24 @@
+# FineSub 推荐起步配置样板
+# 复制到 %LOCALAPPDATA%\FineSub\user-data\config.toml 后按需取消注释
+
+[api]
+# 无法直连 Google / 云端服务时，填入你的 HTTP 代理端口（不支持 socks5）
+# proxy = "http://127.0.0.1:7890"
+
+[llm]
+# default：纯 Gemini API（默认）
+# agy-hybrid：先花免费 Gemini Key，用完自动切本机 Antigravity 订阅
+# agy：纯用 Antigravity 订阅，不配 API Key
+preset = "default"
+
+# 如果平时主要用本地 MOSS 转写中文或耳语，可以取消注释下面两行
+# [asr]
+# backend = "moss-local"
+
+# 觉得默认字幕偏长时，调小到 0.85 或 0.8
+# [segmentation]
+# length_scale = 0.85
+
+[postprocess]
+end_extend_seconds = 0.3
+flash_gap_seconds = 0.3

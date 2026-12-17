@@ -41,6 +41,11 @@ INSTALLED_MARKER_NAME = "installed.marker"
 # indistinguishable from a source checkout by content alone.
 _APP_VERSIONS_LAYOUT = ("versions", "app")
 
+#: The installed CLI's version, set by the shell for the runtime it starts: that runtime has the app's sources
+#: on its path but no `finesub` distribution metadata. Here rather than in `environment` because
+#: `finesub.telemetry.machine` reads it in plain `[asr]` installs, which lack the pydantic `environment` imports.
+SHELL_VERSION_ENV = "FINESUB_SHELL_VERSION"
+
 LOCATIONS_NAME = "locations.json"
 LOCATIONS_LOCK_NAME = "locations.lock"
 # Marks a directory as a FineSub big-data store. Load-bearing: its presence is

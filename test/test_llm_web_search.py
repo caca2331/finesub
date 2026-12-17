@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -814,16 +815,24 @@ def test_clients_without_their_own_ledger_share_the_process_limiter() -> None:
 def test_a_failed_gemma4_request_keeps_its_partial_text(tmp_path, monkeypatch) -> None:
     from finesub.llm import http as llm_http
 
+    # Events, not fixed sleeps: the backup goes out from a timer thread after
+    # 0.1 s of silence, and on a loaded CI runner a first request that gave up
+    # after a fixed 0.15 s could fail before its backup was ever sent.
+    backup_sent = threading.Event()
+    first_failed = threading.Event()
+
     def breaks_off(progress):
         progress.headers()
         progress.output("half of a search answer")
-        time.sleep(0.15)
+        backup_sent.wait(5.0)
+        first_failed.set()
         raise RuntimeError("HTTP 500: internal")
 
     def answers_after_the_first_failed(progress):
+        backup_sent.set()
         progress.headers()
         progress.output("unused")
-        time.sleep(0.15)
+        first_failed.wait(5.0)
         return _GEMMA4_ANSWER
 
     client, _limiter, _codes, _reporter = _gemma4_pair(

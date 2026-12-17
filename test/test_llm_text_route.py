@@ -258,7 +258,7 @@ def test_window_without_a_query_round_keeps_every_entry(tmp_path, monkeypatch) -
 
     With no per-window query round, a dropped entry is gone for the whole run,
     so the harness transfers the current set instead of honouring the model's
-    pruning (docs/llm_harness_behavior.md).
+    pruning (docs/llm_harness_behavior/switches-and-task-graph.md「窗口能力授权」).
     """
 
     stable_json = _stable_json(tmp_path)

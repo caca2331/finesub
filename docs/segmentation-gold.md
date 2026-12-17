@@ -460,7 +460,7 @@ python -m tools.segmentation_gold.gold score --seg out/qwen-explore/yui-QS.json 
 
 ## 9. 相关文档
 
-- `docs/merge-calibration.md` —— 代价非对称（错并 > 漏并）的来源，`must`/`never` 的严重度
+- `docs/experiments/merge-calibration.md` —— 代价非对称（错并 > 漏并）的来源，`must`/`never` 的严重度
   分级最终要回到这里
 - `docs/segmentation-split.md` —— 生产分句的全局 DP 与打分
 - `tools/qwen3_explore/FINDINGS.md` —— 探索结论；本文第 1 节那张机械指标精确率表的原始裁决

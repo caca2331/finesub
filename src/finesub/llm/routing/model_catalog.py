@@ -59,10 +59,11 @@ _STRING_KEYS = frozenset(
         "fallback_model",
         "quota_pool",
         "note",
+        "auth_header",
     }
 )
 _INT_KEYS = frozenset(
-    {"max_input_tokens", "max_output_tokens", "context_window", "rpm", "tpm", "rpd", "tpd"}
+    {"max_input_tokens", "max_output_tokens", "context_window", "rpm", "tpm", "rpd", "tpd", "max_questions"}
 )
 _BOOL_KEYS = frozenset(
     {
@@ -115,12 +116,25 @@ LOCAL_AGENT_KIND = "local_agent"
 CONVERSATIONAL_KIND = "conversational_agent"
 OPENAI_COMPAT_KIND = "openai_compat"
 ANTHROPIC_KIND = "anthropic"
+#: Decision models (yes/no questions answered with a probability, no text): Gemini's own dialect on the Gemini
+#: tiers' keys, and the two common ones on an endpoint the row names in full (`provider_transports`, Decisions).
+#: Such a row serves only the Decisions task group and no generative row serves it (`model_routes`).
+DECISION_GEMINI_KIND = "decision_gemini"
+DECISION_SYSTEMONE_KIND = "decision_systemone"
+DECISION_OPENAI_KIND = "decision_openai"
+DECISION_KINDS = frozenset({DECISION_GEMINI_KIND, DECISION_SYSTEMONE_KIND, DECISION_OPENAI_KIND})
+#: How a declared Decisions endpoint takes its key (`auth_header`): `Authorization: Bearer`, `api-key` (Azure,
+#: Microsoft Foundry) or `x-api-key`.
+AUTH_HEADER_STYLES = ("bearer", "api-key", "x-api-key")
 PROVIDER_KINDS = (
     GEMINI_KIND,
     LOCAL_AGENT_KIND,
     CONVERSATIONAL_KIND,
     OPENAI_COMPAT_KIND,
     ANTHROPIC_KIND,
+    DECISION_GEMINI_KIND,
+    DECISION_SYSTEMONE_KIND,
+    DECISION_OPENAI_KIND,
 )
 # A row that names no dialect speaks the one most third-party endpoints do --
 # unless its provider tier is one the harness ships a transport for, in which
@@ -176,7 +190,8 @@ CUSTOM_SEARCH_TOOLS = {
 #: Top-level body keys the OpenAI-compatible transport writes itself; a
 #: `search_request` naming one would overwrite the call, so it is refused at
 #: load. `provider_transports.openai_compat_generate` writes exactly these (a
-#: test reads its request body and holds the two equal).
+#: test reads its request bodies and holds the two equal); the output cap goes
+#: out under one of its two names.
 OPENAI_COMPAT_REQUEST_KEYS = frozenset(
     {
         "model",
@@ -184,6 +199,7 @@ OPENAI_COMPAT_REQUEST_KEYS = frozenset(
         "stream",
         "stream_options",
         "max_tokens",
+        "max_completion_tokens",
         "reasoning_effort",
         "prompt_cache_key",
     }
@@ -366,7 +382,7 @@ class ModelCatalogEntry:
     #: always had (194000) instead of taking the vendor's 1M on faith -- filling
     #: ``max_input`` *and* the pool with 1M would raise it to 934464 on an
     #: unverified assumption. Those rows' ``max_input`` is not a vendor number
-    #: either (``docs/llm_design_notes.md``, 「模型路由 v2 的持久决策」).
+    #: either (``docs/ledgers/llm_design_notes.md``, 「模型路由 v2 的持久决策」).
     #:
     #: Gemini publishes its two limits separately, so blank is the honest
     #: reading and the **free** rows use it. The **paid** rows and agy are still
@@ -464,6 +480,10 @@ class ModelCatalogEntry:
     #: canonical JSON so the entry stays hashable and the routing identity
     #: sees a change to it; `search_request_body` reads it back.
     search_request: str = ""
+    #: A declared Decisions endpoint's key header (`AUTH_HEADER_STYLES`).
+    auth_header: str = "bearer"
+    #: Questions one Decisions request may carry on this row's endpoint; 0: the dialect's own limit.
+    max_questions: int = 0
 
     # Whether the user's override stated any of this model's facts (a new
     # model, or a patch beyond `ANNOTATION_KEYS`). Artifacts label those
@@ -633,9 +653,9 @@ def _entry_from_table(
     if provider_kind not in PROVIDER_KINDS:
         raise ValueError(f"{where}: provider_kind must be one of {sorted(PROVIDER_KINDS)}")
     base_url = string("base_url").rstrip("/")
-    if provider_kind in (OPENAI_COMPAT_KIND, ANTHROPIC_KIND) and not base_url:
+    if provider_kind in (OPENAI_COMPAT_KIND, ANTHROPIC_KIND, DECISION_SYSTEMONE_KIND, DECISION_OPENAI_KIND) and not base_url:
         raise ValueError(f"{where}: base_url is required for provider_kind={provider_kind}")
-    if provider_kind in (GEMINI_KIND, LOCAL_AGENT_KIND, CONVERSATIONAL_KIND) and base_url:
+    if provider_kind in (GEMINI_KIND, LOCAL_AGENT_KIND, CONVERSATIONAL_KIND, DECISION_GEMINI_KIND) and base_url:
         raise ValueError(
             f"{where}: provider_kind={provider_kind} takes no base_url "
             "(the packaged transports own their endpoint)"
@@ -647,12 +667,20 @@ def _entry_from_table(
         raise ValueError(
             f"{where}: video_high_resolution_only = true requires supports_video = true"
         )
+    auth_header = string("auth_header").lower()
+    if auth_header and provider_kind not in (DECISION_SYSTEMONE_KIND, DECISION_OPENAI_KIND):
+        raise ValueError(f"{where}: auth_header is only for provider_kind decision_systemone / decision_openai")
+    if auth_header and auth_header not in AUTH_HEADER_STYLES:
+        raise ValueError(f"{where}: auth_header must be one of {list(AUTH_HEADER_STYLES)}")
+    max_questions = _typed(raw, "max_questions", (int,), where)
+    if max_questions is not None and (provider_kind not in DECISION_KINDS or max_questions < 1):
+        raise ValueError(f"{where}: max_questions is a whole number of at least 1, on a Decisions row only")
     # Custom HTTP media remains unsupported: the two text transports flatten
     # messages to plain strings, so a row claiming media on one of them would
     # pass capability filtering and then have its clip
     # silently dropped -- the exact silent degradation the design forbids.
     # Declare it here rather than trusting the writer to know.
-    if provider_kind in (OPENAI_COMPAT_KIND, ANTHROPIC_KIND):
+    if provider_kind in (OPENAI_COMPAT_KIND, ANTHROPIC_KIND, *DECISION_KINDS):
         for key, claimed in (("supports_audio", supports_audio), ("supports_video", supports_video)):
             if claimed:
                 raise ValueError(
@@ -698,17 +726,19 @@ def _entry_from_table(
     # Every model a search tool exists for is taken to be able to use it
     # (owner 2026-11-09); one that cannot says so. An OpenAI-compatible
     # endpoint has a tool only once its `search_request` says how to ask.
-    searchable = (
+    searchable = provider_kind not in DECISION_KINDS and (
         provider_tier in NATIVE_SEARCH_TOOLS
         or provider_kind == ANTHROPIC_KIND
         or bool(search_request)
     )
     supports_native_search = flag("supports_native_search", searchable)
+    if supports_native_search and provider_kind in DECISION_KINDS:
+        raise ValueError(f"{where}: a Decisions row cannot search (supports_native_search = false)")
     if supports_native_search and provider_kind == OPENAI_COMPAT_KIND and not search_request:
         raise ValueError(
             f"{where}: supports_native_search = true on provider_kind=openai_compat "
             "needs search_request, the request fields that turn this provider's "
-            "search on (docs/manual/custom-models.md)"
+            "search on (docs/manual/reference/routing-and-custom-models.md)"
         )
     return ModelCatalogEntry(
         fact_id=fact_id,
@@ -747,6 +777,8 @@ def _entry_from_table(
         note=string("note"),
         avoid=_parse_avoid(raw.get("avoid"), where),
         search_request=search_request,
+        auth_header=auth_header or "bearer",
+        max_questions=max_questions or 0,
         self_reported=self_reported,
         **quality_caps,
     )
@@ -938,6 +970,10 @@ def catalog_by_api_model_id(
 ) -> Dict[str, ModelCatalogEntry]:
     result: Dict[str, ModelCatalogEntry] = {}
     for entry in entries or default_model_catalog():
+        # A Decisions row may share its model id with a generative one (OpenAI's GPT-6 Luna and the Codex row):
+        # it is found only by tier or fact id.
+        if entry.provider_kind in DECISION_KINDS:
+            continue
         if entry.api_model_id not in result:
             result[entry.api_model_id] = entry
     return result

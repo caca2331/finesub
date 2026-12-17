@@ -30,7 +30,7 @@ THREE_PASS = "three-pass"
 #: with the judge on runs the separate judge before its windows.
 SINGLE_JUDGED = "single-judged"
 MODES = (SINGLE, THREE_PASS, SINGLE_JUDGED)
-# What each difficulty does about the passes (owner D1 and D2, `docs/llm_design_notes.md`「三个 pass 的决策记录」).
+# What each difficulty does about the passes (owner D1 and D2, `docs/ledgers/llm_design_notes.md`「三个 pass 的决策记录」).
 # Here rather than in `stages/three_pass.py` so that the speech pipeline reads the second without importing the
 # correction layer (`stages.default_diarize`).
 #: The difficulties that may run the three-pass split: the two for capable models.
@@ -62,7 +62,12 @@ class PassChoice:
     old ratio.
 
     ``correct_only``: the task only corrects, its source being Chinese (``source_language``, None where it could
-    not be told); False in a record written before the field, which translated (`three_pass.task_correct_only`)."""
+    not be told); False in a record written before the field, which translated (`three_pass.task_correct_only`).
+
+    ``side_tracks``: whether the task may use side tracks (`side_tracks.tracks.usable`: quality, translating), decided
+    when it starts. Its file is read every run -- it uses them when it may and the file is there -- so a resume
+    at another difficulty keeps the windows it delivered, while adding or removing the file redoes the windows
+    it changes (their input hash). False in a record written before the field."""
 
     mode: str
     proofread: bool
@@ -73,6 +78,7 @@ class PassChoice:
     correct_only: bool = False
     source_language: str | None = None
     inline_proofread: bool = False
+    side_tracks: bool = False
 
     @property
     def single_judged(self) -> bool:
@@ -82,7 +88,8 @@ class PassChoice:
         return {"mode": self.mode, "proofread": self.proofread, "reason": self.reason,
                 "speaker_judge": self.speaker_judge, "length_scale": self.length_scale,
                 "length_scale_source": self.length_source, "correct_only": self.correct_only,
-                "source_language": self.source_language, "inline_proofread": self.inline_proofread}
+                "source_language": self.source_language, "inline_proofread": self.inline_proofread,
+                "side_tracks": self.side_tracks}
 
 
 def recorded_choice(artifact_dir: str | Path | None) -> PassChoice | None:
@@ -104,7 +111,7 @@ def recorded_choice(artifact_dir: str | Path | None) -> PassChoice | None:
                       judge if judge in ("off", "text", "audio") else None,
                       scale, str(payload.get("length_scale_source") or "") if scale is not None else "",
                       payload.get("correct_only") is True, language if isinstance(language, str) else None,
-                      payload.get("inline_proofread") is True)
+                      payload.get("inline_proofread") is True, payload.get("side_tracks") is True)
 
 
 def started(artifact_dir: str | Path) -> bool:

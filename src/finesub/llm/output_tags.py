@@ -12,6 +12,8 @@ import json
 import re
 from typing import Any, Dict, List, Sequence
 
+from .validation_codes import coded
+
 
 CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
@@ -92,10 +94,19 @@ def find_top_level_tag_blocks(text: str, tag: str) -> List[str]:
     """
 
     body = text or ""
+    return [body[inner:inner_end].strip() for _start, _end, inner, inner_end in find_top_level_tag_spans(body, tag)]
+
+
+def find_top_level_tag_spans(text: str, tag: str) -> List[tuple[int, int, int, int]]:
+    """Where each block `find_top_level_tag_blocks` finds sits: (opening tag's start, closing tag's end, body start,
+    body end), for a caller that replaces whole blocks."""
+
+    body = text or ""
     want = tag.lower()
     stack: List[str] = []
     content_start: int | None = None
-    found: List[str] = []
+    block_start = 0
+    found: List[tuple[int, int, int, int]] = []
 
     tokens = list(_TAG_TOKEN_RE.finditer(body))
     closes_after: Dict[str, List[int]] = {}
@@ -118,7 +129,7 @@ def find_top_level_tag_blocks(text: str, tag: str) -> List[str]:
                 continue
             stack.pop()
             if name == want and content_start is not None:
-                found.append(body[content_start : match.start()].strip())
+                found.append((block_start, match.end(), content_start, match.start()))
                 content_start = None
             continue
 
@@ -131,7 +142,7 @@ def find_top_level_tag_blocks(text: str, tag: str) -> List[str]:
             continue
         stack.append(name)
         if name == want:
-            content_start = match.end()
+            block_start, content_start = match.start(), match.end()
 
     return found
 
@@ -206,7 +217,7 @@ def missing_top_level_tags(text: str, tags: List[str]) -> List[str]:
     errors: List[str] = []
     for tag in tags:
         if not find_top_level_tag_blocks(text, tag):
-            errors.append(f"<{tag}> missing at top level (nested or absent)")
+            errors.append(coded("missing_block", f"<{tag}> missing at top level (nested or absent)"))
     return errors
 
 

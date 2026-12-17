@@ -94,11 +94,18 @@ _METADATA_SUFFIX = "-metadata.json"
 #: confidence marks and cuts need the evidence sidecar, which is removable; and
 #: the products after it count its lines. They exist only when `--diarize` (and,
 #: for the verdicts, the LLM speaker judge) ran; absent files are not copied.
+#:
+#: `-side-tracks.json` is the user's own input (`--side-track`, the main package's `llm/side_tracks/tracks.py`) put
+#: beside the stable: the task reads it on every run, and deleting it would change what a rerun is shown.
+#: `-chat-condensed.json` is what condensation kept of its chat (`llm/side_tracks/condense.py`): a model's picks, so
+#: like the judge's verdicts another run gives other ones, and the windows already corrected were shown these.
 #: `-joint-voices.json` (a cloud task's labels compared by voice) gates the
 #: judge's merges: made again on other hardware, or once a model that was
 #: missing is back, a pair near the floor may land on the other side.
 RECORD_SUFFIXES = (
     "-stable.json",
+    "-side-tracks.json",
+    "-chat-condensed.json",
     "-annotated.csv",
     "-diar.json",
     "-diar-rows.json",

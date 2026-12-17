@@ -26,7 +26,7 @@ invisible if it had:
 * **the operating point** -- gate 3's fixed FPR is the current segmenter's own
   mis-cut rate. Reading it off the evaluation data instead (a Youden point on
   the baseline) makes the gate a function of the thing being tested.
-* **the model pin** -- every number in `bench-baselines.md` 第十九节 is about one
+* **the model pin** -- every number in `docs/experiments/bench-baselines.md` 第十九节 is about one
   revision and two digests.
 """
 

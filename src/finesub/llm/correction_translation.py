@@ -83,7 +83,9 @@ from .routing.capabilities import (
     correction_planning_limits,
     validate_profile_capabilities,
 )
+from .side_tracks import condense as chat_condense, tracks as side_tracks
 from .prompts import ContextPack
+from .side_tracks.tracks import SideTracks
 from .prompt_constants import Thresholds
 from .length_tier import task_length_scale
 from .prompt_artifacts import build_prompt_artifacts, write_prompt_artifacts
@@ -92,11 +94,13 @@ from .research import (
     load_research_context,
     planning_metadata,
     research_reuse_key,
+    research_side_tracks_hash,
     run_research_stage,
 )
 from finesub.subtitles.postprocess import (
     SUPPORTED_POSTPROCESS_PROFILES,
     postprocess_srt_file,
+    warn_squeezed_tail,
 )
 from .stages.correction import (
     execute_correction_windows,
@@ -173,6 +177,15 @@ def _load_reusable_research_context(
                 impact="重跑 research",
             )
             return None
+        if saved_planning.get("side_tracks_hash", "") != expected_planning.get("side_tracks_hash", ""):
+            # Audit-only (`research.RESEARCH_REUSE_AUDIT_ONLY`): the notes stand, the windows read the tracks.
+            current_reporter().warning(
+                "research-side-tracks-changed",
+                f"{context_path.name} 准备时读的媒体旁轨与现在的不同（之后加上、换掉或删掉了）",
+                impact="准备任务的笔记照旧用；纠错窗口照样读现在的旁轨",
+                action=f"要准备任务读现在的旁轨，删掉 {context_path.name} 和它的分块文件"
+                       f"（{context_path.stem}-cNN{context_path.suffix}）再续跑",
+            )
         return load_research_context(context_path)
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         backup = backup_unrecoverable_json(context_path)
@@ -405,6 +418,25 @@ def _apply_auto_style(
             artifact_dir, kind="style_selection", task_id=task_id, payload=choice.to_dict()
         )
     return selection.resolved(choice.names, rev=render_rev), False
+
+
+def _media_switch(tracks: SideTracks | None, root: Path, selection: StyleSelection, window_picks: bool,
+                  context_path: Path, artifact_dir: Path) -> Callable[[], bool] | None:
+    """Whether the task's style hides the background media's lines (`side_tracks.media_lines_hidden`), asked as
+    the products are written: a fast window that picks the style has recorded its pick by then. None for a task
+    without side ``tracks``."""
+
+    if tracks is None:
+        return None
+
+    def hidden() -> bool:
+        names = selection.names
+        if window_picks:
+            choice = _recorded_style_choice(context_path=context_path, artifact_dir=artifact_dir)
+            names = choice.names if choice is not None else ()
+        return side_tracks.media_lines_hidden(root, names)
+
+    return hidden
 
 
 def _settle_style(
@@ -857,6 +889,7 @@ def _finished_output(
         audio_end=recorded_audio_end(request.stable_json),
         keys=_finished_keys(request.stable_json, out, translated),
     )
+    warn_squeezed_tail(report, where=out)
     raw = out.with_name(f"{out.stem}-raw.srt")
     append_task_artifact(
         artifact_dir,
@@ -874,12 +907,13 @@ def _finished_output(
 
 def _finished_keys(stable_json: Path, out: Path, translated: Path) -> list[str | None] | None:
     """The group keys of `translated`'s cues when the final SRT is finished from disk: each `-annotated.csv`
-    row's `position` (its source ids, one row per cue) names its first product line, whose group key the
-    run that wrote the rows keyed it by (`run.product_keys`); a row with an empty translation is no cue
+    row's `position` (its source ids, one row per cue) names its product lines, keyed as the run that wrote the
+    rows keyed them (`line_groups.joined_key`, as `run.product_keys`); a row with an empty translation is no cue
     (`run._write_products`). None when no product line has one; None with a warning -- the cues are then kept
     apart as if one person spoke them all -- when the rows do not match."""
     from .chunking import load_product_segments
-    from .output_protocol import KIND_SUB, split_annotated_row
+    from .output_protocol import SUBTITLE_KINDS, split_annotated_row, subtitle_rows_on_disk
+    from finesub.subtitles import line_groups
     from finesub.subtitles.model import parse_srt
 
     try:
@@ -890,21 +924,23 @@ def _finished_keys(stable_json: Path, out: Path, translated: Path) -> list[str |
         return None
     annotated = out.with_name(f"{out.stem}-annotated.csv")
     try:
-        rows = [row for row in (split_annotated_row(line) for line in annotated.read_text(encoding="utf-8").splitlines()
-                                if line.strip() and not line.startswith("#"))
-                if row is None or row.translation.strip()]
+        every = [split_annotated_row(line) for line in annotated.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith("#")]
         cues = len(parse_srt(translated.read_text(encoding="utf-8")))
     except (OSError, ValueError) as error:
         rows, cues, problem = [], 0, str(error)
     else:
-        problem = None if len(rows) == cues else f"{len(rows)} 行对 {cues} 条字幕"
+        # whether the style hid `media` rows is read off the two files, not the style (`subtitle_rows_on_disk`)
+        rows = subtitle_rows_on_disk(every, cues) or []
+        problem = None if len(rows) == cues else f"{len(every)} 行对 {cues} 条字幕"
     keys: list[str | None] = []
     for row in rows if problem is None else ():
-        first = row.position.split(",")[0].strip() if row is not None else ""
-        if row is None or (row.kind == KIND_SUB and first not in key_by_id):
-            problem = f"有一行认不出（{first or '格式不对'}）"
+        named = [key.strip() for key in row.position.split(",")] if row is not None else [""]
+        if row is None or (row.kind in SUBTITLE_KINDS and named[0] not in key_by_id):
+            problem = f"有一行认不出（{named[0] or '格式不对'}）"
             break
-        keys.append(key_by_id[first] if row.kind == KIND_SUB else None)
+        keys.append(line_groups.joined_key([key_by_id.get(key) for key in named])
+                    if row.kind in SUBTITLE_KINDS else None)
     if problem is not None:
         current_reporter().warning(
             "final-srt-keys", f"{annotated.name} 与 {translated.name} 对不上：{problem}",
@@ -991,9 +1027,10 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
     # on one pass, bar those the ledger replays (`pass2_plan`): the dry run shows that prompt.
     cell_grouped = grouped and three_pass.grouped_prompts(profile)
 
-    # Shared across planning, research and the windows: the sha cache makes
-    # repeated countTokens calls over identical window texts free.
+    # Shared by condensation, planning, research and the windows: its sha cache makes repeated counts free.
     token_counter = default_token_counter()
+    given_tracks = _task_side_tracks(request, choice)
+    tracks = _condensed_side_tracks(request, given_tracks, token_counter, artifact_dir=artifact_dir, task_id=task_id)
     try:
         fast_decision = decide_fast_mode(
             stable_json=request.stable_json,
@@ -1012,7 +1049,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
             max_window_subtitle_tokens=request.max_window_subtitle_tokens,
             style_catalog=offered_catalog.render(),
             # D3: a fast task runs its pass 3 as one window too, so that window has to fit.
-            proofread_limits=_proofread_limits(profile) if choice.proofread else None,
+            proofread_limits=_proofread_limits(profile) if choice.proofread else None, side_tracks=tracks,
         )
     except ValueError as exc:
         raise CorrectionRequestError(str(exc)) from exc
@@ -1046,16 +1083,16 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
             max_window_subtitle_tokens=request.max_window_subtitle_tokens,
             speakers=request.speaker_judge != "off",
             grouped=cell_grouped, tracked=choice.single_judged,
-            source_language=language or "",
+            source_language=language or "", side_tracks=tracks,
         )
-        artifacts["fast_decision"] = fast_decision.to_metadata()
+        artifacts.update(_chat_condense_preview(request, given_tracks), fast_decision=fast_decision.to_metadata())
         artifacts["correction_mode"] = _previewed_mode(
             replace(choice, length_scale=previewed_scale.value, length_source=previewed_scale.source), shape,
             grouped=grouped, cell_grouped=cell_grouped,
         )
         if (request.speaker_judge != "off" or shape is not None) and not choice.single_judged:
             artifacts.update(_preview_judge(request, fast_decision, token_counter, knowledge_root=root if reads else None,
-                                            shape=shape))
+                                            shape=shape, side_tracks=tracks))
         request.on_plan(artifacts)
     if request.mode == "plan":
         return outcome
@@ -1105,6 +1142,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
                     max_window_subtitle_tokens=request.max_window_subtitle_tokens,
                     limits=correction_planning_limits(profile),
                     test_profile=request.test_profile,
+                    side_tracks_hash=research_side_tracks_hash(tracks),
                 ),
             )
         outcome.research_reused = context_pack is not None
@@ -1123,7 +1161,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
                 profile=profile,
                 collect_task_feedback=feedback,
                 resume=request.resume,
-                max_window_subtitle_tokens=request.max_window_subtitle_tokens,
+                max_window_subtitle_tokens=request.max_window_subtitle_tokens, side_tracks=tracks,
                 runner_kwargs={
                     **({"style_catalog": offered_catalog, "extra_style": request.extra_style} if offered_catalog else {}),
                     # The judge's cast candidates: asked only when it will run (owner 2026-10-09).
@@ -1165,7 +1203,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         resume=request.resume,
         profile=profile,
         max_window_subtitle_tokens=request.max_window_subtitle_tokens,
-        windows_override=fast_kwargs.pop("windows_override", None),
+        windows_override=fast_kwargs.pop("windows_override", None), side_tracks=tracks,
     )
     correction_plan, grouping = _judge_and_group(
         request, correction_plan, context_pack, choice=choice, shape=shape, artifact_dir=artifact_dir,
@@ -1177,8 +1215,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         output_path=out,
         context_pack=context_pack,
         audio_label=audio_label,
-        audio_path=request.audio_path,
-        video_path=request.video_path,
+        audio_path=request.audio_path, video_path=request.video_path,
         test_profile=request.test_profile,
         max_retries_per_window=request.max_retries_per_window,
         max_replacements_per_window=request.max_replacements_per_window,
@@ -1190,8 +1227,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         style_block="" if window_picks else render_style_block(
             root, style_selection.names, rev=style_selection.rev, correct_only=profile.correct_only),
         knowledge_enabled=reads,
-        task_artifact_dir=artifact_dir,
-        task_id=task_id,
+        task_artifact_dir=artifact_dir, task_id=task_id,
         task_update_feedback=feedback,
         token_counter=token_counter,
         resume=request.resume,
@@ -1201,8 +1237,10 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         grouping=grouping,
         proofread=choice.proofread,
         proofread_title=_material_title(request, out),
-        glossaries=_task_glossaries(root if reads else None, request.extra_info, outcome.research_context, language),
+        glossaries=_task_glossaries(root if reads else None, request.extra_info, outcome.research_context, language,
+                                    correct_only=profile.correct_only),
         single_judged=choice.single_judged, inline_proofread=choice.inline_proofread,
+        media_lines_hidden=_media_switch(tracks, root, style_selection, window_picks, context_path, artifact_dir),
         **fast_kwargs,
     )
     outcome.result = Path(result)
@@ -1300,7 +1338,7 @@ def _finished_shape(request: CorrectionRequest, artifact_dir: Path | None) -> st
 
 
 def _judge_safely(request: CorrectionRequest, windows: Any, context_pack: Any, *, artifact_dir: Path, task_id: str,
-                  knowledge_root: Any, fallback_title: str, shape: str | None = None) -> None:
+                  knowledge_root: Any, fallback_title: str, shape: str | None = None, merge_step: bool = True) -> None:
     """The judge is an optional step: whatever goes wrong in it is a warning, never the correction's failure."""
 
     from .stages.speaker_judge.task import judge_task
@@ -1308,7 +1346,8 @@ def _judge_safely(request: CorrectionRequest, windows: Any, context_pack: Any, *
     try:
         judge_task(request, windows, context_pack, client=RoleClient(test_profile=request.test_profile),
                    artifact_dir=artifact_dir, task_id=task_id, knowledge_root=knowledge_root,
-                   fallback_title=fallback_title, warn=_judge_warning, counter=default_token_counter(), shape=shape)
+                   fallback_title=fallback_title, warn=_judge_warning, counter=default_token_counter(), shape=shape,
+                   merge_step=merge_step)
     except Exception as error:  # noqa: BLE001 - see the docstring
         _judge_warning(f"说话人裁判没跑完（{type(error).__name__}: {error}），没判的行保留原有的标签；纠错照常进行")
 
@@ -1477,7 +1516,8 @@ def _judge_finished_task(
     written), and only the `-annotated.csv` `spk` column is rendered again -- the correction itself is
     never re-run. A task that ran three passes is judged with pass 1's shape section, so its sidecar
     stays a pass 1's; the lines are not grouped again and passes 2 and 3 do not run (to regroup, delete
-    the products)."""
+    the products). Nor does the merge step run: the products keep the lines they were written on, so the units
+    judged now merge and cut nothing, as the units judged before the step."""
 
     context_pack = None
     if context_path is not None and context_path.exists():
@@ -1490,20 +1530,103 @@ def _judge_finished_task(
             stable_json=request.stable_json, task_artifact_dir=artifact_dir, test_profile=request.test_profile,
             audio_path=request.audio_path, video_path=request.video_path, token_counter=default_token_counter(),
             resume=True, profile=request.profile, max_window_subtitle_tokens=request.max_window_subtitle_tokens,
-            persist=False,
+            persist=False, side_tracks=_condensed_side_tracks(
+                request, _task_side_tracks(request, three_pass.recorded_choice(artifact_dir))),
         ).windows
     except Exception as error:  # noqa: BLE001 - the judge is optional: its windows failing is a warning too
         _judge_warning(f"说话人裁判没跑（排窗失败：{type(error).__name__}: {error}），行保留原有的标签；成品不变")
         return
     _judge_safely(request, windows, context_pack, artifact_dir=artifact_dir, task_id=task_id,
                   knowledge_root=knowledge_root, fallback_title=_judge_title(request, out),
-                  shape=_finished_shape(request, artifact_dir))
+                  shape=_finished_shape(request, artifact_dir), merge_step=False)
     if not refresh_annotated_speakers(stable_json=request.stable_json, output_path=out):
         _judge_warning(f"{out.stem}-annotated.csv 不在，裁判结果只进了 sidecar 与分轨导出")
 
 
+def _task_side_tracks(request: CorrectionRequest, choice: Any) -> SideTracks | None:
+    """The side tracks the task's windows carry: its file, when its recorded choice may use them (`PassChoice`).
+    A file the task may not use is said once; one that does not read stops the task, and so does a track whose sound
+    is in the recording (`present`) in a task without speaker labels or without the speaker judge: the judge reads
+    the tracks and marks the media's own lines, which is all the correction writes `media` on (`chunking.judges_media`;
+    owner 2026-11-13). A file the request names (`--side-track`) becomes the task's own, beside the stable, in a task
+    that may use it; a plan reads it where it is, and neither writes anything."""
+    path = side_tracks.path_beside(request.stable_json)
+    given = Path(request.side_track) if request.side_track is not None else None
+    if choice is None or not choice.side_tracks:
+        if given is not None or path.exists():
+            current_reporter().warning(
+                "side-tracks-unused", f"旁轨 {(given or path).name} 这个任务不用：旁轨只在 quality 档的翻译任务里用，"
+                "按任务开工时记下的定", impact="纠错不看旁轨", action="要用就在 quality 档以 --no-resume 重开任务")
+        return None
+    try:
+        if given is not None and request.mode == "plan":
+            path = given
+        elif given is not None:
+            side_tracks.install(given, request.stable_json)
+    except side_tracks.SideTrackError as exc:
+        raise CorrectionRequestError(f"旁轨用不了：{exc}") from exc
+    if not path.exists():
+        return None
+    try:
+        tracks = side_tracks.load(path)
+    except side_tracks.SideTrackError as exc:
+        raise CorrectionRequestError(f"旁轨读不了：{exc}") from exc
+    if tracks.media_heard:
+        from finesub.speech.diarization.product import read_product
+
+        if read_product(request.stable_json, warn=lambda _message: None).speakers() is None:
+            raise CorrectionRequestError(
+                f"旁轨 {path.name} 里有录音里有声音的轨（audio = present 或 partial），但任务没有说话人标签：说话人裁判分不出哪些行是"
+                "媒体本身的台词。转写时开说话人分离（--diarize judge-text 或 judge-audio），再以 --no-resume 重开任务")
+        if request.speaker_judge == "off":
+            raise CorrectionRequestError(
+                f"旁轨 {path.name} 里有录音里有声音的轨（audio = present 或 partial），要说话人裁判逐行判出媒体本身的台词："
+                "加 --speaker-judge text 或 audio")
+    return tracks
+
+
+def _condensed_side_tracks(request: CorrectionRequest, tracks: SideTracks | None, counter: Any = None, *,
+                           artifact_dir: Path | None = None, task_id: str = "") -> SideTracks | None:
+    """``tracks`` with their chat condensed (`chat_condense`): before a task that calls models goes on (``counter``
+    given and not a plan), condensation runs, from the task's record where it has one; otherwise the record is read
+    as it is -- where it is not complete, the literal match worked out now."""
+    if not chat_condense.has_chat(tracks):
+        return tracks
+    assert tracks is not None
+    lines = chat_condense.stable_lines(request.stable_json)
+    if counter is None or request.mode == "plan":
+        return chat_condense.condensed(tracks, lines, chat_condense.read_record(request.stable_json))
+    try:
+        record = chat_condense.run(
+            tracks, lines, stable_json=request.stable_json, mode=str(request.chat_condense or chat_condense.MODE_AUTO),
+            client=lambda: RoleClient(test_profile=request.test_profile), counter=counter, artifact_dir=artifact_dir,
+            task_id=task_id)
+    except chat_condense.ChatCondenseError as exc:
+        raise CorrectionRequestError(str(exc)) from exc
+    return chat_condense.condensed(tracks, lines, record)
+
+
+def _chat_condense_preview(request: CorrectionRequest, tracks: SideTracks | None) -> Dict[str, Any]:
+    """What a dry run says of the chat: where the previewed windows' comments come from, and the first bucket's
+    request on each model route (`chat-condense-0001.json`). Nothing is asked and nothing is written to the task."""
+    if not chat_condense.has_chat(tracks):
+        return {}
+    assert tracks is not None
+    record = chat_condense.read_record(request.stable_json)
+    if record is not None and record.complete:
+        source = f"the task's record ({chat_condense.path_beside(request.stable_json).name}, route {record.route})"
+    else:
+        source = "the literal match, worked out now"
+        current_reporter().note(
+            "chat-condense-preview", "预览的纠错 prompt 里的弹幕是按字面匹配现算的；真跑时先按 --chat-condense 浓缩，"
+            "走模型的话留下的弹幕会不同")
+    return {"chat_condense": {"comments_from": source, "mode": request.chat_condense},
+            "chat_condense_request": chat_condense.first_request(tracks, chat_condense.stable_lines(request.stable_json))}
+
+
 def _preview_judge(request: CorrectionRequest, fast_decision: FastDecision, counter: Any, *,
-                   knowledge_root: Any, shape: str | None = None) -> Dict[str, Any]:
+                   knowledge_root: Any, shape: str | None = None,
+                   side_tracks: SideTracks | None = None) -> Dict[str, Any]:
     """The dry run's judge prompts. Its windows nest in the plan this dry run computes itself, never
     written to the plan file -- a later real run must not take a dry run's plan as its own."""
 
@@ -1518,7 +1641,7 @@ def _preview_judge(request: CorrectionRequest, fast_decision: FastDecision, coun
             context_tokens=WINDOW_PLANNING_CONTEXT_RESERVE_TOKENS,
             audio_duration=probe_audio_duration(request.audio_path) if request.audio_path else None,
             profile=request.profile, max_window_subtitle_tokens=request.max_window_subtitle_tokens,
-            limits=correction_planning_limits(request.profile),
+            limits=correction_planning_limits(request.profile), side_tracks=side_tracks,
         )
     out = Path(request.output_path) if request.output_path else None
     return preview_task(request, windows, knowledge_root=knowledge_root, fallback_title=_judge_title(request, out),
@@ -1638,11 +1761,13 @@ def _seed_transfer_from_context(context_path: Path, fast_kwargs: dict) -> None:
 
 
 def _task_glossaries(knowledge_root: str | Path | None, notes: str, context_path: Path | None,
-                     language: str | None) -> GlossaryPick | None:
+                     language: str | None, *, correct_only: bool = False) -> GlossaryPick | None:
     """The task's game glossaries: those its preparation task picked (pinned in ``context_path``), or with no
-    preparation task, those the notes name. ``knowledge_root`` is None when the task does not read the store."""
+    preparation task, those the notes name. ``knowledge_root`` is None when the task does not read the store.
+    A correct-only task gets none (owner 2026-12-07): the block is written for translation -- a pick an older
+    preparation task pinned included."""
 
-    if knowledge_root is None:
+    if knowledge_root is None or correct_only:
         return None
     if context_path is None:
         picks = glossary_store.selection(knowledge_root, notes, ())
@@ -1710,7 +1835,7 @@ def parse_args() -> argparse.Namespace:
             "serial (default) keeps the chained inter-window context (advice "
             "ledger, entry transfer chain); parallel gives it up and "
             "dispatches correction windows concurrently for wall-clock "
-            "(docs/llm_harness_behavior.md)."
+            "(docs/llm_harness_behavior/concurrency-and-slots.md)."
         ),
     )
     parser.add_argument(
@@ -1720,7 +1845,7 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Concurrency cap for --continuity parallel (default: the active "
             "preset's parallel_windows, else 1 -- a preference, not a "
-            "calibrated constant; see docs/manual/agent.md)."
+            "calibrated constant; see docs/manual/reference/agent-and-runtime.md)."
         ),
     )
     parser.add_argument(
@@ -1752,6 +1877,19 @@ def parse_args() -> argparse.Namespace:
             "mono-16k AAC clip (segment span plus padding) instead of the whole file."
         ),
     )
+    parser.add_argument(
+        "--side-track",
+        help=(
+            "Side-track file (旁轨: subtitles of the media the streamer watches, on the recording's timeline; "
+            "build one with `python -m finesub.llm.side_tracks add`). Used at the quality difficulty when "
+            "translating; kept beside the stable JSON as the task's own."
+        ),
+    )
+    parser.add_argument("--chat-condense", choices=chat_condense.MODES, help=(
+        "How a side track's chat (弹幕) is condensed before the windows are cut, each minute keeping the comments most "
+        "useful to the correction: decisions (a Decisions model scores each), llm (a general model lists the useful "
+        "ones), literal (no model: matched to what the streamer then says), auto (default, else [llm] chat_condense: "
+        "decisions when such a model is usable, else llm when one is))."))
     parser.add_argument(
         "--video",
         help=(
@@ -2014,7 +2152,8 @@ def _main() -> int:
                 {
                     key: value
                     for key, value in artifacts.items()
-                    if key not in {"research_messages", "correction_messages", "speaker_judge_messages"}
+                    if key not in {"research_messages", "correction_messages", "speaker_judge_messages",
+                                   "chat_condense_request"}
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -2031,6 +2170,8 @@ def _main() -> int:
         "output_path": path(args.output),
         "audio_path": path(args.audio),
         "video_path": path(args.video),
+        "side_track": path(args.side_track),
+        "chat_condense": args.chat_condense,
         "fast": args.fast,
         "extra_info": _load_extra_info(args) or None,
         "extra_style": args.extra_style,
@@ -2072,14 +2213,39 @@ def _main() -> int:
         on_plan=show_plan,
         **{name: value for name, value in given.items() if value is not None},
     )
+    from finesub import telemetry as usage_telemetry
+
+    # A dry-run plan is not usage: nothing is collected for it (`finesub.telemetry`).
+    telemetry_run = usage_telemetry.begin("correct") if request.mode != "plan" else None
     try:
         outcome = run_correction_task(request)
     except CorrectionRequestError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    except BaseException as exc:
+        _report_usage(telemetry_run, request, None, exc)
+        raise
+    _report_usage(telemetry_run, request, outcome.artifact_dir, None)
     for line in _outcome_lines(outcome, request):
         print(line)
     return 0
+
+
+def _report_usage(run: Any, request: CorrectionRequest, artifact_dir: Path | None,
+                  error: BaseException | None) -> None:
+    if run is None or not run.active:
+        return
+    from finesub.telemetry.record import llm_task
+
+    def build() -> dict:
+        directory = artifact_dir if artifact_dir is not None else _task_artifact_dir(request)
+        status = "done" if error is None else ("interrupted" if isinstance(error, KeyboardInterrupt) else "failed")
+        return llm_task(directory, since=run.started, status=status, error=error, stable_json=request.stable_json,
+                        options={"test_profile": True} if request.test_profile else None,
+                        elapsed_sec=time.monotonic() - run.started_monotonic)
+
+    run.report(build)
+    run.finish()
 
 
 def _outcome_lines(outcome: CorrectionOutcome, request: CorrectionRequest) -> list[str]:

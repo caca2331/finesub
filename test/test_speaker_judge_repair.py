@@ -169,6 +169,7 @@ def test_the_judge_validator_accepts_what_the_harness_reads_and_asks_a_patch_of_
     refused = validate(whole(row(1), BROKEN, row(3), row(4)), {})
     assert refused.status == "repairable" and "row is not JSON" in refused.errors[0]
     assert "要重写的行：q2。" in refused.metadata["repair_instruction"] and refused.metadata["rows_to_fix"] == BROKEN
+    assert refused.metadata["patch_repair"] is True, "a session text refused so is a rejected answer (docs §4)"
     blind = validate("（想了很久）", {})
     assert blind.status == "repairable" and blind.metadata == {}, "nothing usable: the whole answer again"
 
@@ -471,7 +472,9 @@ def test_a_tool_session_gets_the_patch_instruction_at_submit_and_its_patch_is_me
     agent = ToolAgent([whole(row(1), row(2), row(3)), patch(row(4))])
     report = run(stable, agent_client(agent, tmp_path, "local-claude-sonnet"), tmp_path, cut=((1, 4),))
     rejected, accepted = submits(agent)
-    assert rejected["status"] == "repairable" and rejected["validation_errors"] == ["reply misses 1 of 4 rows: q4"]
+    # the instruction lists the errors, so they are not sent beside it as well
+    assert rejected["status"] == "repairable" and "validation_errors" not in rejected
+    assert "- reply misses 1 of 4 rows: q4" in rejected["repair_instruction"]
     assert "要重写的行：q4。" in rejected["repair_instruction"] and accepted["status"] == "accepted"
     assert report.judged == 1 and len(agent.calls) == 1, "repaired inside the one call"
     assert jd.read_judgments(stable).moved == {"2": 1, "4": 1}

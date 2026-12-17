@@ -22,9 +22,9 @@ $reminder_tail
 $preceding_context_csv
 </preceding_context>
 
-$overlap_candidates_block本窗口待处理 ASR：
+$side_tracks_input_block$overlap_candidates_block本窗口待处理 ASR：
 <asr_result>
 $current_asr_csv
 </asr_result>
 
-最后提醒（读完以上全部输入后）：$style_pick_reminder本窗口共有 **$current_asr_row_count 条输入字幕**。交付终稿时先写 `<decisions>`（不超过 8 行结论，重交被退回的输出时先列这一轮要改的问题），再写 `<translated>` 完整终稿；translated 第一行必须是完整 $output_column_count 列 header。$merge_reminder不能因为输出长而省略、缩写或用省略号替代任何必需 header 或字幕行：translated 必须给出完整终稿，覆盖本窗每个源（高度疑似幻觉以 `discard|<源序号>` 显式丢弃），并严格保持标签、header、$output_column_count 列字段与顺序；「(此处省略…)」「(内容已生成…)」一类占位说明等同于空输出，整窗作废。每个字幕行首列 type 必须写 `sub`，不要留空。$trailing_blocks_reminder不要输出其他文字。
+最后提醒（读完以上全部输入后）：$style_pick_reminder本窗口共有 **$current_asr_row_count 条输入字幕**。交付终稿时先写 `<decisions>`（不超过 8 行结论，重交被退回的输出时先列这一轮要改的问题），再写 `<translated>` 完整终稿；translated 第一行必须是完整 $output_column_count 列 header。$merge_reminder不能因为输出长而省略、缩写或用省略号替代任何必需 header 或字幕行：translated 必须给出完整终稿，覆盖本窗每个源（高度疑似幻觉以 `discard|<源序号>` 显式丢弃），并严格保持标签、header、$output_column_count 列字段与顺序；「(此处省略…)」「(内容已生成…)」一类占位说明等同于空输出，整窗作废。每个字幕行首列 type 必须写 `sub`$media_type_reminder，不要留空。$trailing_blocks_reminder不要输出其他文字。

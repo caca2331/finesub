@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -86,7 +87,7 @@ def test_the_platform_message_does_not_date_itself_on_wheel_availability(
     monkeypatch.setattr(shell_module.sys, "platform", "linux")
     message = shell_module._unsupported_platform_message()
 
-    assert not any(word in message for word in ("rocm", "cu128", "released", "尚未"))
+    assert not any(word in message for word in ("rocm", "cu12", "cu13", "released", "尚未"))
 
 
 def test_only_the_output_flag_is_the_shells_business(tmp_path: Path) -> None:
@@ -144,6 +145,40 @@ def test_agent_clean_uses_the_shell_python_without_provisioning(
     assert kwargs["env"]["FINESUB_AGENT_CAPSULE_ROOT"] == str(
         shell.paths.agent_capsules
     )
+
+
+def test_telemetry_runs_on_the_shell_python_and_points_at_this_install(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`finesub telemetry off` must work with no runtime and must not install one.
+
+    And it must read and write this install's files: under a custom
+    FINESUB_HOME the module cannot infer the telemetry directory or the
+    config by itself, so the shell hands both down.
+    """
+
+    shell = _shell(tmp_path)
+    shell.paths.user_data.mkdir(parents=True, exist_ok=True)
+    (shell.paths.user_data / "config.toml").write_text("", encoding="utf-8")
+    monkeypatch.delenv("FINESUB_TELEMETRY_DIR", raising=False)
+    monkeypatch.delenv("FINESUB_CONFIG_FILE", raising=False)
+    calls: list[tuple[list[str], dict]] = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(shell_module.subprocess, "run", run)
+    monkeypatch.setattr(
+        shell, "ensure_ready", lambda **_: pytest.fail("telemetry must not provision the runtime")
+    )
+
+    assert shell.dispatch(["telemetry", "off"]) == 0
+    command, kwargs = calls[0]
+    assert command == [sys.executable, "-m", "finesub.telemetry", "off"]
+    assert kwargs["env"]["FINESUB_TELEMETRY_DIR"] == str(shell.paths.user_data / "telemetry")
+    assert kwargs["env"]["FINESUB_CONFIG_FILE"] == str(shell.paths.user_data / "config.toml")
+    assert str(shell.runtime.app_source) in kwargs["env"]["PYTHONPATH"]
 
 
 def test_uninstall_refuses_while_an_agent_activity_lease_is_live(
@@ -255,6 +290,25 @@ def test_a_rerun_of_the_same_source_continues_the_same_task(
     assert "Continuing task" in capsys.readouterr().err
 
 
+def test_a_continued_task_is_found_by_its_input_and_keeps_its_output_name(tmp_path: Path) -> None:
+    """The two fields a later run reads back from a record that holds nothing else it was not given:
+    ``request.input`` finds the task (`task_index._same_source`), ``request.output`` keeps its file names
+    (`_task_stem`) when the rerun does not repeat `--name`."""
+
+    from finesub_bootstrap import task_index
+
+    source = tmp_path / "clip.wav"
+    source.write_bytes(b"audio")
+    shell = _recording_shell(tmp_path)
+    shell.dispatch([str(source), "--name", "chosen"])
+    shell.dispatch([str(source)])
+
+    assert len(_task_dirs(shell)) == 1
+    request = task_index.read(shell._index_path(), shell.paths.tasks)[-1]["request"]
+    assert set(request) == {"input", "output", "resolved_switches"}
+    assert request["input"] == str(source.resolve()) and Path(request["output"]).stem == "chosen"
+
+
 def test_continuing_an_old_task_says_how_old_its_work_is(
     tmp_path: Path, capsys
 ) -> None:
@@ -337,7 +391,7 @@ def test_continuing_a_task_drops_switches_this_run_did_not_give(
     # must go rather than survive as if this run had used them.
     assert "llm_media" not in request["request"]
     assert "knowledge" not in request["request"]
-    assert request["request"]["device"] == "cuda"
+    assert "device" not in request["request"]
     assert request["request"]["language"] == "ja"
     assert request["created_at"] == 1.0, "a continued task was created once"
 
@@ -380,7 +434,7 @@ def test_cli_history_preserves_every_setting_a_retry_would_replay(
             "--model",
             "medium",
             "--device",
-            "cpu",
+            "CPU",  # the backend takes any case; the record says what it means
             "--language",
             "ja",
             "--gpu-tier",
@@ -454,7 +508,8 @@ def test_omitted_llm_switches_are_left_out_and_the_record_points_at_what_ran(
     """An unset LLM switch is the active preset's to fill, which this package
     cannot read; recording a mirrored default would name a value the run may
     not have used (owner 2026-09-30). The record points at the correction
-    task's own account instead, and the other settings keep their defaults."""
+    task's own account instead. The other settings are left out the same way
+    when not typed: only the source and the output have readers."""
 
     from finesub_bootstrap import task_index
 
@@ -468,7 +523,7 @@ def test_omitted_llm_switches_are_left_out_and_the_record_points_at_what_ran(
     for key in ("llm_media", "llm_retrieval", "llm_difficulty", "llm_continuity", "knowledge"):
         assert key not in body
     assert body["resolved_switches"] == str((tmp_path / "art" / "resolved-switches.json").resolve())
-    assert body["llm_fast"] == "auto"
+    assert set(body) == {"input", "output", "resolved_switches"}
 
 
 def test_an_efficiency_run_records_only_the_switch_it_was_given(
@@ -535,7 +590,7 @@ def test_explicit_output_ignores_an_invalid_name_and_records_no_name(
 
     entry = task_index.read(shell._index_path(), shell.paths.tasks)[-1]
     assert entry["request"]["output"] == str(output.resolve())
-    assert entry["request"]["name"] == ""
+    assert "name" not in entry["request"]
 
 
 def _mark_running(shell) -> None:
@@ -1060,6 +1115,32 @@ def test_a_system_tool_is_reported_as_ready_without_downloading(
     assert "system" in shell._tool_report("ffmpeg", "")
 
 
+@pytest.mark.skipif(os.name != "nt", reason="ensure_ready provisions Windows only")
+def test_a_ready_ffmpeg_still_gets_its_old_versions_cleared(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # An old copy that was still running when the upgrade switched versions
+    # goes on a later run, not at the next version bump.
+    shell = _manifest_shell(tmp_path, monkeypatch)
+    monkeypatch.setattr(shell, "settle_big_data_location", lambda: None)
+    monkeypatch.setattr(shell_module, "ensure_store", lambda *a, **k: None)
+    spec = shell.resources.resources["ffmpeg"]
+    root = shell.paths.runtime / "ffmpeg"
+    for version in (spec.version, "n9.1-latest"):
+        for required in spec.required_files:
+            (root / version / required).parent.mkdir(parents=True, exist_ok=True)
+            (root / version / required).write_bytes(b"exe")
+    shell.resources._write_pointer(root / "current.json", spec.version)
+    assert shell._tool_state("ffmpeg") == "ready"
+
+    assert shell.ensure_ready(runtime=False) is True
+
+    assert sorted(entry.name for entry in root.iterdir()) == [
+        "current.json",
+        spec.version,
+    ]
+
+
 def test_on_demand_tools_install_only_when_the_command_needs_them(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -1318,3 +1399,9 @@ def test_relocate_records_the_destination_before_it_moves_anything(
     # ... and the marker is gone once it completed, so resolving is root-level.
     assert recorded_migration_source(data_root) is None
     assert (destination / "tasks" / "job-1").is_dir()
+
+
+def test_only_a_flag_the_backend_reads_in_any_case_is_recorded_case_folded() -> None:
+    assert shell_module._choice_flag(["--device", "CPU"], "--device", ("cuda", "cpu"), any_case=True) == "cpu"
+    # The pipeline refuses `--llm-fast ON`: the record does not claim it as `on`.
+    assert shell_module._choice_flag(["--llm-fast", "ON"], "--llm-fast", ("auto", "on", "off")) is None

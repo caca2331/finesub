@@ -1,7 +1,7 @@
 """Score agent session-mode runs (``run_session_ab.py``) against a refined subtitle.
 
 Reuses ``score_flow_ab``'s quality and artifact metrics, and adds what the
-session-mode comparison needs (docs/llm_local_agent_experiments.md §3.5):
+session-mode comparison needs (docs/experiments/llm_local_agent_experiments.md §3.5):
 
 - token cost split into uncached input / cached input / output, summed over
   the per-call records *plus* the session totals a pseudo-conversational run

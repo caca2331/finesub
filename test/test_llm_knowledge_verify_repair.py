@@ -318,6 +318,7 @@ def test_cli_llm_model_flag_installs_runtime_preference() -> None:
 
     from finesub.llm.knowledge.maintain import _role_client
     from finesub.llm.routing.model_routes import (
+        CONDENSE_TASK_GROUPS,
         ModelRouteConfigError,
         install_runtime_preferred,
     )
@@ -330,7 +331,9 @@ def test_cli_llm_model_flag_installs_runtime_preference() -> None:
         client = _role_client(["local-claude-opus"])
         routes = client.router.routes
         preset = routes.presets[routes.active_preset_id]
-        for group_id in set(preset.bindings.values()):
+        for (task_group_id, _difficulty), group_id in preset.bindings.items():
+            if task_group_id in CONDENSE_TASK_GROUPS:  # answer only to a pin that names them
+                continue
             assert routes.model_groups[group_id].target_ids == (
                 "local-claude-opus",
             )

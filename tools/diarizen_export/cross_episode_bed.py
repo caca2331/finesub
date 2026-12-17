@@ -73,9 +73,9 @@ def episode_centroids(ident):
     """`[(person, centroid)]` for one episode, tracks below MIN_SHARE dropped."""
     import backend_cost as bc
 
-    from finesub.speech.diarization import diarizen_assemble as assembler
+    from finesub.speech.diarization import chunk_assemble as assembler
     from frame_grid import to_frame_grid
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
     from finesub.speech.diarization.assign import assign_all
     from finesub.speech.diarization.segments import FRAME_SECONDS, segments_from_activity
@@ -138,7 +138,7 @@ def main() -> None:
                   "breakdown below prints who is in each class, which is the point")
         if str(args.ids[0]).startswith("hina") else None)
 
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
 
     xvec_tf, plda_tf, _ = clusterer.load_plda(PLDA)
     per_episode = {}

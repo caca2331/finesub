@@ -1,6 +1,6 @@
 """The length tier's thresholds: one ratio per task, the numbers the model reads and the ones the script holds it
 to computed from it (`prompt_constants.Thresholds`, `SubtitleWindow.length_scale`;
-`docs/llm_harness_behavior.md`「合并门槛与任务的长度比例」)."""
+`docs/llm_harness_behavior/window-io-and-thresholds.md`「合并门槛与任务长度比例」)."""
 
 from __future__ import annotations
 

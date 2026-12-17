@@ -2,14 +2,14 @@
 
 The language audit's first measurement came out at 52s for eight clips, which
 is two orders of magnitude off the "0.61s per suspect" figure recorded for
-`--qwen-verify` (`bench-baselines.md` 4.4). Two candidate drivers -- clip
+`--qwen-verify` (`docs/experiments/bench-baselines.md` 4.4). Two candidate drivers -- clip
 length (encoder work, prefill) and generated token count (decode work) -- and
 no way to tell them apart from the aggregate, so: sweep both.
 
     PYTHONPATH="$(pwd)/src:$(pwd)" python -m tools.bench.probe_referee_cost \\
         tmp/bench/ja-only/bilingual.wav
 
-Discipline (docs/bench-baselines.md, P4): the first measurement of each cell is
+Discipline (docs/experiments/bench-baselines.md, P4): the first measurement of each cell is
 discarded as warm-up, absolute ms sit beside any ratio, and a non-zero exit is
 a FAIL rather than a number.
 """

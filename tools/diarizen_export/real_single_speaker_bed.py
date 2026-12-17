@@ -125,7 +125,7 @@ def run_single(label: str, audio: Path, people: int) -> dict:
 
 def cached_rows(cases) -> list[dict]:
     """Re-cluster files whose embeddings are already on disk. CPU only, no model loaded."""
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
 
     rows = []

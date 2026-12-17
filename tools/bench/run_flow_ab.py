@@ -14,7 +14,7 @@ Model pins (owner 2026-09-09): the capable arms run on agy 3.6 Flash (the
 weakest Gemini agy offers -- there is no 3.5 on agy); the lite arm puts the
 correction cell on the free API 3.5 Flash Lite. The legacy-flow arms of the
 §11 acceptance (L-*) no longer exist: stage D deleted that flow; their
-readings stay in `docs/bench-baselines.md` 二十八.
+readings stay in `docs/experiments/bench-baselines.md` 二十八.
 """
 
 from __future__ import annotations

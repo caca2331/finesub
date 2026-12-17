@@ -37,7 +37,7 @@ class LLMRole(str, Enum):
 # The correction prompt is assembled per tier inside the endpoint loop so a
 # fallback model never receives a prompt written for a stronger one: CAPABLE
 # gets the judgment-based merge fragments, BASIC the conservative 1:1 variant
-# (docs/llm_harness_behavior.md, docs/llm_prompts.md).
+# (docs/llm_harness_behavior/window-io-and-thresholds.md「各变体输出契约」, docs/llm_prompts.md).
 class CapabilityTier(str, Enum):
     CAPABLE = "capable"
     BASIC = "basic"
@@ -126,7 +126,7 @@ class RoleModelConfig:
     #
     # Read by `client.py`'s `_run_local_agent` (2026-08-19): per-window is the
     # default and today's behaviour, `resume` is the experiment switch for the
-    # production-size reuse A/B (docs/llm_local_agent_experiments.md §3.5) and
+    # production-size reuse A/B (docs/experiments/llm_local_agent_experiments.md §3.5) and
     # degrades to `api` on drivers without session reuse. The durable task
     # runtime still has no production call site -- docs/llm_local_agent.md
     # §12.1.1.
@@ -324,13 +324,15 @@ def role_config_for(
     role: LLMRole | None = None,
     preset_id: str | None = None,
     routes=None,
+    model_group: str = "",
 ) -> RoleModelConfig:
     """Executable config for one (task group, difficulty) cell (model-routing v2).
 
     The active preset (``config.toml [llm].preset``, default "default") binds
     the cell to a model group; the cell supplies the default prompt variant
     and thinking level; the preset supplies the test target. The role is only
-    a label on artifacts now.
+    a label on artifacts now. ``model_group`` walks that group instead, bound
+    or not (a resumed chat condensation asks the group it recorded).
     """
 
     # Inverted layer (see module docstring).
@@ -338,7 +340,11 @@ def role_config_for(
 
     routes = routes if routes is not None else default_model_routes()
     preset_id = preset_id or routes.active_preset_id
-    group, cell = routes.resolve_binding(preset_id, task_group_id, difficulty)
+    if model_group:
+        group = routes.model_groups[model_group]
+        cell = routes.task_groups[task_group_id].cells[difficulty]
+    else:
+        group, cell = routes.resolve_binding(preset_id, task_group_id, difficulty)
 
     def endpoint(target_id: str) -> ModelEndpoint:
         target = routes.targets[target_id]

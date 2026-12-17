@@ -1,4 +1,4 @@
-"""Overlapping lines in the LLM layer (`docs/llm_design_notes.md`「`同时` / `换回` 的决策记录」): what reads the group key and the
+"""Overlapping lines in the LLM layer (`docs/ledgers/llm_design_notes.md`「`同时` / `换回` 的决策记录」): what reads the group key and the
 times -- covered, the 同时 / 换回 seams, cut points, window and clip ends, merged lines -- and that without keys
 (a local task without the overlap lane) none of it moves."""
 
@@ -179,7 +179,7 @@ def test_the_judge_reads_a_cloud_tasks_tracks_as_its_transcriptions_speakers():
     cloud = system([replace(row, group_key=f"S{row.speaker.track}") for row in rows])
     assert judge.label_source(rows) == "acoustic"
     assert "声学层" in local and "转写模型" not in local
-    assert "声学层" not in cloud and "转写模型常把**一个人拆到几条轨**" in cloud
+    assert "声学层" not in cloud and "转写模型标的说话人可能出下面几种错" in cloud and "**一个人拆到几条轨**" in cloud
     assert "`s5+s4`" in local and "`s5+s4`" not in cloud
 
 

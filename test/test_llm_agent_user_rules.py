@@ -143,17 +143,6 @@ def test_every_agy_agent_document_excludes_the_default_components(document: str)
     assert "inheritCustomizations" not in frontmatter
 
 
-def test_the_hook_digest_covers_the_agent_documents(tmp_path: Path) -> None:
-    from .support.local_agent import _agy_driver
-
-    driver = _agy_driver(tmp_path)
-    paths = driver._write_project_resources(tmp_path / "project")
-    before = driver._hook_digest(paths)
-    paths["agent"].write_text(AGY_AGENT_DOCUMENT.replace("excludeDefaultComponents: true\n", ""), encoding="utf-8")
-
-    assert driver._hook_digest(paths) != before
-
-
 def _agy_capsule_prompt(driver, tmp_path: Path) -> str:
     from .support.local_agent import _agy_task_parts
 
@@ -175,8 +164,7 @@ def test_agy_capsule_notice_only_once_its_agent_document_was_dropped(tmp_path: P
 
     driver = _agy_driver(tmp_path)
     driver._resolved_command = ("agy",)
-    driver._ensure_project = lambda _root, native=False: ("project-id", "digest")
-    driver._grant_permissions = lambda *a, **k: None
+    driver._prepare_project = lambda _root, native=False: None
     probe = driver.probe()
 
     assert not _agy_capsule_prompt(driver, tmp_path).startswith(AGENT_USER_RULES_NOTICE)
@@ -217,17 +205,17 @@ def test_agy_project_check_records_a_dropped_capsule_document_and_its_recovery(t
 
     driver._verify_agent_resolved = resolved
 
-    driver._check_project(project, "project-id", paths)
+    driver._check_project(project, paths)
     assert str(project.resolve()) in driver._dropped_agent_projects
 
     verdict["error"] = None
-    driver._check_project(project, "project-id", paths)
+    driver._check_project(project, paths)
     assert str(project.resolve()) not in driver._dropped_agent_projects
 
     # A tool project fails closed instead: it never runs on the default agent.
     verdict["error"] = LocalAgentPolicyViolationError("agent ignored")
     with pytest.raises(LocalAgentPolicyViolationError):
-        driver._check_project(project, "project-id", paths, tool=True)
+        driver._check_project(project, paths, tool=True)
 
 
 # -- dsh -----------------------------------------------------------------------------

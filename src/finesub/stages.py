@@ -17,6 +17,7 @@ correction step -- one stage of this one.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable
 import glob
 import json
@@ -28,11 +29,12 @@ from pathlib import Path
 from typing import Any, Mapping, NamedTuple, Optional
 
 from . import settings
-from .reporting import current_reporter
+from .reporting import current_reporter, tally_warning
 from .speech.joint import stage as joint_stage
 from .speech.postprocessing import stabilization as asr_stabilize
 from .speech.runtime.resources import AUTO_GPU_TIER
 from .run_metadata import (
+    load_run_metadata,
     metadata_path_for_output,
     stage_record,
     summarize_llm_rounds,
@@ -40,6 +42,7 @@ from .run_metadata import (
 )
 from .subtitles import rendering as to_srt
 from .speech.recognition.asr_backend import DEFAULT_MODEL
+from .speech.recognition.checkpoint import path_for_output as asr_partial_path
 from .speech.recognition.segments import DEFAULT_GAP_SEC
 
 
@@ -122,7 +125,7 @@ def default_diarize(stage: str, profile: Any) -> str:
     """`--diarize` for a run that leaves it unset (owner 2026-10-17): a run that reaches the LLM stage at
     `quality` (`DEFAULT_JUDGE_DIFFICULTIES`) gets the text speaker judge whatever the correction's modality --
     hearing the audio judged no better than reading and sometimes worse (owner 2026-11-15,
-    docs/llm_design_notes.md「说话人裁判默认纯文本的决策记录」) -- and every other run `off`, so a run that stops at
+    docs/ledgers/llm_design_notes.md「说话人裁判默认纯文本的决策记录」) -- and every other run `off`, so a run that stops at
     raw-srt downloads no model and its SRT is unchanged. There is no
     one-speaker step down to `acoustics`: the acoustic layer splits one voice into several tracks (one
     streamer with game audio came out as three), and the judge is what can hear it is one."""
@@ -184,7 +187,7 @@ _VIDEO_EXTENSIONS = frozenset({
 #: file with full shard and separator width bounds the live state to that file
 #: while keeping the same number of models resident.
 #:
-#: Reverses an earlier file-level design; docs/wt-parallelism.md records that
+#: Reverses an earlier file-level design; docs/experiments/wt-parallelism.md records that
 #: trade, and the intra-file sharding it refers to has since been removed too
 #: (ASR is single-worker).
 ASR_WORKERS = 1
@@ -211,7 +214,9 @@ def resolve_llm_media_for_source(
     unset, so keeping a downloaded video never shows it to a text or audio
     switch. When the source is audio-only, ``--llm-media video`` downgrades to
     audio with a notice, except a ``downloaded`` one: a URL fetched as audio
-    under a video switch fails instead (docs/manual/tuning.md「输入与下载」).
+    under a video switch raises (docs/manual/guide/tuning.md「输入下载与运行环境」) -- the single
+    run and a batch's download stage both call this right after the download,
+    before separation and ASR.
     Only meaningful once an LLM stage actually runs, so earlier stages are
     left untouched. Returns ``(llm_media, llm_video, notice)``; an empty
     notice means silence.
@@ -220,7 +225,13 @@ def resolve_llm_media_for_source(
         return llm_media, llm_video, ""
     if llm_media != "video":
         return llm_media, llm_video, ""
-    if source_path.suffix.lower() in _VIDEO_EXTENSIONS:
+    has_picture = source_path.suffix.lower() in _VIDEO_EXTENSIONS
+    if has_picture and downloaded:
+        # yt-dlp keeps an audio-only download in the container it came in, which can be `.webm`.
+        from .media.ffmpeg import media_has_video_stream
+
+        has_picture = media_has_video_stream(source_path)
+    if has_picture:
         return llm_media, llm_video or source_path, ""
     if llm_video:
         # Audio-only ASR source, but the caller supplied the video separately
@@ -229,7 +240,10 @@ def resolve_llm_media_for_source(
         # not about the ASR input's suffix.
         return llm_media, llm_video, ""
     if downloaded:
-        return llm_media, llm_video, ""
+        raise ValueError(
+            f"The URL was downloaded as audio only ({source_path.name}), but --llm-media video needs the picture: "
+            "drop --no-download-video, or give the video with --llm-video."
+        )
     return (
         "audio",
         llm_video,
@@ -348,6 +362,22 @@ def _stage_clock() -> _StageClock:
     return _StageClock(time.perf_counter(), time.process_time())
 
 
+def _stage_peaks() -> dict[str, float]:
+    """The memory peaks the stage that just ran on this thread measured, in GiB
+    (`resource_usage.take_stage_peaks`). Read only when that module is already
+    loaded: importing it pulls in torch, and a stage that loaded none measured none."""
+
+    module = sys.modules.get("finesub.speech.runtime.resource_usage")
+    if module is None:
+        return {}
+    peaks = module.take_stage_peaks()
+    gib = float(1 << 30)
+    return {
+        key.replace("_bytes", "_gib"): round(value / gib, 2)
+        for key, value in peaks.items()
+    }
+
+
 def _record_stage_time(
     paths: "PipelinePaths",
     stage_timing: dict[str, Any],
@@ -376,20 +406,15 @@ def _record_stage_time(
     now = _stage_clock()
     elapsed = now.wall - started.wall if ran else None
     cpu = now.cpu - started.cpu if ran else None
+    record = stage_record(status=status, elapsed_sec=elapsed, cpu_sec=cpu)
+    if ran:
+        record.update(_stage_peaks())
     update_run_metadata(
         paths.metadata_json,
         {
             "timing": {
                 "stages": {
-                    name: _stage_record_for_current_run(
-                        stage_timing,
-                        name,
-                        stage_record(
-                            status=status,
-                            elapsed_sec=elapsed,
-                            cpu_sec=cpu,
-                        ),
-                    )
+                    name: _stage_record_for_current_run(stage_timing, name, record)
                 }
             }
         },
@@ -578,7 +603,8 @@ def _run_speaker_export_stage(
     destination.mkdir(parents=True, exist_ok=True)
     for stale in (*destination.glob(f"{destination.name}-*.srt"), destination / f"{destination.name}.ass"):
         stale.unlink(missing_ok=True)
-    groups = speaker_export.group_by_speaker(subtitles, speakers)
+    labels = layer.track_labels()
+    groups = speaker_export.group_by_speaker(subtitles, speakers, labels)
     missing = speaker_export.check_completeness(subtitles, groups)
     if missing:
         print(  # product output
@@ -589,13 +615,13 @@ def _run_speaker_export_stage(
 
     written = []
     if speaker_tracks in ("srt", "both"):
-        for name, text in speaker_export.render_speaker_srts(subtitles, speakers, empty_cues=empty_cues).items():
+        for name, text in speaker_export.render_speaker_srts(subtitles, speakers, labels, empty_cues=empty_cues).items():
             target = destination / f"{destination.name}-{name}.srt"
             target.write_text(text, encoding="utf-8")
             written.append(target.name)
     if speaker_tracks in ("ass", "both"):
         target = destination / f"{destination.name}.ass"
-        target.write_text(speaker_export.render_ass(subtitles, speakers), encoding="utf-8")
+        target.write_text(speaker_export.render_ass(subtitles, speakers, labels), encoding="utf-8")
         written.append(target.name)
     current_reporter().debug(
         "speaker tracks", {"directory": str(destination), "files": len(written)}
@@ -650,6 +676,7 @@ def _warn_on_backend_mismatch(diar_json, requested, diarization) -> None:
                                                                  "resolved": resolved})
         return
     print(f"Warning: {note}", file=sys.stderr)  # product output
+    tally_warning("diarization-cached-backend")
 
 
 def _recall_repair(paths: PipelinePaths, *, squeeze: str, gap: str, qwen_verify: str, device: str | None,
@@ -693,7 +720,7 @@ def _diarization_device(device: str | None, gpu_tier: str) -> str:
     once for the default (2026-09-25, 8 threads): Nemotron-3 + vbx RTF 0.20 on CPU (10 min of
     hina-04) against 0.009 on CUDA (all 59 min), and on another file the CPU chain differed from
     NeMo on the GPU by 0.19% of frames. Said on stderr, because an hour of audio then costs about
-    twelve minutes. (DiariZen, research only: RTF 0.86.)
+    twelve minutes. (DiariZen, removed 2026-12-13: RTF 0.86.)
     """
     from .speech.runtime.device import device_type, is_gpu_device, resolve_device
     from .speech.runtime.resources import get_resource_profile
@@ -733,6 +760,9 @@ def warn_if_the_judge_cannot_run(diarize: str, stage: str) -> None:
                                impact="标签这次没经过裁判")
 
 
+_RAW_SRT_FIXES = ("overlaps_fixed", "duration_extended", "flash_extended", "trimmed_lines")
+
+
 def _write_raw_srt(paths: PipelinePaths, *, word: bool, postprocess_profile: int, empty_cues: bool) -> None:
     """`-raw.srt` from the stable's lines as the task chose them (`subtitles.stable_rows`), skipped when it
     exists; the other version is rebuilt from the stable whenever wanted (owner 2026-10-14: one raw SRT)."""
@@ -740,11 +770,15 @@ def _write_raw_srt(paths: PipelinePaths, *, word: bool, postprocess_profile: int
     from .subtitles.postprocess import (
         TIMELINE_POSTPROCESS_PROFILES,
         postprocess_srt_file,
+        warn_squeezed_tail,
     )
 
     stable_audio_end = asr_stabilize.recorded_audio_end(paths.stable_json)
+    fixed: Counter | None = None  # what the timeline passes changed, when this run writes the raw SRT
 
     def _create_raw_srt(temporary: Path) -> Path:
+        nonlocal fixed
+        fixed = Counter(dict.fromkeys((*_RAW_SRT_FIXES, "squeezed_cues"), 0))  # every key: the write merges
         # Every write below lands in `temporary`, and there are up to three
         # of them. Validating each would report one finding once per pass,
         # against a `.part` path the reader cannot open -- so the passes
@@ -761,10 +795,13 @@ def _write_raw_srt(paths: PipelinePaths, *, word: bool, postprocess_profile: int
         if postprocess_profile in (0, 1):
             # Timeline half of the final profile; the ASR text stays as is.
             for timeline_profile in TIMELINE_POSTPROCESS_PROFILES:
-                postprocess_srt_file(
+                report = postprocess_srt_file(
                     produced, profile=timeline_profile, validate=False,
                     audio_end=stable_audio_end, keys=keys,
                 )
+                warn_squeezed_tail(report, where=paths.raw_srt)
+                fixed.update({name: getattr(report, name) for name in _RAW_SRT_FIXES})
+                fixed["squeezed_cues"] += len(report.squeezed_cues)
         # Raw text is before layout: only lines far over the budget are
         # worth a mention, as one banded summary (see the validator).
         warn_on_invalid_srt(
@@ -778,18 +815,22 @@ def _write_raw_srt(paths: PipelinePaths, *, word: bool, postprocess_profile: int
         "raw SRT export",
         _create_raw_srt,
     )
+    if fixed is not None:
+        # Counts only (usage telemetry reads them), once the file is in place: a fact of the task's raw SRT, kept
+        # while a resume reuses it and replaced when it is rebuilt (zeros under a profile without the timeline).
+        update_run_metadata(paths.metadata_json, {"raw_srt_postprocess": dict(fixed)})
 
 
 def _note_task_backend(paths: PipelinePaths, backend: str, requested: str | None, aligner: str | None) -> None:
     """Say where a resumed task's recognition came from when this run asked for something else -- either way
     round: local products under `--asr <joint>` as much as joint products under `--asr local` -- and that
     an explicit `--asr-aligner` does nothing for this backend (`[asr] aligner` is a standing preference for
-    the MOSS and 35t tasks, not worth a line on every other one). A batch item's two halves each call this, so a run
+    the MOSS and Gemini tasks, not worth a line on every other one). A batch item's two halves each call this, so a run
     past raw-srt says it twice; that is the price of saying it wherever `run_pipeline` is entered."""
-    if aligner == "on" and backend not in (*joint_stage.SEGMENT_BACKENDS, joint_stage.GEMINI_35T,
+    if aligner == "on" and backend not in (*joint_stage.SEGMENT_BACKENDS, joint_stage.GEMINI_TRANSCRIBE,
                                            joint_stage.MOSS_DIAR_ALIGNER):
         print(  # product output
-            f"Warning: --asr-aligner only applies to moss-pro, moss-local and gemini-35t (also as "
+            f"Warning: --asr-aligner only applies to moss-pro, moss-local, qwen-asr and gemini-transcribe (also as "
             f"{joint_stage.MOSS_DIAR_ALIGNER}'s --asr-rows); ignored for {backend}", file=sys.stderr)
     if requested is None or not (paths.stable_json.exists() or paths.aligned_json.exists()):
         return
@@ -830,6 +871,7 @@ def _backend_diarize(
     if backend == joint_stage.MOSS_DIAR_ALIGNER and asked_diarize == "off" and not paths.aligned_json.exists():
         print(f"Warning: --diarize off does not apply to --asr {backend}: choosing each line's speaker is what it "  # product output
               "does, so its lines carry speakers", file=sys.stderr)
+        tally_warning("diarize-off-ignored")
     # A joint-ASR task's own transcription labels its lines; writing them costs nothing (`docs/joint-asr.md`).
     return "acoustics" if backend != joint_stage.LOCAL and diarize == "off" else diarize
 
@@ -838,25 +880,59 @@ def _run_joint_aligned(
     paths: PipelinePaths, source_path: Path, *, backend: str, language: str | None, aligner: str | None,
     repair: str | None, split_length_scale: float | None, gpu_tier: str,
     device: str | None, stage_timing: dict[str, Any], announce: Callable[..., None], rows: str | None = None,
-    transcript: str | None = None, overlap_cue: bool | None = None,
+    transcript: str | None = None, overlap_cue: bool | None = None, song_rescue: str | None = None,
+    run: float,
 ) -> None:
-    """A joint-ASR task's `-aligned.json`: the joint transcription through production's sentence DP. `rows`,
-    `transcript` and `overlap_cue` are `moss-diarization-aligner`'s (`--asr-rows`, `--asr-transcript`,
-    `--asr-overlap-cue`)."""
+    """A joint-ASR task's `-aligned.json`: the joint transcription through production's sentence DP. `rows` and
+    `transcript` are `moss-diarization-aligner`'s (`--asr-rows`, `--asr-transcript`); `overlap_cue` is
+    `--asr-overlap-cue`; `run` names the item's run across the batch's retries (`_record_cloud_calls`)."""
     aligned_existed = paths.aligned_json.exists()
     announce("aligned", "reused" if aligned_existed else "running")
     asr_t0 = _stage_clock()
-    _use_or_create(
-        paths.aligned_json,
-        "joint ASR",
-        lambda temporary: joint_stage.run(
-            source_path, backend=backend, output_path=temporary, cache_root=paths.cloud_dir, language=language,
-            aligner=aligner, repair=repair, split_length_scale=split_length_scale,
-            gpu_tier=gpu_tier, device=device, rows=rows, transcript=transcript, overlap_cue=overlap_cue,
-            diar_record=paths.moss_diar_json,
-        ),
-    )
+    try:
+        _use_or_create(
+            paths.aligned_json,
+            "joint ASR",
+            lambda temporary: joint_stage.run(
+                source_path, backend=backend, output_path=temporary, cache_root=paths.cloud_dir, language=language,
+                aligner=aligner, repair=repair, song_rescue=song_rescue, split_length_scale=split_length_scale,
+                gpu_tier=gpu_tier, device=device, rows=rows, transcript=transcript, overlap_cue=overlap_cue,
+                diar_record=paths.moss_diar_json,
+            ),
+        )
+    finally:
+        _record_cloud_calls(paths, backend, run)
     _record_stage_time(paths, stage_timing, "asr", asr_t0, status="reused" if aligned_existed else "executed")
+
+
+def _record_cloud_calls(paths: PipelinePaths, backend: str, run: float) -> None:
+    """This run's requests through the task's cloud caches (`speech.joint.cache.take_tally`), whether the stage
+    finished or not, into the run sidecar's `cloud_asr` for usage telemetry: a stage that fails midway (a key's
+    day used up) has spent what it sent. A run that sent and read nothing writes nothing. The batch's retry of a
+    failed item is the same run (`run`, the item's start on the process clock, else this call's): its counts add to the first
+    try's; another run's replace them (a list, so the sidecar's merge does not add). `at` tells them from a later
+    run's that never got here."""
+    from datetime import datetime, timezone
+
+    from .speech.joint.cache import take_tally
+
+    calls = take_tally(paths.cloud_dir)
+    if not calls:
+        return
+    try:
+        earlier = load_run_metadata(paths.metadata_json).get("cloud_asr")
+        if isinstance(earlier, Mapping) and earlier.get("run") == run:
+            for entry in earlier.get("calls") or []:
+                if isinstance(entry, Mapping) and isinstance(entry.get("directory"), str):
+                    counts = calls.setdefault(entry["directory"], {})
+                    for field, value in entry.items():
+                        if field != "directory" and isinstance(value, (int, float)):
+                            counts[field] = round(counts.get(field, 0) + value, 1)
+        update_run_metadata(paths.metadata_json, {"cloud_asr": {
+            "run": run, "at": datetime.now(timezone.utc).isoformat(), "backend": backend,
+            "calls": [{"directory": directory, **counts} for directory, counts in sorted(calls.items())]}})
+    except Exception:  # noqa: BLE001 -- a count is not worth the run, nor hiding the stage's own error
+        pass
 
 
 def _run_joint_labels(
@@ -959,6 +1035,7 @@ def _run_diarization_stage(
         # Documented degradation, not a crash: `Warning:` to stderr is the
         # repository's convention for "the run continues without this".
         print(f"Warning: speaker diarization skipped: {error}", file=sys.stderr)  # product output
+        tally_warning("diarization-skipped")
         if judge_of(diarize) != "off":
             print(  # product output
                 f"Warning: no speaker labels, so the LLM speaker judge ({diarize}) will not run either",
@@ -1127,6 +1204,20 @@ def _run_vocal_stage(
             )
 
 
+def _download_input(source_arg: str, *, output_path: str | Path | None, llm_video: str | Path | None,
+                    download_video_source: bool, extra_info: str, stage: str, asr_context: str,
+                    ) -> tuple[Path, PipelinePaths, str, dict[str, Any]]:
+    """A URL source fetched (`prepare_url_input`): its local path, its pipeline paths, ``extra_info`` with what the
+    page said composed in, and the download's stage record. Wall only, no CPU: a download is network wait by
+    construction, so a wall:CPU ratio here would be a large number that means nothing."""
+
+    download_t0 = time.perf_counter()
+    source_path, paths, source_extra_info = prepare_url_input(
+        source_arg, output_path=output_path, llm_video=llm_video, download_video_source=download_video_source)
+    extra_info = compose_url_extra_info(source_arg, source_extra_info, extra_info, stage=stage, asr_context=asr_context)
+    return source_path, paths, extra_info, stage_record(status="executed", elapsed_sec=time.perf_counter() - download_t0)
+
+
 def _needs_aligned(stage, paths):
     return stage == "aligned" or (PIPELINE_STAGE_ORDER[stage] >= PIPELINE_STAGE_ORDER["stable"]
                                   and not paths.stable_json.exists())
@@ -1148,7 +1239,8 @@ def run_pipeline(
     # auto | on | off; None = `[asr] aligner`, then auto (`joint_stage.uses_aligner`).
     asr_aligner: str | None = None,
     asr_repair: str | None = None,
-    # moss-diarization-aligner only: None = `[asr] rows` (then an error), no file, `[asr] overlap_cue` (then on).
+    song_rescue: str | None = None,
+    # None = `[asr] rows` (then an error), no file (both moss-diarization-aligner only), `[asr] overlap_cue` (on).
     asr_rows: str | None = None,
     asr_transcript: str | None = None,
     asr_overlap_cue: bool | None = None,
@@ -1206,6 +1298,9 @@ def run_pipeline(
     download_video_source: bool = True,
     knowledge: str | None = None,
     refined_srt: str | Path | None = None,
+    #: A side-track file (`finesub.llm.side_tracks`), per source like `refined_srt`.
+    side_track: str | Path | None = None,
+    chat_condense: str | None = None,
     knowledge_root: str | Path | None = None,
     task_artifact_dir: str | Path | None = None,
     task_id: str = "",
@@ -1272,26 +1367,9 @@ def run_pipeline(
     source_arg = str(input_path)
     input_is_url = _is_media_url(source_arg)
     if input_is_url:
-        # Wall only, no CPU: a download is network wait by construction, so a
-        # wall:CPU ratio here would be a large number that means nothing.
-        download_t0 = time.perf_counter()
-        source_path, paths, source_extra_info = prepare_url_input(
-            source_arg,
-            output_path=output_path,
-            llm_video=llm_video,
-            download_video_source=download_video_source,
-        )
-        extra_info = compose_url_extra_info(
-            source_arg,
-            source_extra_info,
-            extra_info,
-            stage=stage,
-            asr_context=asr_context,
-        )
-        stage_timing["download"] = stage_record(
-            status="executed",
-            elapsed_sec=time.perf_counter() - download_t0,
-        )
+        source_path, paths, extra_info, stage_timing["download"] = _download_input(
+            source_arg, output_path=output_path, llm_video=llm_video, download_video_source=download_video_source,
+            extra_info=extra_info, stage=stage, asr_context=asr_context)
     else:
         source_path = Path(input_path).expanduser().resolve()
         if not source_path.exists():
@@ -1335,13 +1413,12 @@ def run_pipeline(
             llm_video=llm_video, fast=llm_fast, parallel_windows=switches.parallel_windows,
             extra_info=extra_info, extra_style=extra_style, style=style, style_mode=style_mode,
             knowledge=knowledge, knowledge_root=knowledge_root, refined_srt=refined_srt,
-            switch_sources=switches.sources,
+            side_track=Path(side_track) if side_track else None, chat_condense=chat_condense,
             task_id=task_id, task_summary=task_summary, postprocess_profile=postprocess_profile,
-            max_retries_per_window=max_retries_per_window,
-            max_replacements_per_window=max_replacements_per_window,
+            max_retries_per_window=max_retries_per_window, max_replacements_per_window=max_replacements_per_window,
             speaker_judge=judge_of(diarize), proofread=llm_proofread,
             inline_proofread=llm_proofread_inline, resume=resume, test_profile=test_profile,
-            split_length_scale=split_length_scale, joint=joint,
+            split_length_scale=split_length_scale, joint=joint, switch_sources=switches.sources,
         )
 
     from .media.ffmpeg import describe_ffmpeg
@@ -1405,9 +1482,9 @@ def run_pipeline(
     )
     if joint and target_order >= PIPELINE_STAGE_ORDER["aligned"] and aligned_required:
         _run_joint_aligned(paths, source_path, backend=backend, language=language, aligner=asr_aligner,
-                           repair=asr_repair, split_length_scale=split_length_scale,
+                           repair=asr_repair, song_rescue=song_rescue, split_length_scale=split_length_scale,
                            gpu_tier=gpu_tier, device=device, stage_timing=stage_timing, announce=announce,
-                           rows=asr_rows, transcript=asr_transcript, overlap_cue=asr_overlap_cue)
+                           rows=asr_rows, transcript=asr_transcript, overlap_cue=asr_overlap_cue, run=run_t0)
     elif target_order >= PIPELINE_STAGE_ORDER["aligned"] and aligned_required:
         aligned_existed = paths.aligned_json.exists()
         announce("aligned", "reused" if aligned_existed else "running")
@@ -1447,6 +1524,7 @@ def run_pipeline(
                 run_metadata_path=paths.metadata_json,
                 vad_prefix_path=paths.vad_json,
                 separated_from=source_path if separate else None,
+                checkpoint_path=asr_partial_path(paths.aligned_json),  # not `temporary`'s: new each run
             ),
         )
         _record_stage_time(

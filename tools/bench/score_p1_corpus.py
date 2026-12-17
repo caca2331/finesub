@@ -2,7 +2,7 @@
 
 Stage two of P1 needs a false-trigger rate, and the production corpus cannot
 supply one: 9.45h of talk streams whose longest silence is 14.7s
-(`bench-baselines.md` 17.2). This scores the predicate on material picked for
+(`docs/experiments/bench-baselines.md` 17.2). This scores the predicate on material picked for
 the property that corpus lacks -- long recordings that are almost entirely
 non-speech -- split into two arms that must come out differently:
 
@@ -27,7 +27,7 @@ import sys
 from pathlib import Path
 
 #: The predicate this scored lived in `speech/preprocessing/vad_failover.py`
-#: and was REMOVED on 2026-08-30 (`bench-baselines.md` 17.12: it could only
+#: and was REMOVED on 2026-08-30 (`docs/experiments/bench-baselines.md` 17.12: it could only
 #: fire when the whole file was under 1% speech -- a failure the user already
 #: sees as a nearly empty subtitle file -- and the pipeline exposes no VAD knob
 #: to act on it with). Its conditions are inlined here so 17.5 stays

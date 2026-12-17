@@ -19,6 +19,6 @@ layer order above. The two places the direction really inverts -- `config`
 reading a resolved route back, `model_router` classifying a `finesub.llm.client`
 failure -- import inside the function and say so.
 
-See docs/manual/model-routing.md for what a user sees, and
-docs/llm_design_notes.md for why the layers are cut here.
+See docs/manual/guide/model-routing.md for what a user sees, and
+docs/ledgers/llm_design_notes.md for why the layers are cut here.
 """

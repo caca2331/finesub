@@ -15,7 +15,7 @@ approximates reading is one that cries wolf until people learn to ignore it
 (the same reasoning `test_doc_links.py` gives for not guessing at unqualified
 citations). One family today; add another when a second one burns us.
 The one default that is checked, a setting's in the 「默认」 column of
-`docs/manual/tuning.md`, is a single declared value read off a table cell, not
+`docs/manual/reference/cli-options.md`, is a single declared value read off a table cell, not
 a sentence; it lives with the registry in `test_settings.py`.
 
 ⚠ What this does **not** catch: a doc that lists every name but miscounts them
@@ -35,14 +35,14 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 
 #: Documents that spell out the tier set, and therefore have to spell out all of
 #: it. A document that merely *mentions* a tier in passing is not listed here --
-#: `docs/manual/tuning.md` names `--gpu-tier` without enumerating, and demanding
+#: `docs/manual/guide/tuning.md` names `--gpu-tier` without enumerating, and demanding
 #: five names of it would push the list toward "every doc that says the word".
 #: `README.md` left the list on 2026-09-03: it no longer names any tier, the
-#: user-facing table moved to `docs/manual/resources.md`.
+#: user-facing table moved to `docs/manual/guide/resources.md`.
 TIER_ENUMERATING_DOCS = (
     "README_DEV.md",                # dev 向：档位表（历史上出错的正是这份）
     "docs/gpu-profiles.md",         # owner 文档：映射与实测依据
-    "docs/manual/resources.md",     # 用户向：显卡档位与 CPU 回退
+    "docs/manual/guide/resources.md",     # 用户向：显卡档位与 CPU 回退
 )
 
 
@@ -72,7 +72,7 @@ def test_the_enumerating_list_still_points_at_real_documents() -> None:
 #: The user-facing document that spells out how one CodeBuddy login's
 #: allowances are divided. Narrow on purpose, same reasoning as the tier list:
 #: a document that merely mentions `hy4flash-free` is not enumerating anything.
-CODEBUDDY_POOL_DOC = "docs/manual/agent.md"
+CODEBUDDY_POOL_DOC = "docs/manual/guide/agent.md"
 
 
 def _codebuddy_pool_members() -> dict[str, list[str]]:

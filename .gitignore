@@ -35,6 +35,7 @@ logs/
 .task-activity/
 agent-sessions.jsonl
 .agent-codex-home/
+.telemetry/
 # Where each multi-source run left its queue, so `--resume-batch` can find one
 # without being told an id. Runtime state, like the two above.
 batches.json
@@ -117,3 +118,9 @@ batches.json.lock
 /bin/
 # Vocabulary tokcount embeds at build time; tools/tokcount/fetch_vocab.py fetches it
 /tools/tokcount/*.spiece.model
+
+# VitePress docs site dependencies & build outputs
+/docs-site/node_modules/
+/docs-site/.vitepress/cache/
+/docs-site/.vitepress/dist/
+/docs-site/.generated/

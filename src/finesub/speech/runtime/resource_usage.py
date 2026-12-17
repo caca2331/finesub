@@ -181,6 +181,19 @@ def _peak_gpu_memory_bytes(device: Optional[str]) -> Optional[int]:
     return peak_gpu_memory_bytes(device)
 
 
+_last_peaks = threading.local()
+
+
+def take_stage_peaks() -> dict[str, int]:
+    """The peaks the last `print_peak_resource_usage` on this thread measured, once:
+    ``peak_ram_bytes`` (the stage's, else the process's) and ``peak_gpu_bytes``,
+    each only when known. `stages._record_stage_time` writes them to the sidecar."""
+
+    peaks = getattr(_last_peaks, "value", None) or {}
+    _last_peaks.value = None
+    return dict(peaks)
+
+
 def print_peak_resource_usage(
     device: Optional[str],
     profile=None,
@@ -192,6 +205,11 @@ def print_peak_resource_usage(
     # by every earlier stage and cannot fail a profile check on its own.
     peak_mem = stage_peak if stage_peak is not None else process_peak
     peak_gmem = _peak_gpu_memory_bytes(device)
+    _last_peaks.value = {
+        key: int(value)
+        for key, value in (("peak_ram_bytes", peak_mem), ("peak_gpu_bytes", peak_gmem))
+        if value is not None
+    }
     reporter = current_reporter()
     fields: dict[str, object] = {"peak_mem": _format_bytes(peak_mem)}
     if (

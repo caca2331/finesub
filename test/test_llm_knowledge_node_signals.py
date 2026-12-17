@@ -303,6 +303,17 @@ def test_report_cli_prints_and_filters(tmp_path, capsys) -> None:
     assert "knowledge signals report — rev 1" in out
 
 
+def test_the_installed_knowledge_command_runs_the_report(tmp_path, capsys) -> None:
+    """`finesub knowledge report` forwards to `finesub.llm.knowledge` (test_shell_commands); its `report`
+    subcommand is this report, with the same options."""
+    from finesub.llm.knowledge.maintain import main
+
+    repo = KnowledgeRepo.open(tmp_path)
+    _seed(repo.store)
+    assert main(["--root", str(tmp_path), "report", "--subject", "原神", "--min-exposures", "3"]) == 0
+    assert "knowledge signals report — rev 1" in capsys.readouterr().out
+
+
 def test_report_joins_agent_exposures_into_the_correction_denominator(tmp_path) -> None:
     """Agent-side exposures arrive as opportunity=context (the tool server has
     no window text); the report derives the correction split from the join

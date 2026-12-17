@@ -219,6 +219,24 @@ def test_which_answer_a_window_keeps_after_asking_again():
     assert pick_after_retry(Draw(skipped, unmerged), Draw(unknown, unmerged), True) == "original"
 
 
+def test_a_retry_for_the_media_check_keeps_the_answer_with_fewer_signs_then_fewer_violations():
+    thought, skipped, unknown = Thinking(800, "medium"), Thinking(0, "medium"), Thinking(None, "medium")
+    original = Draw(thought, media=True, violations=30)
+    assert original.held_for() == ["media_suspect"]
+    assert Draw(skipped, media=True).held_for() == ["zero_thinking", "media_suspect"]
+    assert pick_after_retry(original, Draw(thought, media=True, violations=12), True) == "retry", "still triggered, fewer"
+    assert pick_after_retry(original, Draw(thought, media=True, violations=30), True) == "original", "a tie keeps the first"
+    assert pick_after_retry(original, Draw(thought, violations=2), True) == "retry"
+    assert pick_after_retry(original, Draw(thought), False) == "original", "a retry that failed validation"
+    # asked again for the media check only: a route that never reports thinking is no sign against the retry
+    assert pick_after_retry(original, Draw(unknown, violations=2), True) == "retry"
+    assert pick_after_retry(original, Draw(skipped, violations=0), True) == "retry", "one sign each: fewer violations"
+    both = Draw(skipped, media=True, violations=30)
+    assert pick_after_retry(both, Draw(thought, media=True, violations=40), True) == "retry", "two signs against one"
+    assert pick_after_retry(both, Draw(unknown, media=True, violations=12), True) == "retry", \
+        "held for not thinking, a retry that cannot be judged counts as not thinking: a tie, fewer violations"
+
+
 def correction_run(tmp_path, monkeypatch, answers, *, feedback: bool = False):
     """One two-line window through the correction stage; ``answers`` gives each call's (translation, thoughts),
     or an exception to raise. ``feedback``: the task collects feedback, and each answer reports its translation

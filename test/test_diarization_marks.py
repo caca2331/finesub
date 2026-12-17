@@ -6,7 +6,6 @@ is checked on real material by `tools/diarization_explore/marks_port_check.py`, 
 from __future__ import annotations
 
 import json
-import math
 
 import numpy as np
 import pytest
@@ -133,20 +132,6 @@ def test_mismatched_shapes_carry_no_marks():
     assert computed(sidecar(slot_probs=np.zeros((FRAMES - 3, 8), dtype=np.float32)))[1] is None
 
 
-def test_resample_is_the_overlap_weighted_mean():
-    rng = np.random.default_rng(0)
-    probs = rng.random((101, 3)).astype(np.float32)
-    frames = 52  # runs past the end of the input
-    expected = np.zeros((frames, 3), dtype=np.float32)
-    for t in range(frames):
-        lo, hi = t * 2.0, (t + 1) * 2.0
-        idx = np.arange(int(math.floor(lo)), min(int(math.ceil(hi)), len(probs)))
-        if len(idx):
-            w = np.minimum(idx + 1, hi) - np.maximum(idx, lo)
-            expected[t] = (probs[idx] * w[:, None]).sum(axis=0) / w.sum()
-    assert np.array_equal(marks.resample(probs, 0.01, frames), expected)
-
-
 def test_apply_sets_review_from_the_marks_alone(everything_low):
     speakers, marked = computed()
     stale = [speaker.__class__(**{**speaker.__dict__, "review": True}) if speaker.track is not None else speaker
@@ -212,7 +197,7 @@ def test_a_stale_sidecar_counts_as_absent(tmp_path, monkeypatch):
     assert written(stable)[0]["marks"] is None
 
 
-def test_a_research_backend_gets_no_marks_and_no_warning(tmp_path, monkeypatch):
+def test_a_timeline_from_a_retired_backend_gets_no_marks_and_no_warning(tmp_path, monkeypatch):
     said = warnings_said(monkeypatch)
     stable, diar = write_run(tmp_path, None, backend="diarizen")
     write_rows(stable, diar)
@@ -307,7 +292,7 @@ def test_a_filled_line_goes_to_its_track_in_the_exports():
     lines = [{"start": 0.0, "end": 1.0, "text": "a"}, {"start": 1.0, "end": 2.0, "text": "b"},
              {"start": 2.0, "end": 3.0, "text": "c"}]
     groups = group_by_speaker(lines, [plain(0), filled(4), SegmentSpeaker()])
-    assert [line["text"] for line in groups["speaker4"]] == ["b"]
+    assert [line["text"] for line in groups["s4"]] == ["b"]
     assert [line["text"] for line in groups[FALLBACK_TRACK]] == ["c"]
 
 
@@ -324,7 +309,7 @@ def test_the_product_cell_follows_the_marks_when_the_rows_say_they_were_computed
 
     segments = [row(1, 0, {"0": 1.0}), row(2, 1, {"1": 1.0})]
     lines = [{key: value for key, value in segment.items() if key != "speaker"} for segment in segments]
-    for marks_block, expected in ((None, "s0~+s1"), (marks.metadata(), "s0+s1")):
+    for marks_block, expected in ((None, "s1~+s2"), (marks.metadata(), "s1+s2")):
         path = tmp_path / "clip-stable.json"
         path.write_text(json.dumps({"metadata": {}, "segments": lines}), encoding="utf-8")
         write_overlay(path, overlay_for(lines, [{"speaker": s["speaker"]} for s in segments],
@@ -346,5 +331,5 @@ def test_a_file_whose_only_labels_are_filled_still_gets_its_split_tracks(tmp_pat
     seen = []
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False,
                               announce=lambda *args, **kwargs: seen.append(args))
-    assert (tmp_path / "clip-speakers" / "clip-speakers-speaker4.srt").exists()
+    assert (tmp_path / "clip-speakers" / "clip-speakers-s1.srt").exists(), "the guessed track reads s1"
     assert ("speaker-tracks", "skipped") not in [args[:2] for args in seen]

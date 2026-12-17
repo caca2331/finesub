@@ -31,12 +31,13 @@ from typing import Any, Mapping, Sequence
 
 from ..subtitles.metrics import weighted_char_count
 from .chunking import SubtitleWindow
-from .correction_patch import PATCH_TAG, RepairBase, _row_ids, _Unit, apply_patch
+from .correction_patch import PATCH_TAG, RepairBase, _Unit, apply_patch
 from .exchange_metadata import extract_top_level_tagged_blocks
-from .output_protocol import KIND_SUB, CsvValidationResult, correction_output_header, row_kind
+from .output_protocol import KIND_SUB, CsvValidationResult, correction_output_header, row_ids, row_kind
 from .prompt_compose import load_prompt_template
 from .prompt_tables import prompt_phrases
 from .prompt_variants import CorrectionVariant, for_window, grouped_variant
+from .validation_codes import coded, error_codes
 
 INSTRUCTION_TEMPLATE = "fragment_proofread_inline_v1.md"
 REPAIR_TEMPLATE = "fragment_proofread_inline_repair_v1.md"
@@ -49,11 +50,11 @@ _FORM_SPLIT = re.compile(r"[／/、]")
 #: What became of the turn: the patch went in, the model had nothing to change, the draft stands, or the turn was
 #: not asked (a cell whose candidates may answer in another prompt set: a patch over the draft could not be read).
 APPLIED, NO_CHANGE, FALLBACK, SKIPPED = "applied", "no_change", "fallback", "skipped"
-_DRAFT_FAILS = "the draft is not a single passing <translated> answer"
+_DRAFT_FAILS = coded("draft_fails", "the draft is not a single passing <translated> answer")
 #: The patch made the translations slide off their rows where the draft's had not (`translation_shift`, which only
 #: warns): the draft stands, with no repair round -- a turn that may not fail the window should not pass one on
 #: either (owner 2026-11-11).
-_SHIFTED = "the patch made the translations slide off their rows"
+_SHIFTED = coded("translation_shift", "the patch made the translations slide off their rows")
 
 
 @dataclass(frozen=True)
@@ -82,14 +83,16 @@ class Outcome:
 
     def to_record(self, window: SubtitleWindow) -> dict[str, Any]:
         """The turn as the window's records keep it (`correction_window_proofread`); a change's ``source_ids`` are
-        its position as source ids."""
+        its position as source ids. ``error_codes`` are the codes of ``errors`` (why the turn fell back), apart
+        from the per-call ``validation_error_codes`` so usage telemetry does not count a call's twice."""
         ids = list(window.source_ids)
 
         def sources(position: str) -> list[str]:
             return [ids[int(part) - 1] for part in position.split(",") if part.strip().isdigit()
                     and 0 < int(part) <= len(ids)]
 
-        return {"status": self.status, "errors": list(self.errors), "flagged": list(self.flagged),
+        return {"status": self.status, "errors": list(self.errors), "error_codes": error_codes(self.errors),
+                "flagged": list(self.flagged),
                 "changes": [{"position": change.position, "source_ids": sources(change.position),
                              "before": list(change.before), "after": list(change.after), "note": change.note}
                             for change in self.changes]}
@@ -202,7 +205,7 @@ def draft_base(text: str, result: CsvValidationResult, window: SubtitleWindow,
             comments.append(verdict.raw)
             continue
         if verdict.kind in ("sub", "discard"):
-            units.append(_Unit((*comments, verdict.raw), _row_ids(verdict.raw)))
+            units.append(_Unit((*comments, verdict.raw), row_ids(verdict.raw)))
         comments = []
     return RepairBase(text=text, block=blocks[0], units=tuple(units), pending=(),
                       header=_header(variant, window), source_count=len(window.source_ids))
@@ -229,21 +232,24 @@ def text_only_errors(base: RepairBase, rows: Sequence[str]) -> list[str]:
         drafted[unit.ids] = _cells(raw, base.header)
     errors = []
     for number, row in enumerate(rows, start=1):
-        ids = _row_ids(row)
+        ids = row_ids(row)
         if row_kind(row) != KIND_SUB:
-            errors.append(f"<patch> row {number} is not a `sub` row: the proofread turn changes text only.")
+            errors.append(coded("proofread_not_sub",
+                                f"<patch> row {number} is not a `sub` row: the proofread turn changes text only."))
         elif positions.get(ids) != KIND_SUB:
-            errors.append(f"<patch> row {number} has position {','.join(ids)}, which is not the position of a row "
-                          "in the answer: copy the row's position as it was.")
+            errors.append(coded("proofread_position",
+                                f"<patch> row {number} has position {','.join(ids)}, which is not the position of a "
+                                "row in the answer: copy the row's position as it was."))
         elif any(not _cells(row, base.header).get(key, "").strip() for key in _text_keys(base.header)):
-            errors.append(f"<patch> row {number} empties a text cell: a row keeps its text.")
+            errors.append(coded("empty_text", f"<patch> row {number} empties a text cell: a row keeps its text."))
         else:
             cells = _cells(row, base.header)
             for key in _copied_keys(base.header):
                 old, new = drafted[ids].get(key, "").strip(), cells.get(key, "").strip()
                 if new != old:
-                    errors.append(f"<patch> row {number} changes `{key}` from `{old}` to `{new}`: the proofread turn "
-                                  f"changes text only; copy `{key}` as it was.")
+                    errors.append(coded("proofread_changed_cell",
+                                        f"<patch> row {number} changes `{key}` from `{old}` to `{new}`: the proofread "
+                                        f"turn changes text only; copy `{key}` as it was."))
     return errors
 
 
@@ -271,7 +277,8 @@ def apply(draft: str, reply: str, window: SubtitleWindow, variant: CorrectionVar
         # the draft sent back whole: nothing to change (a tool session's agent may answer so)
         return Outcome(NO_CHANGE, draft)
     if rows is None:
-        return Outcome(FALLBACK, draft, errors=("the reply must hold exactly one top-level <patch> block",))
+        return Outcome(FALLBACK, draft,
+                       errors=(coded("answer_block_count", "the reply must hold exactly one top-level <patch> block"),))
     if not rows:
         return Outcome(NO_CHANGE, draft)
     errors = text_only_errors(base, rows)
@@ -280,19 +287,20 @@ def apply(draft: str, reply: str, window: SubtitleWindow, variant: CorrectionVar
     # the patch alone: a block the reply wrote besides it would replace the draft's (`correction_patch`)
     merge = apply_patch(base, f"<{PATCH_TAG}>\n{extract_top_level_tagged_blocks(reply, PATCH_TAG)[0]}\n</{PATCH_TAG}>")
     if merge.mode != "patch":
-        return Outcome(FALLBACK, draft, errors=merge.errors or (f"patch merge gave {merge.mode}",))
+        return Outcome(FALLBACK, draft, errors=merge.errors or (coded("patch_mode", f"patch merge gave {merge.mode}"),))
     result = validate(merge.text)
     if not result.ok:
         return Outcome(FALLBACK, draft, errors=tuple(result.errors), validation=result)
     shift = result.translation_shift
     if shift is not None and draft_result.translation_shift is None:
         return Outcome(FALLBACK, draft,
-                       errors=(_SHIFTED, f"source rows {shift.start}–{shift.end}, offset {shift.offset:+d}"))
+                       errors=(_SHIFTED, coded("translation_shift",
+                                               f"source rows {shift.start}–{shift.end}, offset {shift.offset:+d}")))
     before = {unit.ids: _cells(unit.lines[-1], base.header) for unit in base.units}
     changes = []
     for row in rows:
-        old, new = before[_row_ids(row)], _cells(row, base.header)
-        changes.append(Change(",".join(_row_ids(row)), tuple(old.get(key, "") for key in _text_keys(base.header)),
+        old, new = before[row_ids(row)], _cells(row, base.header)
+        changes.append(Change(",".join(row_ids(row)), tuple(old.get(key, "") for key in _text_keys(base.header)),
                               tuple(new.get(key, "") for key in _text_keys(base.header)), new.get("note", "")))
     return Outcome(APPLIED, merge.text, tuple(changes), validation=result)
 

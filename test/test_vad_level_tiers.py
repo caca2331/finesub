@@ -3,7 +3,7 @@
 Both live on true `frame_dbfs`, NOT on the adaptive weighted `energy_db` that
 `MIN_SPEECH_PEAK_DB` uses. Measured over 11838 intervals the two peaks differ
 by a median 30.8 dB, so treating them as one number is how a floor ends up
-~31 dB looser than intended (`docs/bench-baselines.md` 17.14).
+~31 dB looser than intended (`docs/experiments/bench-baselines.md` 17.14).
 
 What the tests pin, and why each one is a way this can go wrong in silence:
 

@@ -246,8 +246,9 @@ def _pass_cases():
            lambda: joined(judge.judge_prompt(rows, window, marks=False, profile=profile, shape=True, correct_only=True,
                                              **common)),
            JUDGE_VERSION)
-    # a cloud task's rows: the tracks are its transcription's speakers
-    cloud = [replace(row, group_key=f"S0{row.speaker.track + 1}") for row in rows]
+    # a cloud task's rows: the tracks are its transcription's speakers; the third a rule cue (its seam shows `／`)
+    cloud = [replace(row, group_key=f"S0{row.speaker.track + 1}", pieces=("台", "词3") if row.id == "3" else ())
+             for row in rows]
     # (as production builds a unit's prompt, `run.unit_prompt`: the first unit, the person table only the candidate)
     inputs = JudgeInputs(common["title"], common["cast"], lambda ids: common["summary"])
 
@@ -257,6 +258,12 @@ def _pass_cases():
         return joined((built.system, built.user))
 
     yield ("speaker-judge-cloud-shape-heard.txt", lambda: unit(cloud, inputs, heard=True), JUDGE_VERSION)
+    # a `moss-diarization-aligner` task's: a line whose voice sounds like another label (`moss_local.voice_marks`); not
+    # the rule cue, which production never marks
+    voiced = [replace(row, speaker=replace(row.speaker, extras={**row.speaker.extras,
+                                                                "voice": {"tier": "low", "alternative": 0}}))
+              if k == 4 else row for k, row in enumerate(cloud)]
+    yield ("speaker-judge-cloud-voice.txt", lambda: unit(voiced, inputs, heard=False), JUDGE_VERSION)
     # a split transcription's: a label first heard after a seam, one from a re-asked piece, the lines with no speaker,
     # and how alike the labels sound (`speech.joint.voices`)
     seams = ("w0:A", "w1:B", "c1:w0:C", "unknown")

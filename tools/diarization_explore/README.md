@@ -1,5 +1,7 @@
 # `diarization_explore/` —— Sortformer 探索期的复现脚本
 
+⚠ 生产里的 Sortformer 与 DiariZen 分割后端 2026-12-13 已删：import 了 `finesub.speech.diarization` 里已删模块（`runner`、`sortformer_backend`、`diarizen_backend`、`diarizen_runner`）的脚本在 tag `archive/diarizen-sortformer/last` 上开脱离分支的 worktree 跑。同日共用的聚类模块改了名（`diarizen_features` / `_embed` / `_cluster` / `_assemble` / `_runtime` → `speaker_fbank` / `speaker_embed` / `vbx_cluster` / `chunk_assemble` / `ts_runtime`），这里的 import 已跟着改。
+
 2026-09-16 新一轮准确率实验：`accuracy_lab.py`（同输入 cache / 几何 / split 对照）、
 `accuracy_trace.py`（选帧反馈因果干预）、`accuracy_models.py`（本地 community-1 与 WavLM）、
 `accuracy_report.py`（配对汇总与融合）、`accuracy_identity.py`（惩罚过拆的 B-cubed）、
@@ -248,4 +250,4 @@ asr 环境本身不动。权重放 `tmp/diarization-models/nemotron3/`。
 需要 `nemo_toolkit`，而**生产不吃它**（计划 §8 台账的 D1：走导出）。这些脚本只在探索环境里跑。
 
 `degeneration_scan.py`：从已跑完的三个 pass 任务的产物里读回答退化的信号（pass 2 可并接缝并掉的比例与注释行、pass 1 被改记为可并的越限 join、
-每次调用的思考与可见输出 token），不调模型；判据与读数见 `docs/llm_design_notes.md`「模型回答退化的判据与重试的决策记录」。
+每次调用的思考与可见输出 token），不调模型；判据与读数见 `docs/ledgers/llm_design_notes.md`「模型回答退化的判据与重试的决策记录」。

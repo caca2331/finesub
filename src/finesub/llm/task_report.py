@@ -145,7 +145,7 @@ def _name_check_lines(records: Sequence[Mapping[str, Any]]) -> list[str]:
         if batch.get("status") == "answered":
             lines.append(_bullet("这一批答了、还没落库，这个任务下次续跑时再落", indent=1))
     if any(batch.get("status") == "not_applied" for batch in batches):
-        lines.append(_bullet(f"判了 {len(check.get('rows') or ())} 行，没落库（--no-apply）", indent=1))
+        lines.append(_bullet(f"判了 {len(check.get('rows') or ())} 行，没落库（这次只出建议、不写库）", indent=1))
     dropped = check.get("dropped") or {}
     if dropped:
         lines.append(_bullet("丢掉的记录：" + "、".join(f"{DROPPED_LABELS.get(why, why)} {count} 条"
@@ -543,7 +543,7 @@ def render_task_report(
             "## Suggested Review",
             "- Review lines around correction retries, split windows, search failures, and any fallback noted above.",
             "- If IP/proxy risk-control warnings appear, retry from a clean network path before treating them as quota failures.",
-            "- If Gemini File 403 errors appear, delete downstream artifacts and rerun, or use resume after the prefetch upload completes.",
+            "- If Gemini File 403 errors appear, rerun the same command: uploads are not reused across runs, so the media is uploaded afresh and committed windows are kept; nothing needs deleting.",
         ]
     )
     return "\n".join([*lines, *_speaker_judge_section(records), *_passes_section(records)]).rstrip() + "\n"

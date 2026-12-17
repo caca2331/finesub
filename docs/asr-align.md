@@ -2,14 +2,14 @@
 
 `python -m finesub.speech.recognition.cli.align` 使用 `fw-refine` backend（打过补丁的 CTranslate2 一遍式 WT refine）对已有 VAD
 interval 做 ASR、词级时间映射和结果清理。**`whisper-timestamped` backend 已于 2026-08-02 移除**，
-回溯点见 [`wt-refine-handoff.md`](wt-refine-handoff.md)。
+回溯点见 [`experiments/wt-refine-handoff.md`](experiments/wt-refine-handoff.md)。
 实现位于 `src/finesub/speech/recognition/transcribe.py`，薄 CLI 入口位于
 `src/finesub/speech/recognition/cli/align.py`。
 识别输出的 overlap clamp、零时长修复和空段过滤位于
 `src/finesub/speech/recognition/segments.py`，不属于 profile 驱动的字幕稳定化。
 ASR partial 的 identity、schema 和原子读写位于
 `src/finesub/speech/recognition/checkpoint.py`。**ASR 固定单 worker**——
-单文件分片已于 2026-08-02 移除，见 [`wt-parallelism.md`](wt-parallelism.md)。
+单文件分片已于 2026-08-02 移除，见 [`experiments/wt-parallelism.md`](experiments/wt-parallelism.md)。
 
 ## 输入与输出
 
@@ -39,7 +39,7 @@ python -m finesub.speech.recognition.cli.align out/input/vad.json \
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--audio` | 必填 | 与 VAD JSON 同时间轴的音频 |
-| `--model` | `large-v3-turbo` | Whisper 模型。备选与取舍见 [`manual/models.md`](manual/models.md)：`large-v3` 无实测优势（只作对照）、`TransWithAI/whisper-ja-1.5B-ct2` 是未实测的日语微调 |
+| `--model` | `large-v3-turbo` | Whisper 模型。只有默认模型登记在 `model-manifest.json`（镜像与校验）；其他别名、仓库 ID 或目录由 faster-whisper 自己下载，`large-v3` 无实测优势（只作对照），见 [`manual/guide/models.md`](manual/guide/models.md) |
 | `--device` | CUDA 优先 | 无 CUDA 时告警并回退 CPU |
 | `--language` | 自动检测 | 显式指定可避免语言误判 |
 | `--gap` | `0.3` 秒 | 组尾合成静音时长（inter-interval 静音为自适应，不受此参数控制）；其前保留至多 `0.7` 秒原始 gap 音频 |
@@ -307,7 +307,7 @@ B=1 与 B=8，而 `large-v3` 没人做这个区分。日语微调与 `large-v3` 
 
 改数之后 `standard` 档上两个大模型从 CPU 翻成共驻，余量 2.61 / 2.68 GiB —— 比
 `QWEN_REFEREE_GIB` 只多约 0.1。**这个薄余量是知情选择**（owner，2026-09-02）：裁判 eager
-路径实测峰值 2.3 GiB（[bench-baselines.md](bench-baselines.md) 22.3）放得下，而更吃显存的
+路径实测峰值 2.3 GiB（[experiments/bench-baselines.md](experiments/bench-baselines.md) 22.3）放得下，而更吃显存的
 编译路径由 `COMPILE_MIN_VRAM_GIB`（3.5）单独挡在外面——`referee_vram_budget` 在这里算出
 2.6，够不到那个门槛。要再往这个预算里加东西之前，先重量一次常驻。turbo 的 2.07 GiB 低于
 [wt-refine-port.md](wt-refine-port.md) 档位表里 B=8 的 2.92 GB——生产路径没有 multi-audio
@@ -417,6 +417,8 @@ Qwen3-ASR-0.6B）。**样本量都很小。**
 
 ### 待标定（P2，未做）
 
+2026-12-05 起不再主动标定（[`ledgers/decisions.md`「Whisper 链路不再做小幅、要量要权衡的改进（2026-12-05）」](ledgers/decisions.md#whisper-链路不再做小幅要量要权衡的改进2026-12-05)）；下面留作重开时的做法。
+
 `margin=0.15` 与投票门槛 `2/3` 两个数**等的是同一批素材**——`out/reference/` 的 8 份产物里
 没有任何真外语段落，**一个负例都没有**。
 
@@ -444,9 +446,9 @@ Qwen3-ASR-0.6B）。**样本量都很小。**
 | 语言检测置信度预筛（未实施，记一笔） | — | 幻觉窗重解时 p=0.59，真日语块 p=0.72–0.98。若「真语言切换的检测置信度高、幻觉性漂移低」成立，可在问 Qwen 之前用概率筛掉大部分真切换，混合多语素材上的第二模型调用会降到接近零。inline 时该概率白拿。数据太少，现在不做 |
 
 素材要求很具体：**主语言之外的真实外语段落**——英配 PV、外语歌、外语嘉宾。已知候选是
-`H6dTZf9QFTY`（[wt-refine-validation.md](wt-refine-validation.md) 记的歌回/英配 PV，15+ 行真
+`H6dTZf9QFTY`（[experiments/wt-refine-validation.md](experiments/wt-refine-validation.md) 记的歌回/英配 PV，15+ 行真
 英文命中拉丁串判据），但它不在 `out/reference/` 里，需要重跑一次 vad-asr，或另找两三个双语
-素材。这条直接对着 wt-refine-validation.md 的方法论教训：**405 窗口的 0 FP 是类型盲区给出的
+素材。这条直接对着 experiments/wt-refine-validation.md 的方法论教训：**405 窗口的 0 FP 是类型盲区给出的
 假保证**——语料全是谈话向直播，歌回/英配一个都没有。
 
 `margin` 的定位是**死区而不是分类边界**，存疑即保守。硬门与两支判据的 OR 结构都不依赖它，
@@ -460,7 +462,7 @@ Qwen3-ASR-0.6B）。**样本量都很小。**
 > 判据是**相对的**——**众数整体错时，矛盾永远不会出现**。
 
 实测：合成 ja+en 快速交替那一跑，**89.7% 的日语被判成 en，而它一次都没触发**
-（`bench-baselines.md` 15.3）。一个定义为「与多数不一致」的探测器，
+（`experiments/bench-baselines.md` 15.3）。一个定义为「与多数不一致」的探测器，
 对「多数整体错了」这件事是盲的。
 
 缺的是一个**在被审计量之外**的锚。本模块提供一个：把本次 run 自己的音频
@@ -468,7 +470,7 @@ Qwen3-ASR-0.6B）。**样本量都很小。**
 两边的**时长加权众数**对比。
 
 **只报警，不动手。** 动手意味着对整条 run 强制语言，
-而这件事做错的代价是全损（英文按日语解码，与真值相似度 0.000，`bench-baselines.md` 15.5）。
+而这件事做错的代价是全损（英文按日语解码，与真值相似度 0.000，`experiments/bench-baselines.md` 15.5）。
 授权它需要在**真**语码转换素材上量到误报率，我们没有——合成拼接能证明缺陷存在，
 证不出发生率（15.6）。
 
@@ -506,7 +508,7 @@ Qwen3-ASR-0.6B）。**样本量都很小。**
 ① 更便宜的取样；② 直接复用 `--qwen-verify` 已经拿到的 referee 语言字段（零额外推理，
 但样本偏向「看起来可疑」的段）。
 
-### 实测（2026-08-30，`bench-baselines.md` 15.7）
+### 实测（2026-08-30，`experiments/bench-baselines.md` 15.7）
 
 | run | 素材 | Whisper | referee | 一致率 | 报警 |
 | --- | --- | --- | --- | --- | --- |
@@ -635,7 +637,7 @@ stabilize 无 tag 的**正常字幕**），修法是把收尾循环写成 `segme
 全片影响面实测 **434 段里 1 段**（就是它），其余逐位不变。
 
 标定与误伤审计（gold n=61：quiet_frac 分离 filled 0.70 / 词头 0.00、删除 0/25 词头
-误删、调整后误差中位 ~10ms vs 融合基线 223ms）见 docs/wt-refine-validation.md。
+误删、调整后误差中位 ~10ms vs 融合基线 223ms）见 docs/experiments/wt-refine-validation.md。
 独立 `python -m finesub.speech.recognition.cli.align` 无能量轨：门控必不通过，全部块融合回退（=plain 行为 + span 标注）。
 `detect_disfluencies` 进 checkpoint key，翻转开关不会复用旧 partial。
 
@@ -683,5 +685,5 @@ python -m pytest -q test/test_asr_and_text_utils.py test/test_intervals.py \
 掉出计划的计入 `prefetch_wasted`。计数：`prefetch_hits/misses/decoded/wasted/too_long`，
 phase `asr.prefetch`（含编码与回放）与 `asr.decode_batch`（只含批 generate）。
 
-12 份产物实测（`bench-baselines.md` [二十二 A1 组批本体落地与扫描](bench-baselines.md#二十二a1-组批本体落地与扫描门槛没过默认仍关两个模型的-batch-各档定值)）：B=4/8 文本与词时间在第十节门槛内，端到端 **1.06×**
+12 份产物实测（`experiments/bench-baselines.md` [二十二 A1 组批本体落地与扫描](experiments/bench-baselines.md#二十二a1-组批本体落地与扫描门槛没过默认仍关两个模型的-batch-各档定值)）：B=4/8 文本与词时间在第十节门槛内，端到端 **1.06×**
 不到 1.15× 的下限，B=16 文本一致率不过——所以默认 1，opt-in 时取 4。

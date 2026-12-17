@@ -1,5 +1,5 @@
 #!/bin/bash
-# Patched CTranslate2 for Windows x64 + CUDA 12.8 (cibuildwheel before-all,
+# Patched CTranslate2 for Windows x64 + CUDA 13.0 (cibuildwheel before-all,
 # run with bash from the patched CTranslate2 checkout root).
 #
 # The CI form of the hand build in ../ct2-patches/README.md, flag for flag:
@@ -13,9 +13,10 @@ set -euxo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/common.sh"
 
-CUDA_ROOT="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v12.8"
-curl -fsSL --retry 3 -o cuda.exe https://developer.download.nvidia.com/compute/cuda/12.8.1/local_installers/cuda_12.8.1_572.61_windows.exe
-./cuda.exe -s nvcc_12.8 cudart_12.8 cublas_dev_12.8 curand_dev_12.8
+CUDA_ROOT="C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA/v13.0"
+curl -fsSL --retry 3 -o cuda.exe https://developer.download.nvidia.com/compute/cuda/13.0.2/local_installers/cuda_13.0.2_windows.exe
+# CUDA 13 split the CRT headers (crt) and cicc (nvvm) out of nvcc.
+./cuda.exe -s nvcc_13.0 crt_13.0 nvvm_13.0 cudart_13.0 cublas_dev_13.0 curand_dev_13.0
 rm cuda.exe
 
 # Intel OpenMP from pip, unpacked into the layout CT2's INTEL_ROOT lookup reads.

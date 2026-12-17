@@ -29,7 +29,7 @@ out/reference/<id>/            # reference_ingest；管线直跑为 out/<stem>/
                                # block 号，MM=窗内调用序号，跨 run 确定）
     task-report.md             # 汇总：窗口数、重试、fallback、token
     knowledge-update-harness-notes-*.md
-    knowledge-update-chunks.jsonl  # 知识更新 apply ledger（--no-apply 时不生成）
+    knowledge-update-chunks.jsonl  # 知识更新 apply ledger（不写库的运行不生成：只加 --execute、或 reference_ingest --no-apply）
 ```
 
 **知识库侧的遥测（不在 run 目录里）**：`<knowledge_root>/knowledge.sqlite` 的 `events` 表
@@ -50,7 +50,7 @@ out/reference/<id>/            # reference_ingest；管线直跑为 out/<stem>/
 | --- | --- | --- |
 | `correction_window_task_feedback` | `chunk_id`, `feedback`（`<task_update_feedback>` 的 JSON 体） | feedback v3 schema 合规（v17 起 hint 可带 `sub` 子词条定位）。只在 `--knowledge update` 与参考资料导入时出现；默认的 `read` 没有它，不是异常 |
 | `research_task_feedback` | `feedback` | 同上（准备任务的交付回复） |
-| `correction_window_response` | `response_content`, `validation_ok`, `validation_errors`, `model`, `usage`, `attempt`, `repair_round` | 输出契约、重试原因、token 分布；`repair_round=true` 表示这次 attempt 看到了上一轮的输出与错误（不是盲重掷） |
+| `correction_window_response` | `response_content`, `validation_ok`, `validation_errors`（旁边的 `validation_error_codes` 是同序的机器代码，如 `repeat_id`）, `model`, `usage`, `attempt`, `repair_round` | 输出契约、重试原因、token 分布；`repair_round=true` 表示这次 attempt 看到了上一轮的输出与错误（不是盲重掷） |
 | `knowledge_update_response` | `response_content`, `mode`, `chunk`, `entry_render_report`（截断名单！） | proposal 质量、注入截断 |
 | `prepare_task_request` / `prepare_task_response` | `response_content`, `emits_queries`, `emits_entries`, `agentic` | 准备任务两条回复的输出契约（请求批 / 交付） |
 | `content_filter_ladder` | `stage`, `level`, `attempts`, `dropped_units`, `identified_units` | PROHIBITED_CONTENT 阶梯恢复（level 1=URL leave-one-out 定位，2=丢全部 URL，3=丢全部检索注入） |

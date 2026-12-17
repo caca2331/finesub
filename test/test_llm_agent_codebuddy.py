@@ -354,6 +354,39 @@ def test_reusing_a_session_swaps_persistence_for_a_resume_handle(
     )
 
 
+def test_a_resumed_tool_session_says_it_continues_the_same_task(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The follow-up after a stop without `submit` (verified live 2026-12-05):
+    `--resume`, the harness server declared again, and the prompt that says
+    stdin holds only what is new."""
+
+    from finesub.llm.agent.local_agent import (
+        AGENT_TASK_PROMPT_TOOL_SESSION_CONTINUATION,
+        CodeBuddyLocalAgentDriver,
+    )
+
+    assert CodeBuddyLocalAgentDriver.resumes_tool_sessions is True
+    handle = "11111111-2222-3333-4444-555555555555"
+    args = _argv(
+        _driver(tmp_path, monkeypatch),
+        session_scope="assignment",
+        conversation_key="tool-session",
+        conversation_handle=handle,
+        continuation=True,
+        mcp_server={
+            "command": "python",
+            "args": ["-m", "server"],
+            "env": {"FINESUB_MCP_SESSION": "s2"},
+            "tools": ["submit"],
+        },
+    )
+
+    assert args[args.index("--resume") + 1] == handle
+    assert "--mcp-config" in args and args[args.index("--tools") + 1] == "mcp__finesub__submit"
+    assert args[-1].startswith(AGENT_TASK_PROMPT_TOOL_SESSION_CONTINUATION)
+
+
 def test_native_argv_entitles_only_the_tool_that_can_actually_run(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -831,7 +864,7 @@ def test_the_manual_snippet_for_turning_off_billing_actually_loads(
 
     from finesub.llm.routing.model_catalog import load_effective_catalog, load_model_catalog
 
-    manual = Path("docs/manual/agent.md").read_text(encoding="utf-8")
+    manual = Path("docs/manual/guide/agent.md").read_text(encoding="utf-8")
     blocks = [
         block.split("\n", 1)[1]
         for block in manual.split("```")
@@ -840,7 +873,8 @@ def test_the_manual_snippet_for_turning_off_billing_actually_loads(
     assert len(blocks) == 1, "one snippet, or this guard is reading the wrong one"
     override_path = tmp_path / "model_catalog.toml"
     override_path.write_text(
-        "\n".join(line.strip() for line in blocks[0].splitlines()) + "\n",
+        # The manual may quote the snippet inside a blockquote (`> ` prefixes).
+        "\n".join(line.strip().removeprefix(">").strip() for line in blocks[0].splitlines()) + "\n",
         encoding="utf-8",
     )
 

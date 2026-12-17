@@ -41,14 +41,14 @@ import unicodedata
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Sequence
+from typing import Callable, Iterable, Sequence
 
 from finesub import api_keys, settings
 from finesub.api_http import CONNECT_TIMEOUT_SECONDS, api_http_client
 from finesub.media.ffmpeg import extract_upload_mp3, probe_media_duration
 from finesub.reporting import current_reporter
 
-from . import MOSS_PRO, cuts, fill, moss_timing
+from . import MOSS_PRO, cuts, fill, moss_timing, singing
 from .cache import CacheMiss, CallCache, audio_fingerprint
 from .model import Transcript, Unit, segment_turns
 from .quota import BEIJING, KeyLedger, QuotaExhausted
@@ -67,6 +67,8 @@ GAP = 30.0
 #: The output cap is 16 384 tokens: two answers stopped at 16 385 / 16 401 with status SUCCESS (2026-10-30).
 CAP_TOKENS = 16000
 #: Every gap a re-request recovered nothing from had 0 s of Silero speech; the two truncated tails 86 s and 290 s.
+#: Read on the mix; where that falls short, in a gap of `singing.LEAST` s or more, on the mix and the singing together
+#: (`SpeechSpans.heard`), against the same line.
 GATE_VOICED = 3.0
 DAILY_HOURS = 1.2
 #: The console counts about the files' durations (owner 2026-11-09); the 2% is room for jitter.
@@ -234,7 +236,7 @@ class Caller:
                 said.append(f"key(s) {', '.join(self.refused)} were refused (HTTP 402) although the local account "
                             "had room: the server counts today's free hours as used up (the key was likely also used "
                             "somewhere this account does not see); rerun after Beijing midnight")
-            raise QuotaExhausted("; ".join(said)) from None
+            raise type(error)("; ".join(said)) from None  # no key stays `NoKeyConfigured`
 
     def send(self, audio: Path, entry: api_keys.ApiKeyEntry, day: str, seconds: float) -> dict:
         """The call reserved on `entry` for quota `day` made; `Replan` when the key refused it (402)."""
@@ -299,16 +301,19 @@ class Caller:
 
 
 class SpeechSpans:
-    """The source's 16 kHz PCM, Silero's probability per frame and its speech spans, each computed on first use
-    (MOSS Pro needs the spans only for a gap or a continuation). The stage makes one per source for the MOSS
-    backends, so the transcription and the line timing read the same samples and Silero scores them once; they
-    are kept for the whole stage, about 115 MB per hour of source."""
+    """The source's 16 kHz PCM, Silero's probability per frame and its speech spans, and where the source is sung
+    (`singing`), each computed on first use (MOSS Pro needs the spans only for a gap or a continuation). The stage
+    makes one per source for the MOSS backends, so the transcription and the line timing read the same samples and
+    Silero scores them once; they are kept for the whole stage, about 115 MB per hour of source. `song`:
+    `--song-rescue` (off: nothing is sung, the gates read Silero on the mix alone)."""
 
-    def __init__(self, source: Path, spans: list[tuple[float, float]] | None = None, pcm=None):
+    def __init__(self, source: Path, spans: list[tuple[float, float]] | None = None, pcm=None, *, song: bool = True):
         self._source = source
         self._spans = spans
         self._pcm = pcm
         self._scored = None
+        self._song = song
+        self._sung: list[tuple[float, float]] | None = None
 
     def pcm(self):
         """int16 samples."""
@@ -330,12 +335,57 @@ class SpeechSpans:
         return self._spans
 
     def voiced(self, a: float, b: float) -> float:
-        return sum(max(0.0, min(b, e) - max(a, s)) for s, e in self.spans())
+        return _cover(self.spans(), a, b)
+
+    def singing(self) -> list[tuple[float, float]]:
+        """Where the whole source is sung (`singing.sung_spans`; none with `song` off), detected once."""
+        if self._sung is None:
+            self._sung = singing.sung_spans(self.pcm) if self._song else []
+        return self._sung
+
+    def sung(self, a: float, b: float) -> float:
+        """Seconds sung in [a, b]."""
+        return _cover(self.singing(), a, b)
+
+    def sung_spans(self, a: float, b: float) -> list[tuple[float, float]]:
+        """The sung spans clipped to [a, b]."""
+        return [(max(a, s), min(b, e)) for s, e in self.singing() if e > a and s < b]
+
+    def heard(self, a: float, b: float) -> float:
+        """Seconds of voice in [a, b]: Silero's on the mix and the singing together (the detector hears no talk,
+        so neither alone is all the voice there)."""
+        return _cover(union([*self.spans(), *self.singing()]), a, b)
+
+    def with_sung(self, total: float) -> list[tuple[float, float]]:
+        """Silero's spans on the mix, by start, with the sung spans of every pause of `singing.LEAST` s or more put
+        in (the source's head and tail too): what local MOSS's rescues read as speech."""
+        spans = self.spans()
+        quiet, at = [], 0.0
+        for s, e in [*spans, (total, total)]:
+            if s - at >= singing.LEAST:
+                quiet.append((at, s))
+            at = max(at, e)
+        return sorted([*spans, *(x for r in quiet for x in self.sung_spans(*r))])
 
     def _probs(self):
         if self._scored is None:
             self._scored = moss_timing.frame_probabilities(self.pcm(), tail=True)
         return self._scored
+
+
+def union(spans: Iterable[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The spans merged where they overlap or touch, by start."""
+    out: list[tuple[float, float]] = []
+    for s, e in sorted(spans):
+        if out and s <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], e))
+        else:
+            out.append((s, e))
+    return out
+
+
+def _cover(spans: Iterable[tuple[float, float]], a: float, b: float) -> float:
+    return sum(max(0.0, min(b, e) - max(a, s)) for s, e in spans)
 
 
 def _silero_spans(pcm, probs=None) -> list[tuple[float, float]]:
@@ -462,7 +512,7 @@ def transcribe(
                 return call.send(clip, reserved.entry, reserved.day, reserved.piece.end - reserved.piece.start)
 
         try:
-            body = cache.fetch(name, ask)
+            body = cache.fetch(name, ask, seconds=end - start)
         finally:
             if reserved is not None and not sending:  # nothing went out: the reservation goes back
                 call.ledger.refund(reserved.entry, reserved.piece.end - reserved.piece.start, day=reserved.day)
@@ -505,15 +555,30 @@ def transcribe(
                 current_reporter().warning(
                     "moss-pro-stalled", f"MOSS Pro {lo:.0f}–{hi:.0f} s 撞了输出上限却没有一段能用",
                     impact="这一段之后的字幕可能缺失（空档还会照常补问一次）")
-        for a, b in _gaps(segs, lo, end):
-            voiced = gate.voiced(a, b)
-            if voiced < GATE_VOICED:
-                log.append({"gap": [round(a, 1), round(b, 1)], "voiced": round(voiced, 1), "skipped": True})
+        found = [(a, b, gate.voiced(a, b)) for a, b in _gaps(segs, lo, end)]
+        for a, b, voiced in found:
+            heard = {"gap": [round(a, 1), round(b, 1)], "voiced": round(voiced, 1)}
+            if voiced < GATE_VOICED:  # a song under music, or nothing
+                long = b - a >= singing.LEAST
+                heard["sung"] = round(gate.sung(a, b) if long else 0.0, 1)
+                held = gate.heard(a, b) if long else voiced  # what the line is held to
+                heard["heard"] = round(held, 1)
+                if held < GATE_VOICED:
+                    log.append({**heard, "skipped": True})
+                    continue
+            try:
+                gap_body, got = checked(*gap_call(a, b, lo, hi, end), fresh=True)
+            except CacheMiss:
+                raise
+            except Exception as error:  # noqa: BLE001 -- a failed spot is given up, the task goes on (owner 2026-11-02)
+                said = f"{type(error).__name__}: {error}"[:300]
+                log.append({**heard, "failed": said})
+                current_reporter().warning("cloud-repair-failed", f"MOSS Pro 空档 {a:.0f}–{b:.0f} s 补调失败（{said}）",
+                                           impact="这一处空档照原样留着；metadata 里记了")
                 continue
-            gap_body, got = checked(*gap_call(a, b, lo, hi, end), fresh=True)
             extra = [s for s in got if not any(min(s["end"], t["end"]) - max(s["start"], t["start"]) > 0 for t in segs)]
-            log.append({"gap": [round(a, 1), round(b, 1)], "voiced": round(voiced, 1), "recovered": len(extra),
-                        "tokens": completion_tokens(gap_body), "speakers": apart(extra)})
+            log.append({**heard, "recovered": len(extra), "tokens": completion_tokens(gap_body),
+                        "speakers": apart(extra)})
             segs = segs + extra
         return end, sorted(segs, key=lambda s: s["start"])
 
@@ -552,7 +617,11 @@ def transcribe(
         starts = ([(reach, 0.0)] if capped else fill.next_starts(reach, silences(), cuts.segment_breaks(parts[-1][2]))
                   if parts else [(0.0, 0.0)])
         while True:
-            reserved = call.reserve_piece(total, starts, silences())
+            try:
+                reserved = call.reserve_piece(total, starts, silences())
+            except QuotaExhausted as error:  # the piece is planned before its call: count it here
+                cache.stopped(error)
+                raise
             lo, hi = round(reserved.piece.start, 1), round(reserved.piece.end, 1)
             try:
                 end, segs = part(lo, hi, reserved)

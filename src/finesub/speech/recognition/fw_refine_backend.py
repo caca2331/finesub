@@ -67,7 +67,7 @@ def _missing_gemm_backend(exc: RuntimeError, device: str) -> RuntimeError:
     return RuntimeError(
         f"the patched CTranslate2 build has no matrix backend for device "
         f"'{device}' ({exc}). Reinstall the published wheel -- "
-        f"docs/manual/ct2-wheel.md has the command and the self-check; "
+        f"docs/manual/guide/source-install.md has the command and the self-check; "
         f"tools/wt_refine_port/ct2-patches/README.md has the build flags if "
         f"you build your own."
     )

@@ -1,0 +1,26 @@
+name: 功能建议 (Feature Request)
+description: 提出新功能想法、体验改进或文档建议
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决什么场景或痛点？
+      placeholder: 描述你平时做字幕时遇到的具体问题
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的行为或方案
+      placeholder: 你希望 FineSub 提供怎样的选项、命令或体验？
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 补充信息（可选）
+      placeholder: 相关的样例、截图或同类工具参考

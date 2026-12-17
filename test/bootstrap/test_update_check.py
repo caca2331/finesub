@@ -121,7 +121,7 @@ def test_an_unreadable_opt_out_is_treated_as_opted_out(monkeypatch, tmp_path) ->
 
     On Python 3.10 the stdlib has none. Reading the absence as "not disabled"
     made the CLI contact PyPI for users who had written
-    `[cli] update_check = false` exactly as `docs/manual/resources.md` tells
+    `[cli] update_check = false` exactly as `docs/manual/reference/agent-and-runtime.md` tells
     them to -- a documented setting, silently ignored, on the one axis where
     silence is worst. The wheel ships `tomli` for 3.10 so this path is a
     backstop, not the normal case.

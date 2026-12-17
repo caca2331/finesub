@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 340" width="1120" height="340" role="img" aria-label="FineSub 字幕生成管线总览">
+  <defs>
+    <linearGradient id="pbg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowAccent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+  <rect width="1120" height="340" rx="16" fill="url(#pbg)" stroke="#1e293b" stroke-width="2"/>
+
+  <text x="36" y="42" fill="#f8fafc" font-family="'Microsoft YaHei', 'PingFang SC', sans-serif" font-size="18" font-weight="700">FineSub 工作流程总览</text>
+  <text x="36" y="64" fill="#94a3b8" font-family="'Microsoft YaHei', 'PingFang SC', sans-serif" font-size="13">默认停在原文字幕（raw-srt，不耗 API）；加 --stage final-srt 走完大模型纠错与翻译</text>
+
+  <!-- Main 5 nodes -->
+  <g font-family="'Microsoft YaHei', 'PingFang SC', sans-serif">
+    <!-- Stage 0: Input -->
+    <rect x="36" y="96" width="144" height="84" rx="12" fill="#1e293b" stroke="#475569" stroke-width="1.5"/>
+    <text x="108" y="128" text-anchor="middle" fill="#f8fafc" font-size="15" font-weight="700">音视频 / URL</text>
+    <text x="108" y="152" text-anchor="middle" fill="#94a3b8" font-size="12">MP4 · WAV · B站/YT</text>
+
+    <line x1="180" y1="138" x2="212" y2="138" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Stage 1: Vocal -->
+    <rect x="218" y="96" width="154" height="84" rx="12" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="295" y="124" text-anchor="middle" fill="#e0f2fe" font-size="15" font-weight="700">1. 人声分离</text>
+    <text x="295" y="146" text-anchor="middle" fill="#93c5fd" font-size="12">去掉 BGM 与游戏音效</text>
+    <text x="295" y="165" text-anchor="middle" fill="#64748b" font-size="11">stage: vocal</text>
+
+    <line x1="372" y1="138" x2="404" y2="138" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Stage 2: VAD + ASR -->
+    <rect x="410" y="96" width="166" height="84" rx="12" fill="#172554" stroke="#38bdf8" stroke-width="1.5"/>
+    <text x="493" y="124" text-anchor="middle" fill="#e0f2fe" font-size="15" font-weight="700">2. VAD + 语音识别</text>
+    <text x="493" y="146" text-anchor="middle" fill="#93c5fd" font-size="12">本机 Whisper / MOSS / 云端</text>
+    <text x="493" y="165" text-anchor="middle" fill="#64748b" font-size="11">stage: aligned</text>
+
+    <line x1="576" y1="138" x2="608" y2="138" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+    <!-- Stage 3: Stabilize -->
+    <rect x="614" y="96" width="154" height="84" rx="12" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.5"/>
+    <text x="691" y="124" text-anchor="middle" fill="#e0e7ff" font-size="15" font-weight="700">3. 稳定化与分句</text>
+    <text x="691" y="146" text-anchor="middle" fill="#a5b4fc" font-size="12">过滤幻觉 · 对齐起止</text>
+    <text x="691" y="165" text-anchor="middle" fill="#64748b" font-size="11">stage: raw-srt（默认）</text>
+
+    <line x1="768" y1="138" x2="800" y2="138" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrowAccent)"/>
+
+    <!-- Stage 4: LLM -->
+    <rect x="806" y="96" width="160" height="84" rx="12" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+    <text x="886" y="124" text-anchor="middle" fill="#d1fae5" font-size="15" font-weight="700">4. LLM 纠错翻译</text>
+    <text x="886" y="146" text-anchor="middle" fill="#6ee7b7" font-size="12">听音频/看画面纠错译文</text>
+    <text x="886" y="165" text-anchor="middle" fill="#64748b" font-size="11">stage: final-srt</text>
+
+    <line x1="966" y1="138" x2="994" y2="138" stroke="#34d399" stroke-width="2" marker-end="url(#arrowAccent)"/>
+
+    <!-- Output -->
+    <rect x="1000" y="96" width="88" height="84" rx="12" fill="#0f2922" stroke="#34d399" stroke-width="1.5"/>
+    <text x="1044" y="132" text-anchor="middle" fill="#ecfdf5" font-size="15" font-weight="700">成品</text>
+    <text x="1044" y="155" text-anchor="middle" fill="#6ee7b7" font-size="13">.srt</text>
+  </g>
+
+  <!-- Optional enhancers below -->
+  <g font-family="'Microsoft YaHei', 'PingFang SC', sans-serif">
+    <text x="36" y="220" fill="#94a3b8" font-size="12" font-weight="600">按需开启的增强模块：</text>
+
+    <rect x="36" y="234" width="320" height="76" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <text x="54" y="260" fill="#f8fafc" font-size="14" font-weight="700">说话人分离（--diarize）</text>
+    <text x="54" y="282" fill="#94a3b8" font-size="12">多人对谈自动分轨，防跨人合并，quality 档默认开启</text>
+
+    <rect x="380" y="234" width="340" height="76" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <text x="398" y="260" fill="#f8fafc" font-size="14" font-weight="700">本地知识库与风格（--knowledge / --style）</text>
+    <text x="398" y="282" fill="#94a3b8" font-size="12">沉淀主播专名、游戏译名与翻译口味，后续任务可复用</text>
+
+    <rect x="744" y="234" width="344" height="76" rx="10" fill="#1e293b" stroke="#334155" stroke-width="1"/>
+    <text x="762" y="260" fill="#f8fafc" font-size="14" font-weight="700">旁轨与弹幕（--side-track）</text>
+    <text x="762" y="282" fill="#94a3b8" font-size="12">陪看直播喂入作品字幕与直播弹幕，区分作品台词</text>
+  </g>
+</svg>

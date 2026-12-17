@@ -1,9 +1,9 @@
 """Which key a cloud call goes out on, and the local account of each key's day.
 
-Gemini (35t, the LLM layer) uses one key until its day is spent, then the next in
+Gemini (Transcribe, the LLM layer) uses one key until its day is spent, then the next in
 file order -- never alternating, so a failure stays attributable to one key. MOSS
 Pro picks per call (`fill.py`, owner 2026-11-09) and logs the key each call went on. "Spent" is recorded
-per (provider, model, key): 35t's daily requests are not the LLM layer's, and
+per (provider, model, key): Gemini's daily requests are not the LLM layer's, and
 a key spent on one model may still serve another. The account lives in the
 machine-local state file (`finesub.state`, namespace `cloud_asr`) and resets
 when the provider's quota day turns over.
@@ -26,11 +26,15 @@ _FIXED = {PACIFIC: -8, BEIJING: 8}
 
 
 #: The providers keeping a day's account here, by the zone whose midnight starts their day (`finesub quota`).
-DAY_ZONES = {"gemini-35t": PACIFIC, "moss-pro": BEIJING}
+DAY_ZONES = {"gemini-transcribe": PACIFIC, "moss-pro": BEIJING}
 
 
 class QuotaExhausted(RuntimeError):
     """Every key of the pool has spent its day (or none fits the call)."""
+
+
+class NoKeyConfigured(QuotaExhausted):
+    """No key at all for the provider: a setup error, not a day used up (the cloud call counts tell them apart)."""
 
 
 def quota_day(zone: str, now: datetime | None = None) -> str:
@@ -99,7 +103,7 @@ class KeyLedger:
         it to take back a call the server did not take) and what `choose` returned beside them."""
 
         if not entries:
-            raise QuotaExhausted(f"{what}: no key is configured")
+            raise NoKeyConfigured(f"{what}: no key is configured")
         with state_store.state_section(NAMESPACE, self._state_path) as section:
             today = self._today()  # under the lock, as in `_update`
             rows = [section.get(self._key(entry)) for entry in entries]
@@ -156,7 +160,7 @@ def pick_key(
     """The first key (file order) not spent today."""
 
     if not entries:
-        raise QuotaExhausted(f"{what}: no key is configured")
+        raise NoKeyConfigured(f"{what}: no key is configured")
     for entry in entries:
         usage = ledger.usage(entry)
         if not usage["exhausted"]:

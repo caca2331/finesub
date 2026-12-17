@@ -611,8 +611,8 @@ class TestAuditLedgerSurvivesResume:
             model_name="m", language="ja", gap_sec=0.3,
             audio_path=audio, lang_redecode=True,
         )
-        # align_segments clears the checkpoint on a clean finish, so spy on the
-        # writes rather than reading the file afterwards; a partial after every group.
+        # Spy on the writes rather than reading the file afterwards: it holds only
+        # the last one; a partial after every group.
         monkeypatch.setattr(checkpoint_store, "WRITE_INTERVAL_SECONDS", 0.0)
         written: list[dict] = []
         real_write = checkpoint_store.write

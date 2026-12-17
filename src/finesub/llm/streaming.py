@@ -7,7 +7,7 @@ by the switch to streaming: an assembler's `finish()` returns exactly that
 shape, or raises. `http.stream_within_deadline` feeds it one body line at a
 time and owns the clocks; the assembler owns the dialect.
 
-Two rules hold for every dialect (docs/llm_design_notes.md, the streaming
+Two rules hold for every dialect (docs/ledgers/llm_design_notes.md, the streaming
 decision record):
 
 - **No terminal marker, no answer.** A stream that ends without it raises
@@ -246,6 +246,8 @@ class AnthropicMessagesAssembler(SSEAssembler):
         # index -> (the block as started, its streamed text or input JSON pieces)
         self._blocks: Dict[int, tuple[Dict[str, Any], List[str]]] = {}
         self._stop_reason: Optional[str] = None
+        # A refusal's category and explanation (`client.refusal_details`).
+        self._stop_details: Optional[Dict[str, Any]] = None
         self._stopped = False
 
     def on_event(self, event: str, data: str) -> None:
@@ -277,6 +279,8 @@ class AnthropicMessagesAssembler(SSEAssembler):
             delta = body.get("delta") or {}
             if delta.get("stop_reason"):
                 self._stop_reason = str(delta["stop_reason"])
+            if isinstance(delta.get("stop_details"), dict):
+                self._stop_details = dict(delta["stop_details"])
             if isinstance(body.get("usage"), dict):
                 self._usage.update(
                     {key: value for key, value in body["usage"].items() if value is not None}
@@ -295,6 +299,7 @@ class AnthropicMessagesAssembler(SSEAssembler):
             "role": "assistant",
             "content": [self._block(index) for index in sorted(self._blocks)],
             "stop_reason": self._stop_reason,
+            **({"stop_details": self._stop_details} if self._stop_details is not None else {}),
             "usage": self._usage,
         }
 

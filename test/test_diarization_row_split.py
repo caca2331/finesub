@@ -332,7 +332,7 @@ def test_a_stable_labelled_before_the_rows_file_carries_its_labels_over_once(tmp
     before = stable.read_bytes()
 
     assert read_rows(stable)[0]["speaker"] == speaker, "read before any run writes the file"
-    assert _speaker_cells(stable)(["1"]) == "s5+s6", "marks computed: the cell follows them, not the coverage"
+    assert _speaker_cells(stable)(["1"]) == "s1+s2", "marks computed: the cell follows them, not the coverage"
     (tmp_path / "clip-raw.srt").write_text("", encoding="utf-8")  # an earlier run's products
     assert stage(tmp_path) == ["reused"]
     overlay = read_overlay(stable)

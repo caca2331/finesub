@@ -10,7 +10,7 @@ neither may become a stall or quality *rule*:
 * `audio_coverage` records how much of the source reached the model. It is a
   plain ratio with no threshold attached: the predicate that *judged* it,
   `preprocessing/vad_failover.py`, was deleted on 2026-08-30
-  (`docs/bench-baselines.md` 17.12). The field stayed -- it is what every
+  (`docs/experiments/bench-baselines.md` 17.12). The field stayed -- it is what every
   analysis after that section reads.
 
 So these tests pin what the fields *contain*, and that they are recorded even

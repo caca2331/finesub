@@ -103,3 +103,20 @@ def test_a_label_missing_its_role_says_so():
 def test_a_speaker_field_of_the_wrong_shape_is_an_error_not_unlabelled():
     with pytest.raises(SpeakerLabelError):
         speaker_of({"speaker": ["streamer"]})
+
+
+def test_a_cell_relabels_only_its_track_ids():
+    from finesub.speech.diarization.labels import cell_name, relabel_cell
+
+    labels = {3: "s1-Ema", 12: "s2", 5: "s3"}
+    assert relabel_cell("s12?(s5)+s3<s3~+s12", labels) == "s2?(s3)+s1-Ema<s1-Ema~+s2"
+    assert relabel_cell("s5*+s7*", labels) == "s3*+s7*", "an id the labels lack stays"
+    assert relabel_cell(f"{cell_name('s3')}+s3<", labels) == "ｓ3+s1-Ema<", "a person's name is never an id"
+
+
+@pytest.mark.parametrize("name, shown", [("s2", "ｓ2"), ("S7", "Ｓ7"), ("s3-Ema", "ｓ3-Ema"), ("s3x", "s3x"),
+                                         ("sora", "sora")])
+def test_a_name_that_reads_like_a_product_track_is_escaped(name, shown):
+    from finesub.speech.diarization.labels import cell_name
+
+    assert cell_name(name) == shown

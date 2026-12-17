@@ -2,7 +2,7 @@
 
 在 `torch 2.11.0+cu128` 上重测三档效率，**只取热缓存**，固定开销单独拆出来。
 
-结论在 [`docs/separator-optimization.md`](../../docs/separator-optimization.md) 的
+结论在 [`docs/experiments/separator-optimization.md`](../../docs/experiments/separator-optimization.md) 的
 「三档效率重测」一节。**本文是协议、全部数据与复现方式。**
 
 ## 先说一处测量缺陷（它影响 E5–E11 的旧数字）
@@ -139,7 +139,7 @@ python tools/separator_accel_bench/load_device.py       # load_model 的设备�
 ## `cpu_chain.py` —— forward 之外那一段（2026-08-27 追加）
 
 回答的是另一个问题：**AOTI 之后，「不是 forward」的时间到底是什么**。结论在
-[`docs/separator-optimization.md`](../../docs/separator-optimization.md) 的 E13。
+[`docs/experiments/separator-optimization.md`](../../docs/experiments/separator-optimization.md) 的 E13。
 
 它**不需要 GPU、不加载 checkpoint**：forward 之外的每一步都是形状决定的，所以在生产形状
 的合成音频上原样重放就是在量真东西。用真实幅度而不是静音当模型输出——**FLAC 编数字静音
@@ -156,7 +156,7 @@ python -m tools.separator_accel_bench.cpu_chain 600   # 一个块 core
 
 ## `roofline.py` —— forward 由什么构成（2026-08-27 追加）
 
-结论在 `docs/separator-optimization.md` 的 E14。FLOPs 由 `FlopCounterMode` 精确统计，
+结论在 `docs/experiments/separator-optimization.md` 的 E14。FLOPs 由 `FlopCounterMode` 精确统计，
 时间由 `torch.profiler` 的 kernel self time 统计。
 
 ```bash

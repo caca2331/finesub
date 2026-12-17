@@ -11,7 +11,7 @@ an ordinary test instead of a heavy-resource run.
 
 (A second guard lived here for `vad_failover.report`, which had the mirror-image
 placement bug -- it judged a freshly computed prefix and never a reused one.
-The predicate was removed on 2026-08-30; see `docs/bench-baselines.md` 17.12.)
+The predicate was removed on 2026-08-30; see `docs/experiments/bench-baselines.md` 17.12.)
 """
 
 from __future__ import annotations
@@ -514,7 +514,7 @@ def test_a_failed_backend_import_reaches_the_user_with_its_reason(
     native = cuda_libs.missing_asr_backend_message(
         ImportError("DLL load failed while importing _ext")
     )
-    assert "rocm_sdk" in native and "ct2-wheel.md" in native
+    assert "rocm_sdk" in native and "source-install.md" in native
     assert "[asr]" not in native  # not an install problem, so no install advice
 
 
@@ -556,4 +556,4 @@ def test_a_missing_backend_package_is_not_reported_as_a_broken_one(
 
     assert "缺少 ASR 依赖" in said
     assert "装着" not in said
-    assert "repo-install.md" in said
+    assert "source-install.md" in said

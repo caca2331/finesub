@@ -1,0 +1,76 @@
+# Chat condensation, the general LLM route (`side_tracks.condense.llm_prompt`): the Haiku arm of round 3 of the chat
+# experiment, revised in the chat-condense plan's phase 2 (`explore/side_track_ab/chat4b3_llmx.json`: up to five of a
+# wave, no exclusion of comments that only repeat the streamer, worded for one or more minutes, and a worked example
+# that takes `system` over the 1024-token prefix-cache floor of OpenAI and DeepSeek). `system` is the same for every
+# request of a task; `user` is one request ($a-$b the comments' seconds, $w-$z the lines a comment may help, $p-$c the
+# transcript's, $asr its lines as `start|text`), $chat its minutes, each `minute` ($a-$b, $chat its open comments as
+# `number|seconds|text`, ` ×n` for n senders). The reply is a row `number|line|kind|sure` per helpful comment, or NONE.
+# Changing any text here changes what the route was measured on: bump `version` and measure again (explore/side_track_ab/).
+
+version = "llm-v1"
+
+system = '''
+You pick live chat comments for a subtitle model. That model corrects the speech recognition transcript of a Japanese live stream into subtitles and translates them, and it sees only the chat comments you pick. You get the chat of one or more minutes, each minute listed on its own, and the transcript around them.
+
+A comment helps when that model, reading the transcript alone, would write or translate one of the streamer's lines wrongly, could not tell what it means, or would not know what it answers or reacts to, and this comment supplies what is missing. That is the case when the streamer, in a line that starts within 30 seconds after the comment was posted (timestamps are rough, so a line that starts up to 5 seconds before the comment also counts):
+- read: says the comment's words again, in full or in part, possibly misheard or slightly reworded. The shared part has to be particular to this comment, not a word half the chat is using. This counts even when the transcript already has the words right: the model has to know the line quotes the chat.
+- answer: answers it, or picks up, jokes about or reacts to what it says, including replies that say little by themselves (such as 「そうそう」「確かに」「まあね」「無理」) to what it says or asks.
+- word: says a name or word that the transcript got wrong, and the comment writes it in a form that fixes the transcript. The transcript is speech recognition output, so compare by sound. When the same misheard word comes back in several lines, one or two comments that write it most clearly are enough.
+- wave: reacts to many comments about the same thing. Pick the ones that put it in different words, at most five, those that say most about what the wave is about first (a concrete word or opinion, not a bare 「ん？」 or 「ｗ」, however many posted it); the rest add nothing.
+When the streamer plainly answers one particular comment, pick that one; another comment counts only if it says or asks the same thing, or writes correctly a word the transcript got wrong. When no comment in these minutes is what a line answers or quotes, pick none for it rather than the closest one.
+
+A comment does not help when the streamer never touches what it says; when it answers a question of the streamer's and the streamer does not react to the answers; when it only shares words with the streamer because both describe the same thing on screen; or when the streamer only thanks or greets the chat as a whole.
+
+Work in this order:
+1. For each transcript line that starts inside the window, look for a comment posted shortly before it with the same words or the same sound. These readings are the surest finds.
+2. For each line that makes full sense only after some comment (a reply, a denial, a reaction, a short agreement), find that comment.
+3. Check names and unusual words in the lines against the comments for ones the transcript misheard.
+
+Answer with one line per comment that helps, the surest first, and nothing else:
+id|line|kind|sure
+- id: the comment's id;
+- line: the start seconds of the first streamer line it helps, as written in the transcript; only a line that starts inside the window, the other lines are context;
+- kind: read, word, answer or wave; when more than one fits, the first of these;
+- sure, by the evidence itself, not by how one minute compares with others:
+  5: the line says this comment's particular words again;
+  4: the line plainly answers this one comment, or the comment writes correctly a word the line got wrong;
+  3: the line reacts to a wave this comment shows, or answers something this comment says along with others;
+  2: the link rests on a partial overlap or on the line's tone only;
+  1: possible, but doubtful.
+List a comment at most once. When no comment helps, answer NONE.
+
+An example. Among these comments:
+1201|61.2|こんばんは ×12
+1202|62.4|今日何時まで？
+1203|64.0|ポテトうまそう
+1204|64.9|ｗｗｗ ×8
+1205|66.3|やまびこ村いくの？
+1206|70.2|それ去年のイベントだよ
+1207|70.8|去年のだよ ×3
+1208|71.5|去年のやつじゃない？
+1209|72.0|え？
+and these lines:
+63.5|今日は2時間ぐらいかな
+65.8|ポテトうまそうって、うまいよ
+67.9|山岸村ね、行ってみようと思って
+73.0|え、去年のだっけ？そうなの？
+the answer is:
+1203|65.8|read|5
+1202|63.5|answer|4
+1205|67.9|word|4
+1206|73.0|wave|3
+1208|73.0|wave|3
+1205 is a word rather than an answer, because word comes first. 1201 greets everyone, 1204 and 1209 are bare reactions, and 1207 says what 1206 says, so they are left out.'''
+
+user = '''
+The window: comments posted between $a and $b seconds, and streamer lines that start from $w to $z seconds.
+
+Chat comments posted between $a and $b seconds, minute by minute, one per line as id|seconds|text; ×n after the text means n people posted the same:
+$chat
+
+What the streamer said from $p to $c seconds, one line per utterance as start seconds|text. It is speech recognition output: words may be misheard or written with other kanji or kana.
+$asr'''
+
+minute = '''
+Minute $a to $b seconds:
+$chat'''

@@ -755,7 +755,7 @@ def test_a_cell_with_variant_overrides_repairs_whole(tmp_path, monkeypatch) -> N
 def test_a_spent_repair_chain_is_replaced_by_a_fresh_blind_session(
     tmp_path, monkeypatch
 ) -> None:
-    """Tier 2 of the retry budget (docs/llm_harness_behavior.md "重试与拼接").
+    """Tier 2 of the retry budget (docs/llm_harness_behavior/validation-retry-and-merge.md「两档重试与单层拆窗」).
 
     A session that keeps failing its own repairs is presumed degenerate, so
     once the in-chain budget is spent the window goes to a *fresh* session:
@@ -2009,7 +2009,7 @@ def test_correction_resume_survives_a_style_change_mid_run(tmp_path, monkeypatch
     It is the user's own instruction, so changing it mid-run does leave the
     file half in one voice and half in another — owner 2026-09-02 judged that
     acceptable rather than pay for re-running everything already finished
-    (`docs/llm_harness_behavior.md`, 「纠错窗口中途 resume」, which records what this overrides).
+    (`docs/llm_harness_behavior/resume-and-invalidation.md`「失效键白名单与故意排除项」, which records what this overrides).
     The named `--style` entries are out for the same reason.
     """
 
@@ -2617,3 +2617,29 @@ def test_a_window_may_be_split_at_most_once() -> None:
     # The reading rule is independent of the cap: it still answers 2 for an id
     # the cap now keeps production from ever creating.
     assert WindowGeometry.split_depth(window("0007-a-b")) == 2
+
+
+def test_a_committed_window_records_how_much_it_changed() -> None:
+    """`edits` in the window ledger (usage telemetry reads it): counts only, spacing is not an edit."""
+
+    from types import SimpleNamespace
+
+    from finesub.llm.chunking import SubtitleSegment, SubtitleWindow
+    from finesub.llm.stages.correction.attempts import _edit_counts
+
+    segments = [SubtitleSegment(f"s{index}", float(index), index + 0.5, text)
+                for index, text in enumerate(("你好 世界", "第二行", "第三行", "第四行", "第五行"))]
+    window = SubtitleWindow("0001", segments, [], "test", None)  # type: ignore[arg-type]
+    rows = [SimpleNamespace(source_ids=("s0",), corrected_text="你好  世界"),
+            SimpleNamespace(source_ids=("s1", "s2"), corrected_text="第二行第三行"),
+            SimpleNamespace(source_ids=("s3",), corrected_text="第四行改")]
+    assert _edit_counts(window, rows) == {"rows": 3, "merged_rows": 1, "edited_rows": 1, "dropped_lines": 1}
+    # The leading overlap lines (s0, s1) are the previous window's: rows that touch only them do not count, nor
+    # does an overlap line no row carries; a row that reaches into the core does.
+    overlapped = SubtitleWindow("0002", segments, segments[:2], "test", None)  # type: ignore[arg-type]
+    rows = [SimpleNamespace(source_ids=("s0",), corrected_text="改"),
+            SimpleNamespace(source_ids=("s2",), corrected_text="第三行"),
+            SimpleNamespace(source_ids=("s3", "s4"), corrected_text="第四第五")]
+    assert _edit_counts(overlapped, rows) == {"rows": 2, "merged_rows": 1, "edited_rows": 0, "dropped_lines": 0}
+    rows = [SimpleNamespace(source_ids=("s1", "s2"), corrected_text="第二第三")]
+    assert _edit_counts(overlapped, rows) == {"rows": 1, "merged_rows": 1, "edited_rows": 0, "dropped_lines": 2}

@@ -1,10 +1,11 @@
 """Which lines may overlap in time: the group key.
 
 A line's key is its `line_speaker`, the person a cloud transcription says speaks it, or an overlap lane (`LANE`
-and the moved row's id) for a local line the collapse repair stretched over the next one (`LANE_FIELD`: shown over
-it rather than cut short, docs/asr-stabilize.md "坍缩行"; one lane per moved row, so two such rows over each other
-are both kept). Lines of one key never overlap; lines of different keys may (two people
-talking at once). Every pass that keeps lines apart in time does so within a key only, through `groups`:
+and the lane's id, `LANE_FIELD`) for a line stretched over the lines after it and shown over them rather than cut
+short: a local line the collapse repair moved (docs/asr-stabilize.md "坍缩行"; one lane per moved row, so two such
+rows over each other are both kept), or a cloud task's line the speaker judge merged across an interjection
+(`speech.diarization.product`; its lane wins over its `line_speaker`, which the interjection may share). Lines of
+one key never overlap; lines of different keys may (two people talking at once). Every pass that keeps lines apart in time does so within a key only, through `groups`:
 
 * no line has a key (every local task without such a stretch): one group, and the pass sees the list exactly as
   before;
@@ -26,8 +27,12 @@ LINE_SPEAKER = "line_speaker"
 #: `moss-diarization-aligner`: how sure local MOSS was of a line's speaker, its best label's log-probability minus the
 #: second's (absent: one candidate, or no part held the line). Recorded only (owner 2026-11-24).
 SPEAKER_MARGIN = "speaker_margin"
-#: The field marking a local line stretched over the next one, its value the moved row's id (`lane_id`), and the
-#: prefix of the key such a line has: no speaker a cloud transcription names starts with "~".
+#: `moss-diarization-aligner`: a line whose voice sounds like another label of its part (`moss_local.voice_marks`),
+#: `{"tier": "low", "alternative": <that label>}`; the joint rows give it to the speaker judge (`extras["voice"]`).
+SPEAKER_VOICE = "speaker_voice"
+#: The field marking a line stretched over the lines after it, its value the lane's id (a moved row's `lane_id`, a
+#: merged line's `merged_lane`), and the prefix of the key such a line has: no speaker a cloud transcription names
+#: starts with "~".
 LANE_FIELD = "overlap_lane"
 LANE = "~overlap"
 
@@ -35,17 +40,35 @@ T = TypeVar("T")
 
 
 def key_of(item: Mapping[str, Any]) -> str | None:
-    value = item.get(LINE_SPEAKER)
-    if value is not None:
-        return str(value)
     lane = item.get(LANE_FIELD)
-    return f"{LANE}:{lane}" if lane else None
+    if lane:
+        return f"{LANE}:{lane}"
+    value = item.get(LINE_SPEAKER)
+    return str(value) if value is not None else None
 
 
 def lane_id(source: tuple[float, float]) -> str:
     """`LANE_FIELD`'s value for the pieces of the row moved from `source` (its original (start, end), exact: two
     rows Whisper overlapped may share a start)."""
     return f"{source[0]!r}-{source[1]!r}"
+
+
+_MERGED = "merged-"
+
+
+def merged_lane(line_id: str) -> str:
+    """`LANE_FIELD`'s value for the line the speaker judge merged across an interjection, by its id."""
+    return f"{_MERGED}{line_id}"
+
+
+def joined_key(keys: Sequence[str | None]) -> str | None:
+    """The group key of one cue made of several lines (a correction's joined row), from the lines' keys in order:
+    the lane of a line the judge merged across an interjection among them (`merged_lane`: the cue is shown over the
+    interjection, as that line was), else the first line's -- a local collapse-repair lane included, which keeps
+    the key it always had there. Both writers of the products key their cues with it (`correction.run.product_keys`,
+    the final SRT finished from disk)."""
+    merged = f"{LANE}:{_MERGED}"
+    return next((key for key in keys if key is not None and key.startswith(merged)), keys[0] if keys else None)
 
 
 def speakers(keys: Sequence[str | None]) -> bool:

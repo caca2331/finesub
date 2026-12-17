@@ -1,18 +1,18 @@
 """A cloud transcript's units -> subtitle lines through production's DP.
 
-The rules are the 2026-10 experiment's (arms M1 for MAI2, G1s for 35t, S5b / S6b for MOSS Pro) and the 2026-11
+The rules are the 2026-10 experiment's (arms M1 for MAI2, G1s for Gemini, S5b / S6b for MOSS Pro) and the 2026-11
 Scribe round's (E1st, MAI2's route); readouts and reasons in `docs/joint-asr.md`. The readers preferred them:
 
 * words in DP shape: punctuation folded into the word before it, `space_before` between Latin words, cut at
   the audio's end;
 * a derived VAD: the words' own spans, gaps shorter than VAD_GAP closed (no VAD runs on a cloud task);
 * input segments ("seams", the role an ASR segment plays in production's DP): at every speaker change and
-  every pause over SEAM_PAUSE (35t, MAI2), or every MOSS Pro line after merging its short segments;
-* 35t only: abutting words pulled GRID_GAP apart (its 100 ms grid makes them abut, and the DP reads a zero
-  pause as connected speech); 35t and Scribe: the sentence-boundary model's evidence taken off each cut (`sbd.py`);
+  every pause over SEAM_PAUSE (Gemini, MAI2), or every MOSS Pro line after merging its short segments;
+* Gemini only: abutting words pulled GRID_GAP apart (its 100 ms grid makes them abut, and the DP reads a zero
+  pause as connected speech); Gemini and Scribe: the sentence-boundary model's evidence taken off each cut (`sbd.py`);
 * in Chinese (every backend): sentence-end evidence after every clause mark (`clause_bonus`).
 
-Turns: 35t and MOSS Pro each run the DP once per turn -- a 35t turn is one
+Turns: Gemini and MOSS Pro each run the DP once per turn -- a Gemini turn is one
 speaker's run in output order, a MOSS Pro turn is a line after the merge -- with a VAD derived from that turn's
 own words, so no line takes words from two turns and two people talking at once get lines that overlap rather
 than interleave. MAI2's and Scribe's words never overlap: one DP over all of them by start, a speaker change only a seam
@@ -25,7 +25,7 @@ from __future__ import annotations
 import functools
 import re
 import unicodedata
-from typing import Any, Iterable, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from ..postprocessing import segmentation as seg
 from ..recognition import segments as segment_ops
@@ -33,16 +33,17 @@ from ...subtitles import line_groups
 from ...subtitles.metrics import weighted_char_count
 from .model import UNKNOWN_SPEAKER
 
-#: A pause longer than this starts a new input segment (35t, MAI2; arm M1's, owner 2026-10-30).
+#: A pause longer than this starts a new input segment (Gemini, MAI2; arm M1's, owner 2026-10-30).
 SEAM_PAUSE = 1.0
 #: Word gaps shorter than this are one speech interval of the derived VAD (all three; the experiment's c).
 VAD_GAP = 0.8
-#: 35t's abutting words are pulled this far apart (owner 2026-10-30).
+#: Gemini's abutting words are pulled this far apart (owner 2026-10-30).
 GRID_GAP = 0.01
 #: MOSS Pro: a short segment joins the same speaker's neighbour across a gap shorter than this (S0's merge).
 MERGE_GAP = 0.8
 #: MAI2's lines start this much earlier and end this much later (`widened`; owner 2026-11-03): its lines start late
-#: (in zh, en and ja alike) and end early -- every CJK character it times lasts the same 79 ms.
+#: (in zh, en and ja alike) and end early -- every CJK character it times lasts the same 79 ms. Measured on
+#: MAI-Transcribe-2; 2.5's words last longer and its line starts are nearly on time (docs/joint-asr.md, MAI2).
 MAI2_EDGE_PAD = 0.1
 #: In Chinese, a word ending in a clause mark carries CLAUSE_BONUS of sentence-end evidence (`clause_bonus`). Human
 #: Chinese subtitles break at nearly every comma and production's Whisper segments do too; without that evidence the
@@ -57,7 +58,96 @@ _WORD_SCRATCH = ("speaker", "seam", seg.SENTENCE_END_BONUS_KEY)
 
 _LATIN = re.compile(r"[0-9A-Za-zÀ-ɏ]")
 _TOKEN = re.compile(r"\S+")
-_PIECE = re.compile(r"[A-Za-z0-9]+(?:['.\-][A-Za-z0-9]+)*|.", re.S)
+#: One piece of a space-free run: an e-mail address or URL whole (ASCII only, so the CJK after it stays out; a
+#: trailing stop or bracket is left off), a Latin word -- accents included ("café", combining marks too) -- with
+#: inner apostrophes, stops and hyphens, or any other single character (CJK and kana go one by one).
+_LATIN_LETTER = "0-9A-Za-z\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f\u1e00-\u1eff\u0300-\u036f"
+_PIECE = re.compile(
+    r"[A-Za-z0-9._%+'\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+"
+    r"|(?:[A-Za-z][A-Za-z0-9+.\-]*://|www\.)[!-~]*[A-Za-z0-9/#=_\-]"
+    rf"|[{_LATIN_LETTER}]+(?:['.\-][{_LATIN_LETTER}]+)*|.",
+    re.S,
+)
+
+#: Between two Latin pieces with no space around it, a mark of these keeps them one word ("non-heinous", "rock'n");
+#: between two digits, one of _DIGIT_GLUE does ("3.8", "1,000", "10:30").
+_LATIN_GLUE = frozenset("-'’@/_&")
+_DIGIT_GLUE = frozenset(".,:")
+
+
+def _piece_joins(prev: str, text: str) -> bool:
+    """A piece `text` that follows `prev` with no space between them continues its word."""
+    a, b = prev[-1], text[0]
+    if _LATIN.match(a):
+        return bool(_LATIN.match(b)) or (b in _LATIN_GLUE and len(text) > 1 and bool(_LATIN.match(text[1])))
+    if len(prev) < 2:
+        return False
+    if a in _LATIN_GLUE:
+        return bool(_LATIN.match(prev[-2])) and bool(_LATIN.match(b))
+    return a in _DIGIT_GLUE and prev[-2].isdigit() and b.isdigit()
+
+
+def _opens(mark: str, after_space: bool) -> bool:
+    """A marks-only piece opens the next word: an opening bracket or quote (「《“(), or an ASCII quote after a space."""
+    return unicodedata.category(mark[0]) in ("Ps", "Pi") or (after_space and mark[0] in "\"'")
+
+
+def _closing_lead(text: str) -> str:
+    """The closing marks a piece starts with before its letters (「，有」「。そ」): stops, commas, closing
+    brackets and quotes; an ASCII quote is not one (it may open the word). Empty when ASCII marks lead Latin
+    (".com", ",000"): such a piece stays whole, and the line renderer writes it against the word before with no
+    space. A CJK mark before Latin (「，2024」) is split off like any other."""
+    i = 0
+    while i < len(text) and unicodedata.category(text[i]) in ("Po", "Pe", "Pf") and text[i] not in "\"'":
+        i += 1
+    return "" if i < len(text) and _LATIN.match(text[i]) and text[:i].isascii() else text[:i]
+
+
+def join_pieces(sentences: Iterable[Iterable[dict]]) -> list[dict]:
+    """Sub-word pieces (`text` as the service wrote it, leading space included; `start`, `end`, `speaker`, and any
+    other key, kept from a word's first piece) -> word units, in output order. A piece that is only whitespace, or a
+    leading space, starts a new word; a piece without one continues the word before when the two sides join
+    (`_piece_joins`: Latin into Latin, or across a hyphen, apostrophe, decimal point) and the speaker is the same, spanning
+    its end. A piece of marks only closes the word before it (at a sentence's start, the sentence before's last word), or
+    opens the next one (`_opens`), and takes no time: a mark's time can sit across a pause. Closing marks that
+    lead a piece with letters after them (`_closing_lead`) are split off and go the same way. A full stop between
+    letters is not joined ("U. S.", "jstv. com" keep the space the line renderer puts between Latin words).
+    Nothing joins across `sentences` (Qwen's sentences)."""
+    units: list[dict] = []
+    for pieces in sentences:
+        mine: list[dict] = []
+        gap, opening = True, ""
+        for p in pieces:
+            raw = p.get("text") or ""
+            if not raw.strip():
+                gap = True
+                continue
+            text = raw.strip()
+            fresh, gap = gap or raw[0].isspace(), False
+            prev = mine[-1] if mine else None
+            if not any(ch.isalnum() for ch in text):
+                if _opens(text, fresh):
+                    opening += text
+                elif prev is not None or units:  # a closing mark at a sentence's start closes the sentence before
+                    (prev or units[-1])["text"] += text
+                else:
+                    opening += text  # nothing before it at all: kept on the first word
+                continue
+            close = "" if opening else _closing_lead(text)
+            if close and (prev is not None or units):  # 「，有」: the comma closes the word before, as a lone「，」would
+                (prev or units[-1])["text"] += close
+                text = text[len(close):]
+            if opening:
+                text, opening, fresh = opening + text, "", True
+            if prev is not None and not fresh and prev["speaker"] == p.get("speaker") and _piece_joins(prev["text"], text):
+                prev["text"] += text
+                prev["end"] = max(prev["end"], p["end"])
+                continue
+            mine.append({**p, "text": text})
+        if opening and mine:  # a sentence that ends on an opening mark: keep it on the last word
+            mine[-1]["text"] += opening
+        units += mine
+    return units
 
 
 def spaced(prev: str, word: str) -> bool:
@@ -265,8 +355,8 @@ def _words(text: str) -> tuple[tuple[str, bool], ...]:
 
 def units_of(text: str) -> list[str]:
     """A MOSS segment's units, which Silero times (`moss_timing.warp`): CJK by character, Latin by word (a run of
-    ASCII letters and digits inside CJK text is one word too, or lines would spell `bug` as `b u g`); punctuation
-    joins the unit before it."""
+    Latin letters -- accented too -- and digits inside CJK text is one word, or lines would spell `bug` as `b u g`;
+    an e-mail address or URL is one unit, `_PIECE`); punctuation joins the unit before it."""
     out: list[str] = []
     for tok in _TOKEN.findall(text):
         if tok.isascii():
@@ -372,7 +462,7 @@ def merge_short(segments: Sequence[dict], *, params: seg.SplitParams, duration: 
 def word_lines(units: Iterable[dict], *, duration: float, params: seg.SplitParams, language: str | None,
                per_turn: bool = False, grid: bool = False, sentence_ends=None,
                clauses: float | None = None) -> tuple[list[dict], list[dict]]:
-    """35t (`per_turn`, `grid`, `sentence_ends`), MAI2 and Scribe: (lines, derived VAD). `units` in output order;
+    """Gemini (`per_turn`, `grid`, `sentence_ends`), MAI2 and Scribe: (lines, derived VAD). `units` in output order;
     `per_turn` keeps that order and runs the DP per speaker run, else one DP over the words by start.
     `sentence_ends(words)` sets each word's `SENTENCE_END_BONUS_KEY` (over every word, in output order);
     `clauses`: that much sentence-end evidence after every clause mark (`clause_ends`)."""
@@ -439,15 +529,56 @@ def summary(lines: Sequence[dict]) -> dict[str, Any]:
 #: The line's speaker as its ASR gave it, kept beside the new `line_speaker`.
 ASR_SPEAKER = "asr_speaker"
 SPEAKER_MARGIN = line_groups.SPEAKER_MARGIN
+SPEAKER_VOICE = line_groups.SPEAKER_VOICE
 #: Overlap cues (`overlap_cues`; the exploration's readers, `docs/joint-asr.md`): one person's pieces join across
 #: other people's lines between them when every gap along the chain is at most CUE_GAP s, those lines last CUE_INTER s
 #: at most in all, and the next piece starts at most CUE_HOLE s after the cue so far ends.
 CUE_GAP = 0.1
 CUE_INTER = 0.6
 CUE_HOLE = 1.5
+#: A joined cue's weighted characters at most, at `--split-length-scale` 1 (scaled with it, as `chars_ok_hi` is):
+#: tighter than the split's 36. On hina, where subtitlers kept one person's pieces around an interjection, they kept
+#: them in one cue 84% of the time up to 20 characters, 64% at 20-28 and 43% past 28 (owner 2026-12-09).
+CUE_CHARS = 28.0
+#: A A B -> A B B (`root_relabels`): the larger of the middle line's two gaps at most AAB_GAP s, the line at most
+#: AAB_LINE s long (the exploration's loose shape; `docs/joint-asr.md`).
+AAB_GAP = 0.5
+AAB_LINE = 1.5
+#: The key an overlap cue's line carries: its pieces in order, each `{"word": where its words start in the cue's
+#: `words`, "start": its own start, "end": its own end, "speaker": its `line_speaker` before the join}`. A line
+#: no cue joined has none. The speaker judge splits a cue back at a seam from it (`docs/joint-asr.md`).
+CUE_PIECES = "cue_pieces"
 #: A cue whose text so far ends a sentence takes no further piece (the speaker had finished). A single `.` counts;
 #: `...` does not: an unfinished line cut off by someone is what an overlap cue is for.
 SENTENCE_STOPS = "。？！?!"
+
+
+def split_rows(lines: Sequence[dict], speakers: Sequence[str], margins: Sequence[float | None],
+               splits: Mapping[int, tuple[int, str]]) -> tuple[list[dict], list[str], list[float | None]]:
+    """S'+'s splits (`moss_local.Labels.splits`: {line: (word k, the back's label)}) applied before `relabelled`: the
+    line becomes its first k words, under its own speaker, and the rest, under the back's label; each half timed and
+    written by its words, with the line's margin and every other key of the line. -> (lines, speakers, margins),
+    parallel as given."""
+    from ...text import words_to_text
+
+    out: list[dict] = []
+    who: list[str] = []
+    sure: list[float | None] = []
+    for i, (line, speaker, margin) in enumerate(zip(lines, speakers, margins, strict=True)):
+        if i not in splits:
+            out.append(line)
+            who.append(speaker)
+            sure.append(margin)
+            continue
+        k, back = splits[i]
+        words = line["words"]
+        for half, label in ((words[:k], speaker), (words[k:], back)):
+            half = [dict(w) for w in half]
+            out.append({**line, "start": half[0]["start"], "end": half[-1]["end"], "words": half,
+                        "text": words_to_text(half)})
+            who.append(label)
+            sure.append(margin)
+    return out, who, sure
 
 
 def relabelled(lines: Sequence[dict], speakers: Sequence[str], margins: Sequence[float | None], *,
@@ -460,8 +591,58 @@ def relabelled(lines: Sequence[dict], speakers: Sequence[str], margins: Sequence
         if margin is not None:
             new[SPEAKER_MARGIN] = margin
         out.append(new)
-    out = line_groups.grouped(line_groups.in_order(out), segment_ops.clamp_segment_overlaps)
+    return _per_speaker_timeline(out, duration)
+
+
+def _per_speaker_timeline(lines: Sequence[dict], duration: float) -> list[dict]:
+    """The timeline contract per speaker, as `split` keeps it: one speaker's overlapping lines pulled back."""
+    out = line_groups.grouped(line_groups.in_order(lines), segment_ops.clamp_segment_overlaps)
     out, _ = segment_ops.normalize_segment_timeline(out, audio_end=duration)
+    return out
+
+
+def root_relabels(lines: Sequence[dict], alternatives: Callable[[int], Sequence[str]], *,
+                  duration: float) -> tuple[list[dict], dict[int, str], dict[int, str]]:
+    """Two fixes of an interjection's speaker, read off three adjacent lines X, M, Y (`lines` relabelled, by start;
+    each with `asr_speaker`), both judged on the labels as given and applied together:
+
+    * P-root: X, M, Y within an overlap cue's reach (both gaps 0 to CUE_GAP s, M at most CUE_INTER s, X not closing a
+      sentence), the ASR's speakers A B A, MOSS's A A A. M takes the first of `alternatives(k)` (MOSS's other
+      candidates for the line at position k, best first, as global labels) that is neither M's label nor X's.
+    * A A B -> A B B: the larger gap 0 to AAB_GAP s, M at most AAB_LINE s, the ASR's speakers A A B, MOSS's A B B
+      (A not `UNKNOWN_SPEAKER`). M takes X's label back.
+
+    The two want M's ASR speaker unlike and like X's, so no line meets both; P-root wins if one did. -> (the lines
+    with the new labels and the timeline contract redone per speaker, P-root's {position in `lines`: new label},
+    A A B's). A relabelled line loses its voice mark (`SPEAKER_VOICE`): it was scored against the old label."""
+    root: dict[int, str] = {}
+    aab: dict[int, str] = {}
+    for k in range(1, len(lines) - 1):
+        x, m, y = lines[k - 1], lines[k], lines[k + 1]
+        a, own = x[LINE_SPEAKER], (x.get(ASR_SPEAKER), m.get(ASR_SPEAKER), y.get(ASR_SPEAKER))
+        g1, g2, held = m["start"] - x["end"], y["start"] - m["end"], m["end"] - m["start"]
+        if (0 <= g1 <= CUE_GAP and 0 <= g2 <= CUE_GAP and held <= CUE_INTER and not sentence_closed(x["text"])
+                and own[0] == own[2] != own[1] and None not in own[:2]
+                and a == m[LINE_SPEAKER] == y[LINE_SPEAKER] != UNKNOWN_SPEAKER):
+            alt = next((g for g in alternatives(k) if g not in (m[LINE_SPEAKER], a)), None)
+            if alt is not None:
+                root[k] = alt
+        if (0 <= max(g1, g2) <= AAB_GAP and held <= AAB_LINE and own[0] == own[1] != own[2]
+                and a != m[LINE_SPEAKER] == y[LINE_SPEAKER] and a != UNKNOWN_SPEAKER):
+            aab[k] = a
+    for k in root:
+        aab.pop(k, None)
+    if not root and not aab:
+        return list(lines), root, aab
+    new = {**aab, **root}
+    out = [_relabelled(line, new[k]) if k in new else line for k, line in enumerate(lines)]
+    return _per_speaker_timeline(out, duration), root, aab
+
+
+def _relabelled(line: dict, label: str) -> dict:
+    """`line` under `label`, without its voice mark: the mark was scored against the label it had."""
+    out = dict(line, **{LINE_SPEAKER: label})
+    out.pop(SPEAKER_VOICE, None)
     return out
 
 
@@ -474,10 +655,11 @@ def sentence_closed(text: str) -> bool:
 def overlap_cues(lines: Sequence[dict], *, params: seg.SplitParams) -> tuple[list[dict], list[list[int]]]:
     """(lines, the merges as lists of positions in `lines`): a line joins the open cue of its speaker when other
     people's lines lie between them (CUE_GAP, CUE_INTER, CUE_HOLE), the cue does not end a sentence, and the joined cue
-    stays within the split's limits (`dur_ok_hi`, weighted `chars_ok_hi`: `--split-length-scale` scales both). The
-    lines between are kept as they are, overlapping the cue. A joined cue: the pieces' words in order, the seam's
-    `space_before` recomputed, its text from its words; `asr_speaker` the first piece's, the margin the smallest.
-    `UNKNOWN_SPEAKER`'s lines join nothing. `lines` by start."""
+    stays within `dur_ok_hi` and CUE_CHARS weighted characters (`--split-length-scale` scales both; counted on the
+    text the join writes, `_seamed`). The lines between are kept as they are, overlapping the cue. A joined cue: the
+    pieces' words in order, the seam's `space_before` recomputed, its text from its words; `asr_speaker` the first
+    piece's, the margin the smallest, no voice mark (`SPEAKER_VOICE` scored a piece, not the cue); `CUE_PIECES`
+    where each piece was. `UNKNOWN_SPEAKER`'s lines join nothing. `lines` by start."""
     from ...text import words_to_text
 
     cues: list[dict] = []
@@ -489,8 +671,9 @@ def overlap_cues(lines: Sequence[dict], *, params: seg.SplitParams) -> tuple[lis
             cue["ids"].append(k)
             cue["end"] = line["end"]
             cue["text"] += line["text"]
+            cue["words"] = _seamed(cue["words"], line)
             continue
-        cue = {"ids": [k], "end": line["end"], "text": line["text"]}
+        cue = {"ids": [k], "end": line["end"], "text": line["text"], "words": _seamed([], line)}
         cues.append(cue)
         open_[who] = cue
     out = []
@@ -499,22 +682,35 @@ def overlap_cues(lines: Sequence[dict], *, params: seg.SplitParams) -> tuple[lis
         if len(pieces) == 1:
             out.append(pieces[0])
             continue
-        words = [dict(w) for w in pieces[0].get("words") or []]
-        for piece in pieces[1:]:
-            more = [dict(w) for w in piece.get("words") or []]
-            if words and more:
-                more[0]["space_before"] = spaced(str(words[-1].get("word", "")), str(more[0].get("word", "")))
-            words += more
-        joined = {**pieces[0], "end": pieces[-1]["end"], "words": words, "text": words_to_text(words)}
+        words: list[dict] = []
+        seams = []
+        for piece in pieces:
+            seams.append({"word": len(words), "start": piece["start"], "end": piece["end"],
+                          "speaker": piece[LINE_SPEAKER]})
+            words = _seamed(words, piece)
+        joined = {**pieces[0], "end": pieces[-1]["end"], "words": words, "text": words_to_text(words),
+                  CUE_PIECES: seams}
         sure = [p[SPEAKER_MARGIN] for p in pieces if p.get(SPEAKER_MARGIN) is not None]
         joined.pop(SPEAKER_MARGIN, None)
+        joined.pop(SPEAKER_VOICE, None)
         if sure:
             joined[SPEAKER_MARGIN] = min(sure)
         out.append(joined)
     return line_groups.in_order(out), [c["ids"] for c in cues if len(c["ids"]) > 1]
 
 
+def _seamed(words: list[dict], piece: dict) -> list[dict]:
+    """`words` and then `piece`'s (copies), the seam's `space_before` recomputed: an overlap cue's join, which its
+    length check counts on too."""
+    more = [dict(w) for w in piece.get("words") or []]
+    if words and more:
+        more[0]["space_before"] = spaced(str(words[-1].get("word", "")), str(more[0].get("word", "")))
+    return [*words, *more]
+
+
 def _joins(cue: dict, line: dict, lines: Sequence[dict], k: int, params: seg.SplitParams) -> bool:
+    from ...text import words_to_text
+
     who = line[LINE_SPEAKER]
     between = [x for j, x in enumerate(lines[:k])
                if j not in cue["ids"] and cue["end"] <= x["start"] < line["start"]]
@@ -526,4 +722,9 @@ def _joins(cue: dict, line: dict, lines: Sequence[dict], k: int, params: seg.Spl
             and sum(x["end"] - x["start"] for x in between) <= CUE_INTER
             and line["start"] - cue["end"] <= CUE_HOLE
             and line["end"] - first["start"] <= params.dur_ok_hi
-            and weighted_char_count(cue["text"] + line["text"]) <= params.chars_ok_hi)
+            and weighted_char_count(words_to_text(_seamed(cue["words"], line))) <= _cue_chars(params))
+
+
+def _cue_chars(params: seg.SplitParams) -> float:
+    """CUE_CHARS at `params`' length scale (the ratio of its `chars_ok_hi` to the default's)."""
+    return CUE_CHARS * params.chars_ok_hi / seg.DEFAULT_SPLIT_PARAMS.chars_ok_hi

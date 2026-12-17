@@ -13,7 +13,7 @@ as h costs ``near`` (ヘイワット for テイワット). A span kind passes at
 kanji word span at ``KANA_ON_WORD``; hiragana runs only stand in for katakana terms (さんご is coral, not 珊瑚). Terms
 the caller marks *frequent* (written verbatim elsewhere in the recording) pass katakana spans at ``FREQUENT``.
 A (term, span surface) pair whose rate on the glossary's background rows reaches ``NOISE_LINE`` is dropped.
-The thresholds were chosen on held-out recordings (docs/llm_design_notes.md, the game glossary's decision record).
+The thresholds were chosen on held-out recordings (docs/ledgers/llm_design_notes.md, the game glossary's decision record).
 
 Needs the ``kb-phonetic`` extra (pyopenjtalk-plus, which brings Sudachi and its core dictionary, and rapidfuzz).
 """

@@ -2,7 +2,7 @@
 
 Reads what `run.py` left and writes `acceptance.json` beside it. The numbers are
 the review triggers of README_DEV.md (development principles, class A), which
-default to docs/bench-baselines.md section 10; the hardware plan adds coverage,
+default to docs/experiments/bench-baselines.md section 10; the hardware plan adds coverage,
 beam-rung exclusion, refine fallback and per-duration reporting. Exceeding a
 trigger is **not a failure**: it asks for a written review against the three
 questions (same-signed bias beyond the trigger on every file? a proportion that
@@ -57,7 +57,7 @@ def match_by_overlap(segment: dict, others: list[dict]) -> dict | None:
         return best
     return None
 
-#: docs/bench-baselines.md section 10, criteria 1-3, as review triggers.
+#: docs/experiments/bench-baselines.md section 10, criteria 1-3, as review triggers.
 TRIGGERS = {
     "sim_median_min": 1.0,
     "below_098_pct_max": 0.5,

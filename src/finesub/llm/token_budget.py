@@ -35,6 +35,7 @@ from finesub_bootstrap.processes import no_window
 from .http import llm_http_client
 from .routing.config import DEFAULT_LIMITS, GEMINI_31_FLASH_LITE, ModelLimits
 from .routing.profiles import DEFAULT_PROFILE, TranslationProfile, expected_output_tokens
+from .side_tracks.tracks import guard_tokens
 
 
 class TokenBudgetError(ValueError):
@@ -609,7 +610,7 @@ def _warn_heuristic_once(errors: Sequence[str]) -> None:
     warn_visibly(
         "token-count-heuristic",
         "token 计数改用本地估算（偏大约 1–8%，窗口会略小）：" + "；".join(error[:200] for error in errors),
-        action="装上 tokcount 可离线精确计数，见 docs/manual/env.md",
+        action="装上 tokcount 可离线精确计数，见 docs/manual/reference/agent-and-runtime.md「Key 池规则、环境变量与额度冻结」",
     )
 
 
@@ -722,6 +723,14 @@ class CorrectionBudget:
     subtitle_input_tokens: int
     estimated_output_tokens: int
     token_counter_source: str
+    #: The window's `<side_tracks>` tokens: in ``input_tokens`` in full, never in the output estimate, 1/3
+    #: against the subtitle quality cap (`guard_tokens`).
+    side_track_tokens: int = 0
+
+    @property
+    def guard_tokens(self) -> int:
+        """What the window weighs against `max_window_subtitle_tokens`."""
+        return guard_tokens(self.subtitle_input_tokens, self.side_track_tokens)
 
 
 def requested_output_limit(limits: ModelLimits = DEFAULT_LIMITS) -> int:
@@ -734,6 +743,7 @@ def build_correction_budget(
     subtitle_input_tokens: int,
     token_counter_source: str,
     profile: TranslationProfile = DEFAULT_PROFILE,
+    side_track_tokens: int = 0,
 ) -> CorrectionBudget:
     # Output expectation is k x c x csv_tokens per the route/level profile
     # (the old "csv x 5 + 10k" heuristic was replaced by the mm-med preset).
@@ -743,6 +753,7 @@ def build_correction_budget(
         subtitle_input_tokens=subtitle_input_tokens,
         estimated_output_tokens=output_tokens,
         token_counter_source=token_counter_source,
+        side_track_tokens=side_track_tokens,
     )
 
 

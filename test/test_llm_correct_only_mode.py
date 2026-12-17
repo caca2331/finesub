@@ -1,4 +1,4 @@
-"""A Chinese source only corrects (docs/llm_harness_behavior.md「只纠错」): how a task decides it, records it and
+"""A Chinese source only corrects (docs/llm_harness_behavior/correct-only.md): how a task decides it, records it and
 resumes it, and what it switches -- the prompt set, the style, pass 3, the knowledge base."""
 
 from __future__ import annotations

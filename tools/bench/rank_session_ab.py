@@ -1,4 +1,4 @@
-"""Blind per-window ranking of every run of two session-mode arms (docs/llm_local_agent_experiments.md §3.5).
+"""Blind per-window ranking of every run of two session-mode arms (docs/experiments/llm_local_agent_experiments.md §3.5).
 
 Pairwise judging needs a pair per comparison; with three runs per arm that is
 fifteen pairs per material. Ranking all six translations of one window in one

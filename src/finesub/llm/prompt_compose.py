@@ -9,12 +9,18 @@ documented in ``docs/llm_prompts.md``.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 import re
 from string import Template
 from typing import TYPE_CHECKING, Callable, Dict, Mapping, Sequence, Tuple
 
-from .chunking import ASR_RESULT_CSV_HEADER, Seam, asr_result_header
+from .chunking import (
+    ASR_RESULT_CSV_HEADER,
+    Seam,
+    asr_result_header,
+    judges_media,
+)
 from .routing.config import CapabilityTier, KB_TRANSFER_MAX_ENTRIES
 from .output_protocol import correction_output_header
 from .example_builder import EXAMPLES_DIR, EXAMPLES_ZH_DIR, build_examples
@@ -22,25 +28,35 @@ from .prompt_constants import Thresholds
 from .prompt_tables import PROMPT_TEMPLATE_DIR, prompt_phrases, task_mode_texts
 from .prompt_variants import CorrectionVariant, grouped_variant, resolve_variant
 from .routing.profiles import DEFAULT_PROFILE, TranslationProfile
+from .side_tracks.tracks import (
+    AUDIO_ABSENT,
+    AUDIO_PARTIAL,
+    CHAT_AFTER,
+    CHAT_BEFORE,
+    CHAT_BUCKET_SECONDS,
+    KIND_CHAT,
+    KIND_MEDIA,
+    SideTracks,
+)
 
 if TYPE_CHECKING:
     from .window_speakers import WindowSpeakers
 
-PROMPT_VERSION = "zh-subtitle-correction-csv-v135"
+PROMPT_VERSION = "zh-subtitle-correction-csv-v136"
 #: Three passes' pass 2 (the correction window over lines pass 1 grouped) versions its prompt on its own, so a
 #: change to it does not void the windows single-pass tasks already delivered, nor the other way round.
-GROUPED_PROMPT_VERSION = "zh-subtitle-correction-3pass-v37"
+GROUPED_PROMPT_VERSION = "zh-subtitle-correction-3pass-v38"
 #: capableC-tracked (a single-judged task's windows, `prompt_variants._CAPABLE_C_TRACKED`): they carry their speaker material
 #: (`SubtitleWindow.speakers`), and a window record names this version (`commit.window_prompt_version`).
-TRACKED_PROMPT_VERSION = "zh-subtitle-correction-tracked-v12"
+TRACKED_PROMPT_VERSION = "zh-subtitle-correction-tracked-v13"
 
 # No session asks for a visible reasoning block: in real zero-thinking calls of capable models the thinking never
-# moved into it (docs/llm_design_notes.md「模型回答退化的判据与重试的决策记录」), and a reasoning block asked for in the open gets Claude's
+# moved into it (docs/ledgers/llm_design_notes.md「模型回答退化的判据与重试的决策记录」), and a reasoning block asked for in the open gets Claude's
 # `reasoning_extraction` refusal -- the correction window dropped it in v107–v109, the other sessions on 2026-11-08.
 # basicA alone opens its delivery with `<decisions>` (v109, its own output contract and user template): a list of
 # conclusions, not a derivation. Flash Lite thinks zero tokens at low, and without such a block its whole-window
 # repair re-sent the same wrong answer up to the attempt cap where the old block's restated rule fixed it in one
-# round (docs/llm_design_notes.md, the efficiency decisions). A `<reasoning>` a model still writes on its own is
+# round (docs/ledgers/llm_design_notes.md, the efficiency decisions). A `<reasoning>` a model still writes on its own is
 # tolerated: parsers read only the blocks they need (`output_tags`, `proposals.strip_reasoning`).
 
 
@@ -186,6 +202,23 @@ def load_prompt_template(name: str, *, strict: bool = False, **values: object) -
     return template.safe_substitute(defaults)
 
 
+def _today() -> str:
+    """This machine's date, ISO. Tests pin it (`test/conftest.py`), so rendered prompts stay comparable."""
+
+    return date.today().isoformat()
+
+
+def search_date_note() -> str:
+    """Today's date, for every prompt that lets its session search the web: it is how a model reads "latest" or
+    "recent" and tells a stale page from a current one. The one source for all of them, so no backend's own
+    injection (Codex's `<environment_context>`) is relied on (docs/llm_prompts.md「检索 prompt 里的日期」).
+
+    It goes where the prompt first says the session may search, inside the run's fixed rules: it is the same for
+    every call of a run and every run of a day, so the cross-window prompt cache keeps the rules it follows."""
+
+    return load_prompt_template("fragment_search_date_v1.md", strict=True, today=_today()).strip()
+
+
 # Phrase-level parameters, one layer per switch axis (docs/llm_prompts.md). Structural
 # differences stay whole fragment files ("变体优先做整文件"). Every key belongs
 # to exactly one layer; phrases that used to weld several axes together --
@@ -302,14 +335,19 @@ def _verify_basis(profile: TranslationProfile) -> str:
     )
 
 
-def _input_inventory(profile: TranslationProfile, *, knowledge_enabled: bool) -> str:
-    """The "you will be given ..." list in the role fragments."""
+def _input_inventory(profile: TranslationProfile, *, knowledge_enabled: bool,
+                     side_tracks: frozenset[str] = frozenset()) -> str:
+    """The "you will be given ..." list in the role fragments; ``side_tracks``: the kinds of track the task has."""
 
     parts = [_INPUT_INVENTORY_MEDIA[profile.correction_media], "背景资料"]
     if knowledge_enabled:
         parts.append("知识库词条")
     if profile.continuity == "serial":
         parts.append("此前窗口的累积建议台账")
+    if KIND_MEDIA in side_tracks:
+        parts.append(prompt_phrases("side_tracks")["inventory"])
+    if KIND_CHAT in side_tracks:
+        parts.append(prompt_phrases("side_tracks")["inventory_chat"])
     parts.append("本窗只读前文 ASR")
     return _join_cn(parts)
 
@@ -329,7 +367,7 @@ def _background_sources(*, knowledge_enabled: bool) -> str:
 
 
 def _modal_params(
-    profile: TranslationProfile, *, knowledge_enabled: bool = True
+    profile: TranslationProfile, *, knowledge_enabled: bool = True, side_tracks: frozenset[str] = frozenset()
 ) -> Dict[str, str]:
     """Merge the per-axis layers into the substitution map."""
 
@@ -340,7 +378,7 @@ def _modal_params(
         params.update(_VIDEO_PARAM_OVERRIDES)
     params["verify_basis"] = _verify_basis(profile)
     params["input_inventory"] = _input_inventory(
-        profile, knowledge_enabled=knowledge_enabled
+        profile, knowledge_enabled=knowledge_enabled, side_tracks=side_tracks
     )
     return params
 
@@ -583,16 +621,23 @@ def render_slot(
 REPAIR_ROUND_FRAGMENT = "fragment_repair_round_v1.md"
 
 
-def _dropped_columns_clause(output_has_start: bool, turns: bool, tracks: bool = False) -> str:
+def _dropped_columns_clause(output_has_start: bool, turns: bool, tracks: bool = False, media: bool = False) -> str:
+    """``tracks``: capableC-tracked's `track` column; ``media``: `chunking.judges_media`'s answer, the `媒体` column."""
     columns = [
         *([] if output_has_start else ["`start`"]),
         "`duration`",
         "`gap`",
         *(["`turn`"] if turns else []),
         *(["`track`"] if tracks else []),
+        *(["`媒体`"] if media else []),
     ]
     return load_prompt_template("fragment_output_dropped_columns_v1.md", strict=True,
                                 columns="、".join(columns)).strip()
+
+
+def _media_phrase(name: str) -> str:
+    """The `媒体` column's phrase ``name`` in `[side_tracks]`: `cell`, `item`, `type_clause`, `type_reminder`."""
+    return prompt_phrases("side_tracks")[f"media_{name}"]
 
 
 def compose_repair_turns(
@@ -900,6 +945,7 @@ def compose_correction_system(
     agentic: bool = False,
     length_scale: float | None = None,
     track_marks: bool = False,
+    side_tracks: SideTracks | None = None,
 ) -> str:
     """Assemble the correction system prompt for a profile.
 
@@ -932,11 +978,16 @@ def compose_correction_system(
     ``track_marks``: a capableC-tracked window whose track cells show a confidence mark, which its shape section
     then explains (`_track_words`). Every other set ignores it.
 
+    ``side_tracks``: the task's side tracks (`SubtitleWindow.side_tracks`): the rules section, rendered for the
+    `audio` kinds the task has, and `media` in the `type` column where a track's sound is heard. The same for
+    every window of the task, empty slice or not, so the system prompt stays one per task; without them the
+    prompt is word for word what it was.
+
     The ``<keep_entries>`` block only appears when the window's pruning
     decision is actually honoured: with no knowledge base there is nothing to
     prune, and with no per-window query round the harness force-transfers the
     whole set instead, because a dropped entry could never be requested back
-    (docs/llm_harness_behavior.md).
+    (docs/llm_harness_behavior/switches-and-task-graph.md「窗口能力授权」).
 
     The prompt *set* comes from a :class:`CorrectionVariant`. Production passes ``variant``: the name the
     task-group cell for the profile's difficulty carries (quality and intermediate: capableC, for capable
@@ -953,8 +1004,12 @@ def compose_correction_system(
         v = grouped_variant(v)
         turns = True
     thresholds = v.own_thresholds(thresholds)
+    media = judges_media(turns, side_tracks)
     mode = mode_texts(v)
-    params = _with_mode(_modal_params(profile, knowledge_enabled=knowledge_enabled), mode)
+    params = _with_mode(_modal_params(profile, knowledge_enabled=knowledge_enabled,
+                                      side_tracks=side_tracks.kinds if side_tracks else frozenset()), mode)
+    if media:
+        params["insert_type_clause"] = _media_phrase("type_clause") + params["insert_type_clause"]
     context = PromptContext(
         profile=profile,
         knowledge_enabled=knowledge_enabled,
@@ -989,6 +1044,7 @@ def compose_correction_system(
         "retrieval",
         context,
         **mode,
+        search_date=search_date_note(),
         search_results_usage=search_results_usage(
             prepare=False, task_update_feedback=task_update_feedback, knowledge=knowledge_enabled,
             self_search=self_search, names_only=v.correct_only,
@@ -1074,12 +1130,15 @@ def compose_correction_system(
             "fragment_csv_input_v1.md",
             csv_time_col_name=params["csv_time_col_name"],
             csv_time_note=params["csv_time_note"],
-            asr_result_header=asr_result_header(turns, tracks=v.tracked),
-            turn_cell=_turn_fragment(v.turn_cell_fragment, turns, keyed),
+            asr_result_header=asr_result_header(turns, tracks=v.tracked, media=media),
+            turn_cell=_turn_fragment(v.turn_cell_fragment, turns, keyed)
+            + (_media_phrase("cell") if media else ""),
             turn_column_item=(
                 "\n" + _turn_fragment(v.turn_column_fragment, True, keyed) if turns else ""
-            ) + ("\n" + load_prompt_template(TRACK_COLUMN_FRAGMENT).strip() if v.tracked else ""),
+            ) + ("\n" + load_prompt_template(TRACK_COLUMN_FRAGMENT).strip() if v.tracked else "")
+            + ("\n" + _media_phrase("item") if media else ""),
         ).strip(),
+        side_tracks_block=_side_tracks_rules(side_tracks, task_update_feedback, media),
         output_contract_block=load_prompt_template(
             v.output_contract_fragment,
             **thresholds.params(),
@@ -1092,7 +1151,7 @@ def compose_correction_system(
             output_column_count=len(output_header.split("|")),
             # The input columns the output leaves out, said where the header is (weak models carry the
             # input's column layout over, v55–v58).
-            dropped_columns_clause=_dropped_columns_clause(v.output_has_start, turns, v.tracked),
+            dropped_columns_clause=_dropped_columns_clause(v.output_has_start, turns, v.tracked, media),
             output_start_clause=(
                 "\n" + load_prompt_template("fragment_output_start_v1.md").rstrip("\n") if v.output_has_start else ""
             ),
@@ -1148,6 +1207,70 @@ def _speakers_block(v: CorrectionVariant, speakers: "WindowSpeakers | None") -> 
                                 profiles=speakers.profiles).strip() + "\n\n"
 
 
+def _intro_and_rules(name: str, **values: object) -> tuple[str, list[str]]:
+    """A side-track fragment's intro paragraph and its rules, unnumbered: a rule is a line at the margin, its
+    indented or blank lines after it belong to it."""
+    intro, _, body = load_prompt_template(name, strict=True, **values).rstrip("\n").partition("\n\n")
+    rules: list[str] = []
+    for line in body.split("\n"):
+        if line and not line[0].isspace():
+            rules.append(line)
+        else:
+            rules[-1] += "\n" + line
+    return intro, rules
+
+
+#: The rules on using a media track by its own description (`reliability`), shared by the correction, the
+#: preparation task and pass 3 (owner 2026-12-01: general rules over fixed kinds of source).
+SIDE_TRACKS_TRUST_TEMPLATE = "fragment_side_tracks_trust_v1.md"
+
+
+def side_tracks_trust_rules() -> str:
+    return load_prompt_template(SIDE_TRACKS_TRUST_TEMPLATE, strict=True).strip()
+
+
+def _side_tracks_rules(side_tracks: SideTracks | None, feedback: bool, media: bool = False) -> str:
+    """The system's 旁轨 section, by the kinds of track the task has: an intro per kind, then the rules numbered in
+    order -- not lines to work, the media rules (with one `type` clause per `audio` kind), the chat rules, not
+    instructions, and the feedback rule. A heard track's clause (``media``, `chunking.judges_media`) has `media`
+    written on the lines the speaker judge marked (`媒体`); a `partial` track adds one line to it. A task with media
+    tracks alone reads as it did before chat tracks existed, word for word."""
+    if side_tracks is None:
+        return ""
+    words = prompt_phrases("side_tracks")
+    kinds = side_tracks.kinds
+    intros: list[str] = []
+    rules = [words["rule_not_lines"]]
+    if KIND_MEDIA in kinds:
+        clauses = []
+        if media:
+            clauses.append(load_prompt_template("fragment_side_tracks_present_v1.md", strict=True).rstrip())
+            if AUDIO_PARTIAL in side_tracks.audios:
+                clauses.append(words["partial_clause"])
+        if AUDIO_ABSENT in side_tracks.audios:
+            clauses.append(load_prompt_template("fragment_side_tracks_absent_v1.md", strict=True).rstrip())
+        intro, media_rules = _intro_and_rules("fragment_side_tracks_media_v1.md", audio_rules="\n".join(clauses),
+                                             trust=side_tracks_trust_rules())
+        intros.append(intro)
+        rules += media_rules
+    if KIND_CHAT in kinds:
+        intro, chat_rules = _intro_and_rules(
+            "fragment_side_tracks_chat_v1.md",
+            opening=words["chat_opening_after_media" if KIND_MEDIA in kinds else "chat_opening"],
+            name_sources=words["chat_name_sources_with_media" if KIND_MEDIA in kinds else "chat_name_sources"],
+            before=f"{CHAT_BEFORE:g}", after=f"{CHAT_AFTER:g}", bucket=f"{CHAT_BUCKET_SECONDS:g}",
+            paid_mark=words["paid_mark"].format(amount="金额"))
+        intros.append(intro)
+        rules += chat_rules
+    rules.append(words["not_instructions_" + ("both" if len(kinds) > 1 else
+                                              "chat" if KIND_CHAT in kinds else "media")])
+    if feedback:
+        rules.append(words["feedback_rule"])
+    return load_prompt_template("fragment_side_tracks_rules_v1.md", strict=True, intro="\n".join(intros),
+                                rules="\n".join(f"{number}. {rule}" for number, rule in enumerate(rules, 1))
+                                ).strip()
+
+
 def compose_correction_user(
     profile: TranslationProfile = DEFAULT_PROFILE,
     *,
@@ -1175,6 +1298,8 @@ def compose_correction_user(
     user_requests: bool = False,
     extra_style: str = "",
     speakers: "WindowSpeakers | None" = None,
+    side_tracks_block: str = "",
+    side_tracks: SideTracks | None = None,
     self_search: bool = False,
 ) -> str:
     """``turns``, ``grouped``, ``keyed``, ``agentic`` and ``length_scale`` as in :func:`compose_correction_system`. ``style_pick_reminder`` leads the first reminder item and the closing
@@ -1184,7 +1309,11 @@ def compose_correction_user(
     closing reminder names it too. ``user_requests``: the window's background carries requests the
     preparation task relayed from the user, which a block then says how to follow; it ranks them below
     ``--extra-style`` only where that block is in the system (a translation). ``speakers``: a capableC-tracked
-    window's speaker material (`window_speakers`), whose title, candidates and profiles the user message shows."""
+    window's speaker material (`window_speakers`), whose title, candidates and profiles the user message shows.
+    ``side_tracks_block``: the window's slice of the task's side tracks (`side_tracks.tracks.render_window_tracks`), empty
+    in a task without them; ``side_tracks``: the window's tracks (`SubtitleWindow.side_tracks`); where a track's
+    sound is in the recording and the window has speaker labels (`chunking.judges_media`) the closing reminder
+    names the `media` type."""
 
     thresholds = Thresholds.at(length_scale)
     v = resolve_variant(variant, tier)
@@ -1192,6 +1321,7 @@ def compose_correction_user(
         v = grouped_variant(v)
         turns = True
     thresholds = v.own_thresholds(thresholds)
+    media = judges_media(turns, side_tracks)
     mode = mode_texts(v)
     params = _with_mode(_modal_params(profile), mode)
     serial = profile.continuity == "serial"
@@ -1210,7 +1340,7 @@ def compose_correction_user(
     output_header = correction_output_header(v)
     # Same predicates as the system-side slots: the ledger section and the
     # <next_advice>/<keep_entries> demands exist only where something reads
-    # them back (docs/llm_harness_behavior.md).
+    # them back (docs/llm_harness_behavior/switches-and-task-graph.md「窗口能力授权」).
     if serial:
         trailing_blocks_reminder = load_prompt_template(
             "fragment_trailing_blocks_serial_v1.md",
@@ -1293,6 +1423,12 @@ def compose_correction_user(
         current_asr_csv=current_asr_csv,
         current_asr_row_count=current_asr_row_count,
         overlap_candidates_block=overlap_candidates_block,
+        side_tracks_input_block=(
+            load_prompt_template("fragment_side_tracks_input_v1.md", strict=True,
+                                 side_tracks=side_tracks_block).strip() + "\n\n"
+            if side_tracks_block else ""
+        ),
+        media_type_reminder=_media_phrase("type_reminder") if media else "",
         merge_reminder=v.merge_reminder + _turn_fragment(v.turn_reminder_fragment, turns, keyed),
         mid_reminder_merge_rule=v.mid_reminder_merge_rule,
         merge_habit_reminder=v.merge_habit_reminder,
@@ -1308,5 +1444,5 @@ def compose_correction_user(
         rendered,
         output_header=output_header,
         include_output_blocks=True,
-        input_header=asr_result_header(turns, tracks=v.tracked),
+        input_header=asr_result_header(turns, tracks=v.tracked, media=media),
     )

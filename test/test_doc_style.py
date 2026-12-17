@@ -50,7 +50,7 @@ def _mask(text: str) -> str:
 def _documents() -> list[Path]:
     found: list[Path] = []
     for scope in _SCOPES:
-        found.extend(sorted((REPOSITORY_ROOT / scope).glob("*.md")))
+        found.extend(sorted((REPOSITORY_ROOT / scope).rglob("*.md")))
     return found
 
 

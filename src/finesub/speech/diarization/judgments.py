@@ -29,7 +29,7 @@ unless a unit judged after it carried the track on (units judged in order hand t
 the previous one opened or used, owner 2026-10-09), which the sidecar records as that unit's id and
 label (and the opener's verdict). So the numbering follows from the stable and the sidecar alone, whatever order they finished in.
 
-Three passes (`docs/llm_harness_behavior.md`「说话人裁判」) have the judge answer pass 1's shape as well: each unit
+Three passes (`docs/llm_harness_behavior/speaker-judge.md`「三个 pass 的 Pass 1 与音频补行」) have the judge answer pass 1's shape as well: each unit
 then also holds `acts` (row id -> `{"act", "why"}`: `join`, `may_join` or `drop`) and the acts it set aside
 (`ignored`). A three-pass task asks for `acts` (`holds(shape=...)`, `covers`, `read_acts`), so a unit judged
 without them is judged again, while a single-pass task reuses a unit that has them. A unit marked `trackless`
@@ -54,6 +54,21 @@ start, as long as it was heard (at least `MIN_INSERT_SECONDS`), cut at the next 
 yet: an insert with less than `MIN_INSERT_SECONDS` of room is deferred -- kept, with the seconds it was heard at
 for when they may, but not shown. No original row moves or shrinks. Every row counts as a neighbour, a dropped
 one included.
+
+A judge that read the task's side tracks (a task with a `present` track) also names each row's category (`cats`: row
+id -> one of `CATS`, every judged row), and a split's second half and an insert theirs (`cat`). The categories go
+with the rows, not the tracks: an acoustic track often holds the streamer and the media alike. Their presence, with
+the tracks' digest (`side_tracks`), is the unit's record that it read these side tracks: a task that reads them
+asks for both (`holds(side=<digest>)`).
+
+A cloud task's pass 1 also does the merge step (`llm.stages.speaker_judge.merge_step`): it may cut a rule cue back at
+the seams the overlap-cue rule recorded (`CUE_SPLITS`: the row, which seam, who speaks the part after it, written as a
+result is -- none for the row's own) and merge one person's two lines that someone's interjection split (`LINE_MERGES`:
+rows `x` and `y`). A unit of that step always has both fields (empty when it found nothing, with `merges_unread` when
+its reply had no `<merges>` block); a unit without them was judged before the step existed and merges and cuts
+nothing. Like the audio split, the cuts and merges are made in the lines after the judge (`product`): a cut's parts
+take the pieces' own times, a merged line runs from x's start to y's end and y leaves the lines. A cut whose seam the
+row no longer has is not read.
 """
 
 from __future__ import annotations
@@ -70,7 +85,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from .labels import SegmentSpeaker, filled_track, speaker_of
-from ...subtitles.stable_rows import read_rows
+from ...subtitles.stable_rows import cue_pieces, read_rows
 
 SIDECAR_SUFFIX = "-speaker-judge.json"
 #: 2: one window per correction window, cut into `parts` only when its answer does not fit (owner
@@ -90,6 +105,17 @@ SHAPE_TRACKED = "tracked"
 CHARS_PER_SECOND = 7.0
 #: The least room an insert shows in; with less it is deferred.
 MIN_INSERT_SECONDS = 0.5
+#: Each row's category, where the judge read the task's side tracks (a `present` track): who the
+#: words a row holds belong to, by role -- the material's own people, someone else there with them, the played
+#: media itself, or not told. A row, a split's second half or an insert with none written reads as unclear.
+CAT_MAIN = "main"
+CAT_ONSITE = "onsite"
+CAT_MEDIA = "media"
+CAT_UNCLEAR = "unclear"
+CATS = (CAT_MAIN, CAT_ONSITE, CAT_MEDIA, CAT_UNCLEAR)
+#: The merge step's two fields of a unit (`merges` is the file-wide merge of tracks, another thing)
+LINE_MERGES = "line_merges"
+CUE_SPLITS = "cue_splits"
 
 
 def sidecar_path(stable_json: str | Path) -> Path:
@@ -167,6 +193,8 @@ class Inserted:
     track: int
     heard: tuple[float, float]
     shown: tuple[float, float] | None
+    #: its category (`CATS`); None where its unit did not read the side tracks
+    cat: str | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +226,18 @@ class Judgments:
     #: the merges made, and the pairs the judge called one person that the gate refused (`(a, b, why)`)
     merges: tuple[Merge, ...] = ()
     refused: tuple[tuple[int, int, str], ...] = ()
+    #: track -> the candidate the judge identified it as, for each track (after `merged`) whose votes name one
+    #: candidate and only one (`merges`); what the product shows beside its number (`product.track_labels`)
+    names: Mapping[int, str] = field(default_factory=dict)
+    #: row id -> its category (`CATS`), from the units that read the side tracks; a split row's is its first half's
+    cats: Mapping[str, str] = field(default_factory=dict)
+    #: row id -> the category of its second half, for each split row of those units
+    half_cats: Mapping[str, str] = field(default_factory=dict)
+    #: row id -> the seams (from 1) a rule cue is cut back at, each with the track of the part after it (None: the
+    #: row's own), in seam order
+    cue_splits: Mapping[str, tuple[tuple[int, int | None], ...]] = field(default_factory=dict)
+    #: (x, y): row y's text and end go to row x, row y leaves the lines; in row order of x
+    line_merges: tuple[tuple[str, str], ...] = ()
 
 
 def _warn(message: str) -> None:
@@ -356,7 +396,7 @@ def verdict_of(entry: Mapping[str, Any]) -> str:
     """One unit's verdict as it stands -- its key and its results: what a later unit carrying one of its new
     tracks on names, so a re-judged opener (the same label, maybe another person) never inherits it."""
     payload = json.dumps({"key": entry.get("key"), "results": entry.get("results"),
-                          **{name: entry[name] for name in ("splits", "inserts", "cuts") if name in entry}},
+                          **{name: entry[name] for name in ("splits", "inserts", "cuts", CUE_SPLITS) if name in entry}},
                          ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
@@ -378,6 +418,17 @@ def _well_formed(results: Any) -> bool:
     return True
 
 
+def _well_formed_cats(cats: Any) -> bool:
+    """Whether a unit's categories read: row id -> one of `CATS`. Their presence says the unit read the side
+    tracks (`holds(side=...)`)."""
+    return isinstance(cats, Mapping) and all(isinstance(row, str) and cat in CATS for row, cat in cats.items())
+
+
+def _cat(edit: Mapping[str, Any]) -> str:
+    """A split's second half's or an insert's category, unclear when it has none that reads."""
+    return edit.get("cat") if edit.get("cat") in CATS else CAT_UNCLEAR
+
+
 def _well_formed_acts(acts: Any) -> bool:
     """Whether a unit's shape answers read: row id -> `{"act", "why"}`."""
     return isinstance(acts, Mapping) and all(
@@ -390,6 +441,20 @@ def _well_formed_splits(splits: Any) -> bool:
     return _well_formed(splits) and all(
         isinstance(split.get("at"), int) and not isinstance(split.get("at"), bool) and split["at"] > 0
         and any(split.get(key) is not None for key in ("track", "label", "carried")) for split in splits)
+
+
+def _well_formed_cue_splits(splits: Any) -> bool:
+    """Whether a unit's cut rule cues read: results that each carry a seam (from 1)."""
+    return _well_formed(splits) and all(
+        isinstance(split.get("seam"), int) and not isinstance(split.get("seam"), bool) and split["seam"] >= 1
+        for split in splits)
+
+
+def _well_formed_line_merges(merges: Any) -> bool:
+    """Whether a unit's line merges read: a list of `{"x": row, "y": row}`."""
+    return isinstance(merges, list) and all(
+        isinstance(merge, Mapping) and isinstance(merge.get("x"), str) and isinstance(merge.get("y"), str)
+        for merge in merges)
 
 
 def _well_formed_cuts(cuts: Any) -> bool:
@@ -424,9 +489,13 @@ def _well_formed_inserts(inserts: Any) -> bool:
 
 
 def holds(segments: Sequence[Mapping[str, Any]], unit: Unit, tracks: Sequence[int] | None = None, *,
-          shape: str | None = None) -> bool:
+          shape: str | None = None, side: str | None = None) -> bool:
     """Whether a unit's verdict stands for the pass 1 `shape` asks for: it succeeded, on these very rows, and
-    what that pass 1 reads is there and reads -- the results, and the acts (not for the judge alone)."""
+    what that pass 1 reads is there and reads -- the results, and the acts (not for the judge alone); with
+    ``side`` (the judge reads the side tracks, L: their `side_tracks.tracks.digest`) the categories too, given on these
+    very tracks. A unit judged without them, or on other tracks (an offset put right, another file), is owed: the
+    unit's key holds the rows and tracks only, so its verdict would otherwise stand with no media line in it, or
+    with the media lines of tracks no longer there."""
     entry = unit.entry
     ids = segment_ids(segments)
     if entry.get("status") != "success":
@@ -435,7 +504,9 @@ def holds(segments: Sequence[Mapping[str, Any]], unit: Unit, tracks: Sequence[in
     return _well_formed(entry.get("results")) and \
         _well_formed_splits(entry.get("splits", [])) and _well_formed_fills(entry.get("fills", [])) and \
         _well_formed_inserts(entry.get("inserts", [])) and _well_formed_cuts(entry.get("cuts", [])) and \
+        _well_formed_cue_splits(entry.get(CUE_SPLITS, [])) and _well_formed_line_merges(entry.get(LINE_MERGES, [])) and \
         (shape is None or _well_formed_acts(entry.get("acts"))) and \
+        (side is None or (_well_formed_cats(entry.get("cats")) and entry.get("side_tracks") == side)) and \
         entry.get("key") == window_key(segments[unit.low:unit.high], ids[unit.low:unit.high], tracks)
 
 
@@ -476,6 +547,10 @@ def resolve(segments: Sequence[Mapping[str, Any]], found: Sequence[Unit], *,
     halves: dict[str, tuple[int, int]] = {}
     fills: dict[str, Mapping[str, Any]] = {}
     inserts: list[tuple[Mapping[str, Any], int]] = []
+    cats: dict[str, str] = {}
+    half_cats: dict[str, str] = {}
+    cue_splits: dict[str, dict[int, int | None]] = {}
+    line_merges: list[tuple[str, str]] = []
     counter = [largest_track(segments) + 1]
     cut_from: dict[int, list[tuple[int, int, str, str, str]]] = {}  # at, its track, cutter, piece, cutter's state
     owner: dict[int, Unit] = {}  # row index -> the unit holding it
@@ -517,6 +592,9 @@ def resolve(segments: Sequence[Mapping[str, Any]], found: Sequence[Unit], *,
                 return None
             return row
 
+        read_cats = _well_formed_cats(unit.entry.get("cats"))
+        if read_cats:
+            cats.update((row, cat) for row, cat in unit.entry["cats"].items() if low <= position.get(row, -1) < high)
         for result in unit.entry.get("results") or ():
             row = own(result)
             if row is None:
@@ -530,12 +608,26 @@ def resolve(segments: Sequence[Mapping[str, Any]], found: Sequence[Unit], *,
             words = segments[position[row]].get("words") or [] if row is not None else []
             if row is not None and split["at"] < len(words) and (track := track_of(split)) is not None:
                 halves[row] = (int(split["at"]), track)
+                if read_cats:
+                    half_cats[row] = _cat(split)
+        for split in unit.entry.get(CUE_SPLITS) or ():
+            row = own(split)
+            pieces = cue_pieces(segments[position[row]]) if row is not None else None
+            if pieces is None or split["seam"] >= len(pieces):
+                continue
+            named = any(split.get(key) is not None for key in ("track", "label", "carried"))
+            track = track_of(split) if named else None
+            if not named or track is not None:
+                cue_splits.setdefault(row, {})[int(split["seam"])] = track
 
         def inside(edit: Mapping[str, Any]) -> bool:
             return low <= position.get(str(edit.get("row", "")), -1) < high
 
         fills.update((str(fill["row"]), fill) for fill in unit.entry.get("fills") or () if inside(fill))
-        inserts += [(insert, track) for insert in unit.entry.get("inserts") or ()
+        line_merges += [(str(merge["x"]), str(merge["y"])) for merge in unit.entry.get(LINE_MERGES) or ()
+                        if inside({"row": merge["x"]}) and inside({"row": merge["y"]})]
+        inserts += [({**insert, "cat": _cat(insert) if read_cats else None}, track)
+                    for insert in unit.entry.get("inserts") or ()
                     if inside(insert) and (track := track_of(insert)) is not None]
         for cut in unit.entry.get("cuts") or ():
             at = position.get(cut["row"])
@@ -554,12 +646,15 @@ def resolve(segments: Sequence[Mapping[str, Any]], found: Sequence[Unit], *,
                 moved[row] = starts[-1]
     grown, shown = placed(segments, fills, inserts)
     judgments = Judgments(moved=moved, new_tracks=tuple(sorted(opened.values())), abstained=frozenset(abstained),
-                          halves=halves, fills=grown, inserts=shown)
+                          halves=halves, fills=grown, inserts=shown, cats=cats, half_cats=half_cats,
+                          cue_splits={row: tuple(sorted(seams.items())) for row, seams in cue_splits.items()},
+                          line_merges=tuple(line_merges))
     if merging:
         spans, rows = talk_spans(segments, judgments)
         holding = [unit for unit in found if unit.id in verdicts]
         done = merges(segments, holding, opened, spans, voices, rows=rows)
-        judgments = replace(judgments, merged=done.merged, merges=done.merges, refused=done.refused)
+        judgments = replace(judgments, merged=done.merged, merges=done.merges, refused=done.refused,
+                            names=done.names)
     return Resolved(judgments, opened, stale)
 
 
@@ -573,11 +668,13 @@ def holding_units(segments: Sequence[Mapping[str, Any]], found: Sequence[Unit]) 
 def talk_spans(segments: Sequence[Mapping[str, Any]], judgments: Judgments
                ) -> tuple[dict[int, list[tuple[float, float]]], dict[int, list[int]]]:
     """When each track talks in the product layer of `judgments` (before any merge): moved rows, both halves of a
-    split row, filled rows at their grown times and inserted lines on their own tracks; and which whole rows (indices
-    into `segments`, not a split row's halves or an inserted line) each track holds there."""
+    split row and every part of a cut rule cue, filled rows at their grown times and inserted lines on their own
+    tracks; and which whole rows (indices into `segments`, not a split row's halves or an inserted line) each track
+    holds there. Lines merged across an interjection are read apart: the merged line would count the interjection's
+    time as its person's talk."""
     from .product import WHOLE, product
 
-    made = product(segments, judgments)
+    made = product(segments, replace(judgments, line_merges=()))
     speakers = made.speakers() or {}
     position = {key: index for index, key in enumerate(segment_ids(segments))}
     spans: dict[int, list[tuple[float, float]]] = {}
@@ -630,7 +727,7 @@ def unit_track(unit: Unit, key: str, base: int, opened: Mapping[tuple[str, str],
 def merges(segments: Sequence[Mapping[str, Any]], units: Sequence[Unit], opened: Mapping[tuple[str, str], int],
            spans: Mapping[int, Sequence[tuple[float, float]]], voices: Mapping[str, Any] | None, *,
            rows: Mapping[int, Sequence[int]] | None = None) -> "Merged":
-    """The tracks a cloud task's judge said are one person, merged file-wide (`docs/llm_harness_behavior.md`「说话人裁判」):
+    """The tracks a cloud task's judge said are one person, merged file-wide (`docs/llm_harness_behavior/speaker-judge-cloud.md`「云端整份合并」):
     `(track -> the track it reads as, the merges, the refused pairs)`. Local tasks merge nothing.
 
     Votes, from the units that hold and merge (`merging_unit`), read from the person table after every unit
@@ -649,21 +746,29 @@ def merges(segments: Sequence[Mapping[str, Any]], units: Sequence[Unit], opened:
     A track's voiceprint: a transcription track no unit cut is its label's; a track the judge opened (a cut's piece,
     an `@` label) and every track a unit cut (its first piece keeps the number) are their own rows' in the product
     layer before the merges (`rows`, from `talk_spans`; `voices.piece`), none under `relink.MIN_LABEL` clean seconds --
-    a pair missing one passes the voice gate."""
+    a pair missing one passes the voice gate.
+
+    A track's name, after the merges: the candidate its group's name votes land on, when they land on one candidate
+    and only one -- a group whose tracks voted for two keeps its number alone, as does a track left alone whose
+    name was refused (merged into a group, it takes the group's name).
+    Measured 2026-12-14 on the judge rounds' tasks (candidates from the reference): a named track's main speaker was
+    its name on 97% (Hydrogen) to 86% (Hy4) of the tracks; the misses are mostly one label holding two people."""
     state = _merging(segments, units, opened, spans, voices, rows=rows)
     if state is None:
         return Merged({}, (), ())
     group, joined = state.relay()
-    return Merged(state.merged(group), state.made(group, joined), tuple(state.refused))
+    return Merged(state.merged(group), state.made(group, joined), tuple(state.refused), state.names(group))
 
 
 @dataclass(frozen=True)
 class Merged:
-    """`merges`' answer: each merged track -> the track it reads as, the merges made and the refused pairs."""
+    """`merges`' answer: each merged track -> the track it reads as, the merges made, the refused pairs, and each
+    named track (as it reads after the merges) -> its candidate."""
 
     merged: dict[int, int]
     merges: tuple[Merge, ...]
     refused: tuple[tuple[int, int, str], ...]
+    names: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -679,6 +784,8 @@ class _Merging:
     how: dict[tuple[int, int], tuple[str, str]]
     refused: list[tuple[int, int, str]]
     cos: Callable[[int, int], float | None]
+    #: track -> the candidates its name votes went to (`_track_people_votes`), before the merges
+    named: dict[int, set[str]] = field(default_factory=dict)
 
     def gate(self, a: int, b: int) -> str | None:
         from ..joint import voices as joint_voices
@@ -733,6 +840,15 @@ class _Merging:
                 merged[track] = keep
         return merged
 
+    def names(self, group: Mapping[int, set[int]]) -> dict[int, str]:
+        """Each group's candidate, on the track it reads as, where its tracks' name votes went to exactly one."""
+        names: dict[int, str] = {}
+        for members in {id(g): g for g in group.values()}.values():
+            voted = set().union(*(self.named.get(track, set()) for track in members))
+            if len(voted) == 1:
+                names[self.keep(members)] = voted.pop()
+        return names
+
 
 def _merging(segments: Sequence[Mapping[str, Any]], units: Sequence[Unit], opened: Mapping[tuple[str, str], int],
              spans: Mapping[int, Sequence[tuple[float, float]]], voices: Mapping[str, Any] | None, *,
@@ -781,7 +897,10 @@ def _merging(segments: Sequence[Mapping[str, Any]], units: Sequence[Unit], opene
 
         _track_people_votes(TP.replay((), [(unit.id, unit.entry) for unit in voting]), voting, opened, known,
                             by_person, shown_as, linked, against, refused)
+    named: dict[int, set[str]] = {}
     for person, tracks in by_person.items():
+        for track in tracks:
+            named.setdefault(track, set()).add(shown_as[person])
         for pair in itertools.combinations(sorted(tracks), 2):
             support[pair] += 1
             how.setdefault(pair, ("name", shown_as[person]))
@@ -789,7 +908,7 @@ def _merging(segments: Sequence[Mapping[str, Any]], units: Sequence[Unit], opene
         for pair in itertools.combinations(sorted(tracks), 2):
             support[pair] += 1
             how.setdefault(pair, ("link", ""))
-    return _Merging(labels, known, talk, spans, support, against, how, refused, cos)
+    return _Merging(labels, known, talk, spans, support, against, how, refused, cos, named)
 
 
 def _track_people_votes(table: Any, units: Sequence[Unit], opened: Mapping[tuple[str, str], int], known: set[int],
@@ -865,7 +984,8 @@ def placed(segments: Sequence[Mapping[str, Any]], fills: Mapping[str, Mapping[st
         start = max(heard[0], room[0])
         end = min(start + max(heard[1] - heard[0], MIN_INSERT_SECONDS), room[1])
         shown.append(Inserted(ids[index], str(insert["text"]), track, heard,
-                              (round(start, 3), round(end, 3)) if end - start >= MIN_INSERT_SECONDS else None))
+                              (round(start, 3), round(end, 3)) if end - start >= MIN_INSERT_SECONDS else None,
+                              insert.get("cat")))
     return grown, tuple(shown)
 
 

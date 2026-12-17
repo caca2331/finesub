@@ -33,6 +33,7 @@ from ..routing.model_routes import (
     TOOL_SESSION_MODES,
 )
 from ..session_checkpoint import agent_conversation_identity
+from ..validation_codes import error_codes
 
 # One watch must end before the provider conversation it is protecting goes
 # cold, so a resumed turn still finds its cache. Two minutes of headroom covers
@@ -398,6 +399,7 @@ class HeadlessTaskWorker:
             "status": "repair_exhausted",
             "task_id": task["task_id"],
             "validation_errors": list(validation_errors),
+            "validation_error_codes": error_codes(validation_errors),
         }
 
     # A `blocked` submission that still has re-queue budget put the task back

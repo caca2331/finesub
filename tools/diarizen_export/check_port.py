@@ -93,9 +93,9 @@ def run_port(ident: str):
     import torch
 
     import accuracy_lab as lab
-    from finesub.speech.diarization import diarizen_assemble as assembler
-    from finesub.speech.diarization import diarizen_cluster as clusterer
-    from finesub.speech.diarization import diarizen_embed as embedder
+    from finesub.speech.diarization import chunk_assemble as assembler
+    from finesub.speech.diarization import vbx_cluster as clusterer
+    from finesub.speech.diarization import speaker_embed as embedder
     from finesub.speech.diarization import diarizen_runner as runner
 
     signal, rate = soundfile.read(source_for(ident), dtype="float32", always_2d=True)

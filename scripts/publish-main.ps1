@@ -206,24 +206,16 @@ ref to the remote one before publishing:
 # on main's first-parent line above the last snapshot this script made (its
 # message carries `Published-From:`). First parent, so a PR merged with a merge
 # commit counts once, as the commit `git cherry-pick -x -m 1` records.
-#
-# $LegacyBaseline stands in for that last snapshot until one carries the line:
-# snapshots made before 2026-09-24 do not. It is main's tip on that day (the
-# 0.5.1 release); the PRs below it (#1 #5 #7 #8) were published over by later
-# snapshots long ago, so checking them now could only refuse, never rescue.
-# Delete it once a snapshot with `Published-From:` is on main.
-$LegacyBaseline = "b9b2f10c80abd58ddff739b60461624f51c0789c"
 $unreconciled = @()
 $reachedBase = $false
 foreach ($commit in Invoke-Git @("rev-list", "--first-parent", $remoteMain)) {
-    if ($commit -eq $LegacyBaseline) { $reachedBase = $true; break }
     $body = (Invoke-Git @("log", "-1", "--format=%B", $commit)) -join "`n"
     if ($body -match '(?m)^Published-From: ') { $reachedBase = $true; break }
     $picked = @(Invoke-Git @("log", $Source, "--format=%H", "-1", "--fixed-strings", "--grep=cherry picked from commit $commit"))
     if (-not $picked) { $unreconciled += $commit }
 }
 if (-not $reachedBase) {
-    throw "Walked all of main without meeting a snapshot marked Published-From: or the legacy baseline $LegacyBaseline; refusing rather than treating every commit as an unreconciled PR."
+    throw "Walked all of main without meeting a snapshot marked Published-From:; refusing rather than treating every commit as an unreconciled PR."
 }
 if ($unreconciled.Count -gt 0) {
     $picks = ($unreconciled | ForEach-Object { "    git cherry-pick -x $_" }) -join "`n"

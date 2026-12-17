@@ -330,6 +330,46 @@ def test_the_thin_cli_stays_importable_on_python_310() -> None:
     )
 
 
+#: What `finesub telemetry` imports on the thin CLI's interpreter (`Shell.telemetry`), which may be 3.10.
+TELEMETRY_COMMAND_MODULES = (
+    "finesub/__init__.py",
+    "finesub/config.py",
+    "finesub/settings.py",
+    "finesub/reporting.py",
+    "finesub/paths.py",
+    "finesub/telemetry/__init__.py",
+    "finesub/telemetry/__main__.py",
+    "finesub/telemetry/switch.py",
+    "finesub/telemetry/outbox.py",
+    "finesub/telemetry/upload.py",
+)
+
+
+def test_the_telemetry_command_stays_importable_on_python_310() -> None:
+    """`finesub.config` imported `tomllib` unconditionally: the shell's `telemetry off` would die on 3.10."""
+
+    offenders: list[str] = []
+    for name in TELEMETRY_COMMAND_MODULES:
+        source = SOURCE_ROOT / name
+        tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+        guarded = {
+            id(node)
+            for statement in ast.walk(tree)
+            if isinstance(statement, ast.Try)
+            for node in ast.walk(statement)
+        }
+        for node in tree.body:
+            if id(node) in guarded or not isinstance(node, (ast.Import, ast.ImportFrom)):
+                continue
+            names = [alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""]
+            offenders += [f"{name} -> {imported}" for imported in names if imported.split(".", 1)[0] in PY311_STDLIB]
+        for imported in _imports(source, at_load=True):
+            if imported.split(".", 1)[0] in HEAVY_IMPORTS:
+                offenders.append(f"{name} -> {imported}")
+
+    assert offenders == []
+
+
 #: Questions about *this machine's GPU* that only `device.py` may ask torch.
 #: Using a card (empty_cache, synchronize, memory statistics, autocast) is
 #: fine anywhere; asking whether there is one, which vendor, which architecture
@@ -530,3 +570,41 @@ def test_speech_has_no_llm_dependency() -> None:
                 offenders.append(f"{source.relative_to(SOURCE_ROOT)} -> {imported}")
 
     assert offenders == []
+
+
+#: The acoustic half of speaker diarization (`docs/ledgers/decisions.md`「说话人分离的声学那一半不拆成独立的包」).
+#: A new acoustic module goes here; a new subtitle-side one (labels, marks, rows, exports) does not.
+DIARIZATION_ACOUSTIC = {
+    "backend", "chunking", "chunk_assemble", "vbx_cluster", "speaker_embed",
+    "speaker_fbank", "ts_runtime", "evidence", "nemotron3_backend",
+    "nemotron3_model", "segments",
+}
+
+
+def test_the_acoustic_half_of_diarization_does_not_import_the_subtitle_side() -> None:
+    """The acoustic modules import only each other inside `speech/diarization/`: the subtitle side
+    (assign, marks, stage, ...) reads them, never the other way, so the acoustic half stays liftable."""
+
+    package = "finesub.speech.diarization"
+    root = SOURCE_ROOT / "finesub" / "speech" / "diarization"
+    assert all((root / f"{name}.py").is_file() for name in DIARIZATION_ACOUSTIC)
+    offenders: list[str] = []
+    for name in sorted(DIARIZATION_ACOUSTIC):
+        for imported in _imports(root / f"{name}.py"):
+            if imported.startswith(f"{package}.") and imported.split(".")[3] not in DIARIZATION_ACOUSTIC:
+                offenders.append(f"{name}.py -> {imported}")
+
+    assert offenders == []
+
+
+#: How many modules `finesub/llm/` may hold at its root before the grouping into subpackages is due.
+#: A reminder for the maintainer, not a design limit (2026-11-29: 57, deferred as a pure move).
+LLM_ROOT_MODULE_LIMIT = 65
+
+
+def test_the_llm_root_has_not_outgrown_its_deferred_grouping() -> None:
+    modules = sorted(p.stem for p in LLM_ROOT.glob("*.py") if p.name != "__init__.py")
+    assert len(modules) <= LLM_ROOT_MODULE_LIMIT, (
+        f"finesub/llm/ 根目录已有 {len(modules)} 个模块，超过 {LLM_ROOT_MODULE_LIMIT}。别自己调高这个数，"
+        "也别临时建一个子包把新模块塞进去：告诉维护者根目录分组已经到了该做的时候，方案在维护者的重构台账里。"
+    )

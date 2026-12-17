@@ -14,15 +14,14 @@ the audio and the artifacts, which under `README_DEV.md` 开发原则's classifi
 intermediate rather than a record -- so it lives in its own sidecar and is registered as
 deletable.
 
-⚠ **Sortformer produces none of this.** It has no embeddings at all. Everything built on this
-evidence therefore needs a clustering backend -- nemotron3 (the default) or diarizen, which share
-the clustering half -- and the fallback is "no evidence, no claim" -- not a weaker
+⚠ **A backend without embeddings produces none of this** (the removed Sortformer had none).
+Everything built on this evidence therefore needs a clustering backend -- nemotron3 -- and the
+fallback is "no evidence, no claim" -- not a weaker
 substitute signal, which is exactly the mistake that sank the first veto.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -81,11 +80,6 @@ class ClusterEvidence:
     with a max, which widens activity outward, and word timestamps run 100-300 ms -- too coarse
     for anything that needs a cut point. Consumers that want precision read this; `-diar.json`
     keeps its 80 ms contract untouched.
-
-    `samples` is one clean span per track: where that track sounds alone and closest to its own
-    centroid. ⚠ Kept here rather than as cut audio because the two halves have opposite costs --
-    choosing the span needs `soft`, which exists only while the run is happening, while cutting it
-    is a few seconds of ffmpeg from the vocal track at any later time. Store the expensive half.
     """
 
     soft: Any
@@ -101,7 +95,7 @@ class ClusterEvidence:
     #: cosine of it, and wrong for anything that applies a transform with a translation. The
     #: identity beds did exactly that and had track length folded into every distance they
     #: reported (2026-09-20 audit, finding 5). ⚠ Kept here so this file is not the same trap for
-    #: the next consumer: `diarizen_cluster.mean_centroids` is the accessor, and this is also the
+    #: the next consumer: `vbx_cluster.mean_centroids` is the accessor, and this is also the
     #: effective sample count behind each voiceprint, which is the other thing an identity
     #: representation has to carry.
     centroid_weights: Any = None
@@ -112,8 +106,6 @@ class ClusterEvidence:
     #: divided by `log_bayes_embeddings`. ⚠ **A number, not a verdict** -- nothing suppresses
     #: labels on it. `None` when the backend computed none.
     single_speaker_log_bayes: "float | None" = None
-    #: `[{"track": int, "start": float, "end": float, "closeness": float | None}]`.
-    samples: "tuple[dict, ...]" = ()
     #: How many embeddings `single_speaker_log_bayes` was summed over. ⚠ Without it that number
     #: is unreadable across files: it is a total, so it grows with duration.
     log_bayes_embeddings: "int | None" = None
@@ -143,9 +135,6 @@ class ClusterEvidence:
             # ⚠ float64: it is a geometry constant that consumers divide times by, and
             # float32 turns 0.02 into 0.019999999552965164 for no reason at all.
             native_step=np.float64(self.native_step),
-            # ⚠ NOT `dtype=object`: that makes it a pickle, and reading one means executing it.
-            # A plain unicode scalar loads under `allow_pickle=False`.
-            samples=np.array(json.dumps(list(self.samples))),
             log_bayes_embeddings=np.int64(-1 if self.log_bayes_embeddings is None
                                           else self.log_bayes_embeddings),
             timeline=np.asarray(self.timeline if self.timeline is not None else (-1, -1),
@@ -179,7 +168,6 @@ class ClusterEvidence:
                 centroids=data["centroids"],
                 native_activity=data["native_activity"],
                 native_step=float(data["native_step"]),
-                samples=tuple(json.loads(str(data["samples"]))) if "samples" in data else (),
                 centroid_of_track=data.get("centroid_of_track"),
                 centroid_weights=data.get("centroid_weights"),
                 single_speaker_log_bayes=_finite(data.get("single_speaker_log_bayes")),

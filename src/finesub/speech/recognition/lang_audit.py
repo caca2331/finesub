@@ -9,7 +9,7 @@ costs the most -- a file decoded in the wrong language from end to end.
 
 That is measured, not hypothetical: on a synthetic ja+en mix **89.7% of the
 Japanese was labelled `en` and the detector fired zero times**
-(`docs/bench-baselines.md` 15.3).
+(`docs/experiments/bench-baselines.md` 15.3).
 
 > A detector defined as "disagrees with the majority" is blind to
 > "the majority is wrong".
@@ -22,7 +22,7 @@ decision -- and compared with what Whisper decided for that same audio.
 **This reports; it does not act.** Acting would
 mean forcing a language over a whole run, and the cost of getting *that* wrong
 is total (an English file decoded as Japanese scores 0.000 against truth,
-`bench-baselines.md` 15.5). Authorising it needs a false-positive rate measured
+`docs/experiments/bench-baselines.md` 15.5). Authorising it needs a false-positive rate measured
 on real code-switching material, which we do not have -- synthetic splices
 prove a defect exists, never how often it occurs (15.6). Until then, making the
 silent failure loud is the whole job. See `docs/plans/crispasr-followups.md`.
@@ -269,7 +269,7 @@ def report(
             "recording is in one language; on a genuinely bilingual recording "
             "expect this warning and ignore it -- the two models are then just "
             "picking different halves (measured: a 50/50 ja+en splice fires "
-            "this, bench-baselines.md 15.7)"
+            "this, docs/experiments/bench-baselines.md 15.7)"
         ),
     )
     return verdict

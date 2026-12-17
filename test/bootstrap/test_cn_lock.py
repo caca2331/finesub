@@ -22,8 +22,8 @@ wheels = [{ url = "https://files.pythonhosted.org/packages/ab/numpy-2.4.6-cp312-
 
 [[packages]]
 name = "torch"
-version = "2.11.0+cu128"
-wheels = [{ url = "https://download-r2.pytorch.org/whl/cu128/torch-2.11.0%2Bcu128-cp312-cp312-win_amd64.whl", hashes = { sha256 = "bbb" } }]
+version = "2.11.0+cu130"
+wheels = [{ url = "https://download-r2.pytorch.org/whl/cu130/torch-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl", hashes = { sha256 = "bbb" } }]
 
 [[packages]]
 name = "ctranslate2"
@@ -37,7 +37,7 @@ def test_pypi_urls_move_to_the_mirror(tmp_path: Path) -> None:
 
     assert "https://mirror.example/pypi/web/ab/numpy-2.4.6-cp312-win_amd64.whl" in rewritten
     # Untouched without a mirror of its own: partial acceleration beats a guess.
-    assert "https://download-r2.pytorch.org/whl/cu128/" in rewritten
+    assert "https://download-r2.pytorch.org/whl/cu130/" in rewritten
 
 
 def test_torch_is_rewritten_separately(tmp_path: Path) -> None:
@@ -48,7 +48,7 @@ def test_torch_is_rewritten_separately(tmp_path: Path) -> None:
     )
 
     assert (
-        "https://mirror.example/pytorch-wheels/cu128/torch-2.11.0%2Bcu128-cp312-cp312-win_amd64.whl"
+        "https://mirror.example/pytorch-wheels/cu130/torch-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl"
         in rewritten
     )
     assert "https://files.pythonhosted.org/packages/ab/" in rewritten

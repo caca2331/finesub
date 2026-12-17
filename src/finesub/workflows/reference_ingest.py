@@ -44,6 +44,7 @@ from datetime import datetime
 from pathlib import Path
 import shlex
 import sys
+import time
 from typing import Sequence
 
 from finesub.reporting import quieted_libraries
@@ -291,8 +292,11 @@ def run_reference_pipeline(
     model: str,
     language: str | None,
     gpu_tier: str,
+    run_started: float | None,
 ) -> Path:
-    """Vocal separation -> VAD+ASR -> SRT via stages.run_pipeline; returns stable.json."""
+    """Vocal separation -> VAD+ASR -> SRT via stages.run_pipeline; returns stable.json. `run_started`: the item's
+    start on the process clock (`_run_started_monotonic`), the same across the batch's retries of the item, so its
+    timing and its cloud request counts (`stages._record_cloud_calls`) carry over a retry."""
     # Lazy import: pulls in torch and the ASR stack.
     from finesub import stages
 
@@ -302,6 +306,7 @@ def run_reference_pipeline(
         model_name=model,
         language=language,
         gpu_tier=gpu_tier,
+        _run_started_monotonic=run_started,
         # The reference runner already gets its GPU concurrency from the
         # batch ASR bin. Keep each item single-worker exactly like batch._build_item;
         # otherwise N file workers each start N WT shards and multiply the
@@ -370,6 +375,7 @@ def run_reference_knowledge_update(
 def stage_download(task: ResolvedTask, args: argparse.Namespace) -> dict:
     """Bin 1: resolve/download media; returns the per-task context dict."""
 
+    started = time.perf_counter()
     data_dir = Path(args.data_dir)
     work_dir = Path(args.work_dir)
     if task.is_media_url:
@@ -394,7 +400,8 @@ def stage_download(task: ResolvedTask, args: argparse.Namespace) -> dict:
         video_id, audio_path = resolve_media_source(task, data_dir)
         pair_dir = work_dir / video_id
         pair_dir.mkdir(parents=True, exist_ok=True)
-    return {"video_id": video_id, "audio_path": audio_path, "pair_dir": pair_dir}
+    return {"video_id": video_id, "audio_path": audio_path, "pair_dir": pair_dir,
+            "_run_started_monotonic": started}
 
 
 def stage_asr(ctx: dict, task: ResolvedTask, args: argparse.Namespace) -> dict:
@@ -408,6 +415,17 @@ def stage_asr(ctx: dict, task: ResolvedTask, args: argparse.Namespace) -> dict:
         model=settings.model,
         language=settings.language,
         gpu_tier=settings.gpu_tier,
+        run_started=ctx.get("_run_started_monotonic"),
+    )
+    # What usage telemetry reads once the task is over (`finesub.telemetry.record`); the LLM half keeps its
+    # artifacts beside the pair (`stage_llm`), not where the pipeline would.
+    from finesub.stages import default_pipeline_paths
+    from finesub.telemetry.record import FACTS_KEY, item_facts
+
+    ctx[FACTS_KEY] = item_facts(
+        lambda: default_pipeline_paths(ctx["audio_path"], Path(args.work_dir) / ctx["video_id"] / f"{ctx['video_id']}.srt"),
+        target_stage="final-srt", audio=ctx["audio_path"], source=task.media,
+        task_artifact_dir=ctx["pair_dir"] / "llm-artifacts",
     )
     return ctx
 
@@ -666,6 +684,10 @@ def _main() -> int:
     # aborting the batch.
     from finesub import scheduler as runner
     from finesub import stages
+    from finesub import telemetry as usage_telemetry
+
+    # After the dry-run return: a plan is not usage (`finesub.telemetry`).
+    telemetry_run = usage_telemetry.begin("ingest")
 
     def _make_stages(task: ResolvedTask) -> dict:
         return {
@@ -710,6 +732,18 @@ def _main() -> int:
             status_path=status_path,
         )
 
+    if telemetry_run.active:
+        from finesub.telemetry.record import pipeline_source
+
+        # What a task that fails before its ASR facts exist still reports (`BatchItem.row` would also change
+        # the batch's queue view, so not there).
+        rows = {item.label: {"source": task.media, "stage": "final-srt"} for item, task in zip(items, tasks)}
+        for result in results:
+            telemetry_run.report(
+                lambda result=result: pipeline_source(result, rows.get(result.label), since=telemetry_run.started),
+                batch_size=len(results),
+            )
+        telemetry_run.finish()
     completed = sum(1 for r in results if r.status == "done")
     print(f"Completed {completed}/{len(results)} task(s).")
     for index, result in enumerate(results):

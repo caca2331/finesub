@@ -508,13 +508,17 @@ class ProfileFields(NamedTuple):
     length: str = ""
     #: `[任务]`: the tasks the style is written for (`CORRECT_ONLY_TASK`).
     task: str = ""
+    #: `[背景媒体台词]`: whether the background media's own lines reach the final subtitles
+    #: (`side_tracks.tracks.media_lines_hidden`), unchecked here.
+    media_lines: str = ""
 
 
 #: The 档案 labels `profile_fields` reads, by field.
-_PROFILE_LABELS = {"作者": "author", "适用范围": "scope", "字幕长度": "length", "任务": "task"}
+_PROFILE_LABELS = {"作者": "author", "适用范围": "scope", "字幕长度": "length", "任务": "task",
+                   "背景媒体台词": "media_lines"}
 
 #: A style whose `[任务]` names this is written for a correct-only task (a Chinese source,
-#: docs/llm_harness_behavior.md「只纠错」), which injects it whole (owner 2026-11-05). Such a task injects no other
+#: docs/llm_harness_behavior/correct-only.md「风格、知识库与下游适配」), which injects it whole (owner 2026-11-05). Such a task injects no other
 #: style: it reads one the command line names for its `[字幕长度]` alone, and none at all otherwise.
 CORRECT_ONLY_TASK = "中文纠错"
 

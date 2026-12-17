@@ -19,7 +19,7 @@ $uncertain
 
 $user_requests翻译风格：
 $style
-$before
+$side_tracks$before
 这一段字幕（连续），格式 `序号|时长|字/秒|识别原文|纠错文|译文|把握|备注`：
 
 $rows

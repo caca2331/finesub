@@ -80,25 +80,20 @@ def test_every_guard_reads_its_utf8_payload_whatever_the_code_page(tmp_path, scr
     assert json.loads(completed.stdout)["decision"] == expected
 
 
-def test_tool_argv_binds_the_slot_project_and_grants_the_tools(tmp_path, monkeypatch) -> None:
+def _allowed(argv: list[str]) -> list[str]:
+    return json.loads(argv[argv.index("--settings") + 1])["permissions"]["allow"]
+
+
+def test_tool_argv_runs_in_the_slot_project_and_grants_the_tools(tmp_path, monkeypatch) -> None:
     driver = AgyLocalAgentDriver(AgyDriverConfig(command=("agy",), max_parallel=2))
     driver._resolved_command = ("agy",)
-    records = tmp_path / "records"
-    records.mkdir()
-    registered: list[Path] = []
+    prepared: list[Path] = []
 
-    def fake_ensure(project_root: Path, *, native: bool = False, tool: bool = False, protocol: str = ""):
+    def fake_prepare(project_root: Path, *, native: bool = False, tool: bool = False, protocol: str = ""):
         assert tool and not native
-        registered.append(project_root)
-        project_id = "11111111-2222-3333-4444-555555555555"
-        record = records / f"{project_id}.json"
-        if not record.exists():
-            record.write_text(json.dumps({"id": project_id, "permissionGrants": {
-                "permissionGrants": {"allow": ["read_url(example.com)"]}}}), encoding="utf-8")
-        return project_id, "digest"
+        prepared.append(project_root)
 
-    monkeypatch.setattr(driver, "_ensure_project", fake_ensure)
-    monkeypatch.setattr(AgyLocalAgentDriver, "agy_project_records_dir", staticmethod(lambda: records))
+    monkeypatch.setattr(driver, "_prepare_project", fake_prepare)
     domain = tmp_path / "domain"
     episode = domain / "episode-1"
     (episode / "input").mkdir(parents=True)
@@ -116,29 +111,41 @@ def test_tool_argv_binds_the_slot_project_and_grants_the_tools(tmp_path, monkeyp
     driver._tool_slot_local.slot = 1
     argv = driver._argv(capsule, native_search=False, probe=None, mcp_server=server)
 
-    assert registered == [domain / ".finesub-tool-1"]
+    assert prepared == [domain / ".finesub-tool-1"]
     roots = json.loads((domain / ".finesub-tool-1" / ".agents" / "view_roots.json").read_text(encoding="utf-8"))
     assert roots == [str((domain / "assignments" / "session-x").resolve())]
     config = json.loads((domain / ".finesub-tool-1" / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
     assert config["mcpServers"]["finesub"]["env"]["FINESUB_MCP_SESSION"] == "s1"
-    record = json.loads((records / "11111111-2222-3333-4444-555555555555.json").read_text(encoding="utf-8"))
-    assert record["permissionGrants"]["permissionGrants"]["allow"] == [
-        "read_url(example.com)", "mcp(finesub/next_task)", "mcp(finesub/submit)", "read_file(*)",
-    ]
+    assert _allowed(argv) == ["mcp(finesub/next_task)", "mcp(finesub/submit)", "read_file(*)"]
     # No rules notice: the tool project's agent document is checked
     # fail-closed, so `excludeDefaultComponents` keeps GEMINI.md out.
     assert argv[argv.index("--print") + 1] == "call next_task"
     assert AGENT_USER_RULES_NOTICE not in argv[argv.index("--print") + 1]
     assert argv[argv.index("--agent") + 1] == AGY_TOOL_AGENT_NAME
-    assert argv[argv.index("--project") + 1] == "11111111-2222-3333-4444-555555555555"
+    # Nothing registered: agy loads the hook from the cwd, which is the slot.
+    assert "--project" not in argv and "--new-project" not in argv
+    assert driver._working_root(None, capsule, session_scope="task", conversation_key="") == (
+        domain / ".finesub-tool-1"
+    )
 
-    # A second call rewrites the identity in place and adds no duplicate grants.
+    # A second call rewrites the identity in place.
     server["env"]["FINESUB_MCP_SESSION"] = "s2"
     driver._argv(capsule, native_search=False, probe=None, mcp_server=server)
     config = json.loads((domain / ".finesub-tool-1" / ".agents" / "mcp_config.json").read_text(encoding="utf-8"))
     assert config["mcpServers"]["finesub"]["env"]["FINESUB_MCP_SESSION"] == "s2"
-    record = json.loads((records / "11111111-2222-3333-4444-555555555555.json").read_text(encoding="utf-8"))
-    assert len(record["permissionGrants"]["permissionGrants"]["allow"]) == 4
+
+
+def test_the_working_root_is_taken_once_per_argv(tmp_path) -> None:
+    """The cwd is the project `_argv` picked for this very call; a spawn
+    without one fails closed instead of reusing an earlier call's."""
+
+    from finesub.llm.agent.local_agent import LocalAgentPolicyViolationError
+
+    driver = AgyLocalAgentDriver(AgyDriverConfig(command=("agy",)))
+    driver._project_local.root = tmp_path
+    assert driver._working_root(None, None, session_scope="assignment", conversation_key="k") == tmp_path
+    with pytest.raises(LocalAgentPolicyViolationError):
+        driver._working_root(None, None, session_scope="assignment", conversation_key="k")
 
 
 def test_tool_argv_sends_the_effort_like_the_plain_argv(tmp_path, monkeypatch) -> None:
@@ -149,12 +156,7 @@ def test_tool_argv_sends_the_effort_like_the_plain_argv(tmp_path, monkeypatch) -
 
     driver = AgyLocalAgentDriver(AgyDriverConfig(command=("agy",), max_parallel=1))
     driver._resolved_command = ("agy",)
-    records = tmp_path / "records"
-    records.mkdir()
-    project_id = "11111111-2222-3333-4444-555555555555"
-    (records / f"{project_id}.json").write_text(json.dumps({"id": project_id}), encoding="utf-8")
-    monkeypatch.setattr(driver, "_ensure_project", lambda root, *, native=False, tool=False, protocol="": (project_id, "d"))
-    monkeypatch.setattr(AgyLocalAgentDriver, "agy_project_records_dir", staticmethod(lambda: records))
+    monkeypatch.setattr(driver, "_prepare_project", lambda root, *, native=False, tool=False, protocol="": None)
     episode = tmp_path / "domain" / "episode-1"
     (episode / "input").mkdir(parents=True)
     messages_path = episode / "input" / "messages.json"
@@ -173,16 +175,7 @@ def test_tool_argv_sends_the_effort_like_the_plain_argv(tmp_path, monkeypatch) -
     assert sent("xhigh") == "high"
 
 
-def test_a_missing_project_record_fails_closed(tmp_path, monkeypatch) -> None:
-    from finesub.llm.agent.local_agent import LocalAgentUnavailableError
-
-    driver = AgyLocalAgentDriver(AgyDriverConfig(command=("agy",)))
-    monkeypatch.setattr(AgyLocalAgentDriver, "agy_project_records_dir", staticmethod(lambda: tmp_path))
-    with pytest.raises(LocalAgentUnavailableError):
-        driver._grant_permissions("no-such-project", mcp_tools=["submit"])
-
-
-def test_a_native_tool_call_grants_the_fetch_permission(tmp_path, monkeypatch) -> None:
+def test_a_native_tool_call_grants_the_fetch_permission() -> None:
     """agy gates `read_url_content` behind a permission, not just the hook.
 
     Regression for 2026-08-30: headless mode cannot prompt, so an ungranted
@@ -190,40 +183,14 @@ def test_a_native_tool_call_grants_the_fetch_permission(tmp_path, monkeypatch) -
     -- the search that preceded it is lost with the call.
     """
 
-    records = tmp_path / "records"
-    records.mkdir()
-    project_id = "11111111-2222-3333-4444-555555555555"
-    (records / f"{project_id}.json").write_text(
-        json.dumps({"id": project_id, "permissionGrants": {}}), encoding="utf-8"
-    )
-    driver = AgyLocalAgentDriver(AgyDriverConfig(command=("agy",)))
-    monkeypatch.setattr(
-        AgyLocalAgentDriver, "agy_project_records_dir", staticmethod(lambda: records)
-    )
-
-    driver._grant_permissions(project_id, mcp_tools=["submit"])
-    allow = json.loads((records / f"{project_id}.json").read_text(encoding="utf-8"))[
-        "permissionGrants"
-    ]["permissionGrants"]["allow"]
-    assert "read_url(*)" not in allow
-
     from finesub.llm.agent.local_agent import AGY_NATIVE_PERMISSION_RULES
 
-    driver._grant_permissions(
-        project_id, mcp_tools=["submit"], rules=AGY_NATIVE_PERMISSION_RULES
+    plain = AgyLocalAgentDriver._permission_settings(mcp_tools=["submit"])
+    assert "read_url(*)" not in _allowed(plain)
+    native = AgyLocalAgentDriver._permission_settings(
+        mcp_tools=["submit"], rules=(*AGY_NATIVE_PERMISSION_RULES, *AGY_NATIVE_PERMISSION_RULES)
     )
-    allow = json.loads((records / f"{project_id}.json").read_text(encoding="utf-8"))[
-        "permissionGrants"
-    ]["permissionGrants"]["allow"]
-    assert "read_url(*)" in allow
-    # Idempotent: a second call must not duplicate the rule.
-    driver._grant_permissions(
-        project_id, mcp_tools=["submit"], rules=AGY_NATIVE_PERMISSION_RULES
-    )
-    allow = json.loads((records / f"{project_id}.json").read_text(encoding="utf-8"))[
-        "permissionGrants"
-    ]["permissionGrants"]["allow"]
-    assert allow.count("read_url(*)") == 1
+    assert _allowed(native) == ["mcp(finesub/submit)", "read_url(*)"]
 
 
 def test_slots_are_bounded_by_max_parallel(tmp_path) -> None:
@@ -517,6 +484,8 @@ def test_a_denied_read_names_the_file_whose_path_ends_the_same_way(tmp_path) -> 
     for name in ("mcp-1", "mcp-2"):
         (spill / name).mkdir(parents=True)
         (spill / name / "part-01.md").write_text("x", encoding="utf-8")
+        (spill / name / "meta.json").write_text("{}", encoding="utf-8")
+    (spill / "mcp-2" / "part-02.md").write_text("x", encoding="utf-8")
     view = lambda path: {"name": "read_file", "args": {"Path": str(path)}}  # noqa: E731
     mangled = tmp_path / "363b9c99199" / "assignments" / "call-7" / "control" / "spill" / "mcp-2" / "part-01.md"
 
@@ -528,6 +497,19 @@ def test_a_denied_read_names_the_file_whose_path_ends_the_same_way(tmp_path) -> 
     assert "ends the same way" not in _guard_with_roots(tmp_path, view(bare), [str(root)])["reason"]
     # Nothing under the roots ends that way: the plain denial.
     assert "ends the same way" not in _guard_with_roots(tmp_path, view(tmp_path / "x" / "y.md"), [str(root)])["reason"]
+    # The spill directory itself mangled: only the file name matches, so every part of this call is listed.
+    lost = root / "control" / "spill" / "mcp-3" / "part-01.md"
+    reason = _guard_with_roots(tmp_path, view(lost), [str(root)])["reason"]
+    assert "spilled parts are" in reason and "meta.json" not in reason
+    assert str((spill / "mcp-1" / "part-01.md").resolve()) in reason
+    assert str((spill / "mcp-2" / "part-01.md").resolve()) + " to part-02.md (2 files" in reason
+    # Numbered in order, not as text: part-100.md comes after part-99.md.
+    (spill / "mcp-4").mkdir()
+    for number in range(1, 101):
+        (spill / "mcp-4" / f"part-{number:02d}.md").write_text("x", encoding="utf-8")
+    reason = _guard_with_roots(tmp_path, view(lost), [str(root)])["reason"]
+    assert str((spill / "mcp-4" / "part-01.md").resolve()) + " to part-100.md (100 files" in reason
+    assert "spilled parts" not in _guard_with_roots(tmp_path, view(bare), [str(root)])["reason"]  # not a spill path
 
 
 HEADLESS_DENIAL = (
@@ -695,8 +677,8 @@ def test_project_check_fails_closed_when_agy_ignores_the_agent(tmp_path: Path, m
     paths = driver._project_paths(tmp_path, tool=True)
     seen: dict[str, object] = {}
 
-    def fake_hooks(root, *, project_id="", create=False, log_path=None, agent_name=""):
-        seen.update(project_id=project_id, agent_name=agent_name, log_path=log_path)
+    def fake_hooks(root, *, log_path=None, agent_name=""):
+        seen.update(root=root, agent_name=agent_name, log_path=log_path)
         warning = f'W session.go:94] Agent "{agent_name}" not found, falling back to default\n' if ignored else ""
         log_path.write_text("I server.go:1663] Language server version: 1.2.16\n" + warning, encoding="utf-8")
         return subprocess.CompletedProcess([], 0, "", "")
@@ -706,10 +688,10 @@ def test_project_check_fails_closed_when_agy_ignores_the_agent(tmp_path: Path, m
     paths["agents_root"].mkdir(parents=True)
     if ignored:
         with pytest.raises(la.LocalAgentPolicyViolationError, match="default agent"):
-            driver._check_project(tmp_path, "pid", paths, tool=True)
+            driver._check_project(tmp_path, paths, tool=True)
     else:
-        driver._check_project(tmp_path, "pid", paths, tool=True)
-    assert seen["project_id"] == "pid" and seen["agent_name"] == la.AGY_TOOL_AGENT_NAME
+        driver._check_project(tmp_path, paths, tool=True)
+    assert seen["root"] == tmp_path and seen["agent_name"] == la.AGY_TOOL_AGENT_NAME
     assert not Path(str(seen["log_path"])).exists()
 
 
@@ -724,7 +706,7 @@ def test_project_check_cannot_pass_on_a_log_agy_did_not_write(tmp_path: Path, mo
     paths = driver._project_paths(tmp_path, tool=True)
     paths["agents_root"].mkdir(parents=True)
 
-    def fake_hooks(root, *, project_id="", create=False, log_path=None, agent_name=""):
+    def fake_hooks(root, *, log_path=None, agent_name=""):
         if log is not None:
             log_path.write_text(log, encoding="utf-8")
         return subprocess.CompletedProcess([], 0, "", "")
@@ -732,7 +714,7 @@ def test_project_check_cannot_pass_on_a_log_agy_did_not_write(tmp_path: Path, mo
     monkeypatch.setattr(driver, "_hooks_command", fake_hooks)
     monkeypatch.setattr(driver, "_verify_hook_output", lambda stdout, source: None)
     with pytest.raises(la.LocalAgentUnavailableError, match="no readable log"):
-        driver._check_project(tmp_path, "pid", paths, tool=True)
+        driver._check_project(tmp_path, paths, tool=True)
 
 
 def test_a_log_that_cannot_be_removed_does_not_hide_the_verdict(tmp_path: Path, monkeypatch) -> None:
@@ -742,7 +724,7 @@ def test_a_log_that_cannot_be_removed_does_not_hide_the_verdict(tmp_path: Path, 
     paths = driver._project_paths(tmp_path, tool=True)
     paths["agents_root"].mkdir(parents=True)
 
-    def fake_hooks(root, *, project_id="", create=False, log_path=None, agent_name=""):
+    def fake_hooks(root, *, log_path=None, agent_name=""):
         log_path.write_text(
             "I Language server version: 1.2.16\n" f'W Agent "{agent_name}" not found, falling back to default\n',
             encoding="utf-8",
@@ -756,7 +738,7 @@ def test_a_log_that_cannot_be_removed_does_not_hide_the_verdict(tmp_path: Path, 
     monkeypatch.setattr(driver, "_verify_hook_output", lambda stdout, source: None)
     monkeypatch.setattr(Path, "unlink", locked_unlink)
     with pytest.raises(la.LocalAgentPolicyViolationError, match="default agent"):
-        driver._check_project(tmp_path, "pid", paths, tool=True)
+        driver._check_project(tmp_path, paths, tool=True)
 
 
 @pytest.mark.parametrize(("native", "tool"), [(False, False), (True, False), (False, True), (True, True)])
@@ -768,71 +750,6 @@ def test_every_project_kind_checks_the_agent_its_document_names(tmp_path: Path, 
     frontmatter = paths["agent"].read_text(encoding="utf-8").split("---")[1]
     names = [line.split(":", 1)[1].strip() for line in frontmatter.splitlines() if line.startswith("name:")]
     assert names == [paths["agent"].parent.name]
-
-
-def test_the_fast_path_does_not_reregister_over_a_policy_violation(tmp_path: Path, monkeypatch) -> None:
-    """An ignored agent document is not a stale registration: it fails, and
-    the recorded project stays as it was."""
-
-    import json as _json
-
-    from finesub.llm.agent import local_agent as la
-
-    driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
-    paths = driver._write_project_resources(tmp_path, tool=True)
-    state = {
-        "protocol_version": la.AGY_PROJECT_PROTOCOL_VERSION,
-        "project_id": "0" * 8 + "-0000-0000-0000-" + "0" * 12,
-        "project_root": str(tmp_path.resolve()),
-        "hook_digest": driver._hook_digest(paths),
-    }
-    paths["state"].write_text(_json.dumps(state), encoding="utf-8")
-    before = paths["state"].read_text(encoding="utf-8")
-
-    def ignored(root, project_id, paths, *, tool=False):
-        raise la.LocalAgentPolicyViolationError("ignored the FineSub agent document")
-
-    def no_register(*args, **kwargs):
-        raise AssertionError("must not re-register")
-
-    monkeypatch.setattr(driver, "_check_project", ignored)
-    monkeypatch.setattr(driver, "_hooks_command", no_register)
-    with pytest.raises(la.LocalAgentPolicyViolationError):
-        driver._ensure_project(tmp_path, tool=True)
-    assert paths["state"].read_text(encoding="utf-8") == before
-
-
-def test_the_fast_path_does_not_reregister_when_the_log_cannot_be_judged(tmp_path: Path, monkeypatch) -> None:
-    """Registering again cannot make agy write the log it did not write: one
-    failure, no fresh project per call."""
-
-    import json as _json
-
-    from finesub.llm.agent import local_agent as la
-
-    driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
-    paths = driver._write_project_resources(tmp_path, tool=True)
-    state = {
-        "protocol_version": la.AGY_PROJECT_PROTOCOL_VERSION,
-        "project_id": "0" * 8 + "-0000-0000-0000-" + "0" * 12,
-        "project_root": str(tmp_path.resolve()),
-        "hook_digest": driver._hook_digest(paths),
-    }
-    paths["state"].write_text(_json.dumps(state), encoding="utf-8")
-    before = paths["state"].read_text(encoding="utf-8")
-    created: list[bool] = []
-
-    def fake_hooks(root, *, project_id="", create=False, log_path=None, agent_name=""):
-        created.append(create)
-        log_path.write_text("I unrelated line\n", encoding="utf-8")
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    monkeypatch.setattr(driver, "_hooks_command", fake_hooks)
-    monkeypatch.setattr(driver, "_verify_hook_output", lambda stdout, source: None)
-    with pytest.raises(la.AgyAgentUnverifiableError):
-        driver._ensure_project(tmp_path, tool=True)
-    assert created == [False]
-    assert paths["state"].read_text(encoding="utf-8") == before
 
 
 @pytest.mark.parametrize("log", ["", 'I Language server version: 1.2.16\nW Agent "finesub-media" not found\n'])
@@ -847,13 +764,13 @@ def test_a_capsule_project_warns_and_runs_on_when_its_agent_is_ignored(tmp_path:
     paths = driver._project_paths(tmp_path)
     paths["agents_root"].mkdir(parents=True)
 
-    def fake_hooks(root, *, project_id="", create=False, log_path=None, agent_name=""):
+    def fake_hooks(root, *, log_path=None, agent_name=""):
         log_path.write_text(log, encoding="utf-8")
         return subprocess.CompletedProcess([], 0, "", "")
 
     monkeypatch.setattr(driver, "_hooks_command", fake_hooks)
     monkeypatch.setattr(driver, "_verify_hook_output", lambda stdout, source: None)
-    driver._check_project(tmp_path, "pid", paths)
+    driver._check_project(tmp_path, paths)
     expected = "agent-cli-agent-document-unverifiable" if not log else "agent-cli-agent-document-ignored"
     assert reported.codes() == [expected]
     la._READINESS_REPORTED.clear()
@@ -865,134 +782,75 @@ def test_the_hooks_check_names_the_agent_on_the_command_line(tmp_path: Path, mon
     driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
     driver._resolved_command = ("agy",)
     seen: list[list[str]] = []
+    cwds: list[Path] = []
 
     def fake_run(argv, **kwargs):
         seen.append(list(argv))
+        cwds.append(kwargs["cwd"])
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(la.subprocess, "run", fake_run)
-    driver._hooks_command(tmp_path, project_id="pid", log_path=tmp_path / "x.log", agent_name="finesub-tool")
+    driver._hooks_command(tmp_path, log_path=tmp_path / "x.log", agent_name="finesub-tool")
     argv = seen[0]
     assert argv[argv.index("--agent") + 1] == "finesub-tool"
-    assert argv[argv.index("--project") + 1] == "pid"
     assert argv[argv.index("--log-file") + 1] == str(tmp_path / "x.log")
-
-
-def test_a_tool_project_ignored_at_registration_stays_failed_without_reregistering(tmp_path: Path, monkeypatch) -> None:
-    """First registration writes the state, then the final check fails closed;
-    the next call takes the fast path and fails the same way, registering
-    nothing new."""
-
-    from finesub.llm.agent import local_agent as la
-
-    driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
-    pid = "11111111-2222-3333-4444-555555555555"
-    created: list[bool] = []
-
-    def fake_hooks(root, *, project_id="", create=False, log_path=None, agent_name=""):
-        created.append(create)
-        text = "I Language server version: 1.2.16\n"
-        if create:
-            text += f'project: created project "x" (id={pid}) at fake.json\n'
-        else:
-            text += f'W Agent "{agent_name}" not found, falling back to default\n'
-        log_path.write_text(text, encoding="utf-8")
-        return subprocess.CompletedProcess([], 0, "", "")
-
-    monkeypatch.setattr(driver, "_hooks_command", fake_hooks)
-    monkeypatch.setattr(driver, "_verify_hook_output", lambda stdout, source: None)
-    with pytest.raises(la.LocalAgentPolicyViolationError):
-        driver._ensure_project(tmp_path, tool=True)
-    assert created == [True, False]
-    with pytest.raises(la.LocalAgentPolicyViolationError):
-        driver._ensure_project(tmp_path, tool=True)
-    assert created == [True, False, False]
+    # Unbound: agy reads the hook from the cwd, the project the call runs in.
+    assert "--project" not in argv and "--new-project" not in argv
+    assert cwds == [tmp_path]
 
 
 def _agent_text(paths) -> str:
     return paths["agent"].read_text(encoding="utf-8")
 
 
-def test_the_protocol_rides_the_agent_document_outside_the_digest(tmp_path: Path) -> None:
+def test_the_protocol_rides_the_agent_document(tmp_path: Path) -> None:
     """agy re-reads the agent document every call, so this call's protocol
-    goes there; the project digest covers the fixed part only."""
+    goes there, after the fixed part."""
 
     from finesub.llm.agent import local_agent as la
 
     driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
-    bare = driver._hook_digest(driver._write_project_resources(tmp_path, tool=True))
     paths = driver._write_project_resources(tmp_path, tool=True, protocol="RULES ONE")
-    one = driver._hook_digest(paths)
     assert "RULES ONE" in _agent_text(paths)
     assert _agent_text(paths).startswith(la.AGY_TOOL_AGENT_DOCUMENT.rstrip("\n"))
     paths = driver._write_project_resources(tmp_path, tool=True, protocol="RULES TWO")
     assert "RULES TWO" in _agent_text(paths) and "RULES ONE" not in _agent_text(paths)
-    assert driver._hook_digest(paths) == one == bare
     # The identity names the fixed document only.
     assert la.AGY_AGENT_PROTOCOL_MARKER not in la.AGY_TOOL_AGENT_DOCUMENT
 
 
-def test_a_frontmatter_change_still_moves_the_digest(tmp_path: Path, monkeypatch) -> None:
-    from finesub.llm.agent import local_agent as la
-
-    driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
-    before = driver._hook_digest(driver._write_project_resources(tmp_path, tool=True, protocol="P"))
-    monkeypatch.setattr(
-        la,
-        "AGY_TOOL_AGENT_DOCUMENT",
-        la.AGY_TOOL_AGENT_DOCUMENT.replace("commandExecutionPolicy: sandbox", "commandExecutionPolicy: off"),
-    )
-    after = driver._hook_digest(driver._write_project_resources(tmp_path, tool=True, protocol="P"))
-    assert after != before
-
-
 def test_the_check_sees_the_document_this_call_runs_with(tmp_path: Path, monkeypatch) -> None:
-    """Written before the digest and the zero-token check, so a document agy
-    would drop fails this call, not the next one."""
-
-    import json as _json
+    """Written before the zero-token check, so a document agy would drop
+    fails this call, not the next one; a failed check fails the call."""
 
     from finesub.llm.agent import local_agent as la
 
     driver = la.AgyLocalAgentDriver(la.AgyDriverConfig(command=("agy",)))
-    paths = driver._write_project_resources(tmp_path, tool=True)
-    paths["state"].write_text(_json.dumps({
-        "protocol_version": la.AGY_PROJECT_PROTOCOL_VERSION,
-        "project_id": "0" * 8 + "-0000-0000-0000-" + "0" * 12,
-        "project_root": str(tmp_path.resolve()),
-        "hook_digest": driver._hook_digest(paths),
-    }), encoding="utf-8")
     checked: list[str] = []
 
-    def check(root, project_id, paths, *, tool=False):
+    def check(root, paths, *, tool=False):
         checked.append(paths["agent"].read_text(encoding="utf-8"))
-
-    def no_register(*args, **kwargs):
-        raise AssertionError("a new protocol must not register a new project")
+        if "BROKEN" in checked[-1]:
+            raise la.LocalAgentPolicyViolationError("ignored the FineSub agent document")
 
     monkeypatch.setattr(driver, "_check_project", check)
-    monkeypatch.setattr(driver, "_hooks_command", no_register)
     for protocol in ("RULES ONE", "RULES TWO", "RULES TWO"):
-        driver._ensure_project(tmp_path, tool=True, protocol=protocol)
+        driver._prepare_project(tmp_path, tool=True, protocol=protocol)
     assert ["RULES ONE" in text for text in checked] == [True, False, False]
     assert ["RULES TWO" in text for text in checked] == [False, True, True]
+    with pytest.raises(la.LocalAgentPolicyViolationError):
+        driver._prepare_project(tmp_path, tool=True, protocol="BROKEN")
 
 
 def test_tool_argv_hands_the_protocol_to_the_project(tmp_path, monkeypatch) -> None:
     driver = AgyLocalAgentDriver(AgyDriverConfig(command=("agy",), max_parallel=1))
     driver._resolved_command = ("agy",)
-    records = tmp_path / "records"
-    records.mkdir()
-    project_id = "11111111-2222-3333-4444-555555555555"
-    (records / f"{project_id}.json").write_text(json.dumps({"id": project_id}), encoding="utf-8")
     handed: list[str] = []
 
-    def ensure(root, *, native=False, tool=False, protocol=""):
+    def prepare(root, *, native=False, tool=False, protocol=""):
         handed.append(protocol)
-        return project_id, "d"
 
-    monkeypatch.setattr(driver, "_ensure_project", ensure)
-    monkeypatch.setattr(AgyLocalAgentDriver, "agy_project_records_dir", staticmethod(lambda: records))
+    monkeypatch.setattr(driver, "_prepare_project", prepare)
     episode = tmp_path / "domain" / "episode-1"
     (episode / "input").mkdir(parents=True)
     messages_path = episode / "input" / "messages.json"

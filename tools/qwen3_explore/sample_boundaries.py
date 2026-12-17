@@ -2,7 +2,7 @@
 
 The acceptability metrics are purely mechanical — a buried silence, a run of tight cues, a cue
 whose first token is in `lexicon.CANNOT_START`. They cannot see the one thing
-docs/merge-calibration.md actually cares about ("前句已完整再起信息，即便 gap≈0 也分开"). Every
+docs/experiments/merge-calibration.md actually cares about ("前句已完整再起信息，即便 gap≈0 也分开"). Every
 number in FINDINGS is a count of mechanical verdicts, so **the verdicts themselves have to
 be checked against semantics** — otherwise the whole tuning story is optimising a proxy that may
 be blind to an entire error class, or flagging things that are fine.

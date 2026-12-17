@@ -6,7 +6,7 @@ from bisect import bisect_left
 from dataclasses import asdict, dataclass, replace
 import os
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from .. import settings
 from ..reporting import current_reporter
@@ -117,6 +117,8 @@ class SrtPostprocessReport:
     flash_extended: int = 0
     punctuation_replacements: int = 0
     trimmed_lines: int = 0
+    # 1-based cue numbers whose start lay past the audio end and were squeezed to ~1 ms before it.
+    squeezed_cues: tuple[int, ...] = ()
     # What the timeline step ran with; None when the profile has no such step.
     end_extend_seconds: float | None = None
     flash_gap_seconds: float | None = None
@@ -164,6 +166,7 @@ def postprocess_srt_text(
     flash_extended = 0
     punctuation_replacements = 0
     trimmed_lines = 0
+    squeezed_cues: tuple[int, ...] = ()
 
     for step in _PROFILE_STEPS[profile]:
         if step == T2S_POSTPROCESS_PROFILE:
@@ -177,6 +180,7 @@ def postprocess_srt_text(
             )
             duration_extended += duration_report["duration_extended"]
             flash_extended += duration_report["flash_extended"]
+            squeezed_cues = duration_report["squeezed_cues"]
         elif step == PUNCTUATION_POSTPROCESS_PROFILE:
             updated_segments, punctuation_report = _postprocess_punctuation(
                 updated_segments
@@ -201,6 +205,7 @@ def postprocess_srt_text(
             flash_extended=flash_extended,
             punctuation_replacements=punctuation_replacements,
             trimmed_lines=trimmed_lines,
+            squeezed_cues=squeezed_cues,
             end_extend_seconds=timeline.end_extend_seconds if timeline else None,
             flash_gap_seconds=timeline.flash_gap_seconds if timeline else None,
         ),
@@ -219,7 +224,8 @@ def postprocess_srt_file(
 ) -> SrtPostprocessReport:
     """Rewrite one SRT in place (or to `output_path`) under `profile`.
 
-    `validate=False` for an intermediate pass -- see `convert_json_to_srt`.
+    `validate=False` for an intermediate pass -- see `convert_json_to_srt`. The squeezed-tail warning is the
+    caller's (`warn_squeezed_tail`): only it knows whether `target` is a delivered file.
     `keys` as for `postprocess_srt_text`.
     """
 
@@ -248,6 +254,27 @@ def postprocess_srt_file(
             "input_path": str(source),
             "output_path": str(target),
         }
+    )
+
+
+def warn_squeezed_tail(report: SrtPostprocessReport, *, where: str | Path) -> None:
+    """One `Warning:` naming the cues `_bound_cues_to_audio_end` squeezed in the delivered file `where`. Called
+    by whoever writes a delivered subtitle (the raw-srt stage, the correction task's final products), not by
+    `postprocess_srt_file`, which also writes pass 2's intermediate products.
+
+    The correction task's own rewrite of `-raw.srt` does not warn: in the pipeline that is the file the raw-srt
+    stage just wrote and warned about. So it is missed when the two writes squeeze differently: a standalone run of
+    the correction module, or a resumed pipeline run whose raw-srt stage ran earlier under another
+    ``--postprocess-profile`` or with another audio end (an old stable without one, the correction probing it)."""
+
+    if not report.squeezed_cues:
+        return
+    numbers = ", ".join(f"#{n}" for n in report.squeezed_cues)
+    current_reporter().warning(
+        "tail-cues-squeezed",
+        f"{Path(where).name}: {len(report.squeezed_cues)} 条字幕在音频结尾处被压成约 1 ms、排在结尾之前（{numbers}）",
+        impact="这几条播放时看不到，文字仍在 SRT 里",
+        action="要留住这些字，把它们并进前一条或手动挪时间",
     )
 
 
@@ -338,8 +365,12 @@ def _postprocess_overlap(
 
 def _bound_cues_to_audio_end(
     segments: Sequence[SrtSegment], audio_end: float
-) -> list[SrtSegment]:
-    """Keep tail text inside the media, reserving space backwards when needed (per group key)."""
+) -> tuple[list[SrtSegment], tuple[int, ...]]:
+    """Keep tail text inside the media, reserving space backwards when needed (per group key).
+
+    Also returns the 1-based positions of the cues whose start had to move (they are squeezed to one SRT
+    millisecond each); positions are the output cue numbers, since no step reorders cues.
+    """
 
     def bound(group: list[SrtSegment]) -> list[SrtSegment]:
         bounded = list(group)
@@ -358,7 +389,12 @@ def _bound_cues_to_audio_end(
             bounded[index] = replace(cue, start=start, end=end)
         return bounded
 
-    return line_groups.in_place(segments, bound, key=cue_key)
+    bounded = line_groups.in_place(segments, bound, key=cue_key)
+    squeezed = tuple(
+        position for position, (before, after) in enumerate(zip(segments, bounded), start=1)
+        if after.start != before.start
+    )
+    return bounded, squeezed
 
 
 def _end_caps(cues: Sequence[SrtSegment]) -> list[float | None]:
@@ -390,7 +426,7 @@ def _postprocess_duration(
     timeline: TimelineParams,
     *,
     audio_end: float | None = None,
-) -> tuple[list[SrtSegment], dict[str, int]]:
+) -> tuple[list[SrtSegment], dict[str, Any]]:
     """Pad every cue end, then close flash gaps.
 
     ``audio_end`` bounds the pad. The last cue has no next start, so it used
@@ -400,9 +436,9 @@ def _postprocess_duration(
     its full pad, which is the behaviour every normal subtitle relies on.
     """
 
-    updated = (
+    updated, squeezed_cues = (
         _bound_cues_to_audio_end(segments, audio_end)
-        if audio_end is not None else list(segments)
+        if audio_end is not None else (list(segments), ())
     )
     duration_extended = 0
     flash_extended = 0
@@ -438,6 +474,7 @@ def _postprocess_duration(
         {
             "duration_extended": duration_extended,
             "flash_extended": flash_extended,
+            "squeezed_cues": squeezed_cues,
         },
     )
 

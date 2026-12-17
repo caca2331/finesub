@@ -1,6 +1,6 @@
 """Does the shipped `--asr-context` help the ASR referee, and at what price?
 
-`bench-baselines.md` 第十三节 answered the model side ("模型这一侧成立，卡住的是检索")
+`docs/experiments/bench-baselines.md` 第十三节 answered the model side ("模型这一侧成立，卡住的是检索")
 with hand-built arms. This file covers the shipped code end to end: `--asr-context`
 picks terms out of the extra-info block, which on a URL run is the scraped title.
 

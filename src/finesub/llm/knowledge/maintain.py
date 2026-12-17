@@ -637,6 +637,12 @@ def _cmd_adopt_base_style(args: argparse.Namespace) -> _Lines:
     return lines
 
 
+def _cmd_report(args: argparse.Namespace) -> _Lines:
+    from .report import build_report
+
+    return build_report(_repo(args).store, rev=args.rev, subject=args.subject, min_exposures=args.min_exposures)
+
+
 def _cmd_glossary_fetch(args: argparse.Namespace) -> _Lines:
     from .. import glossary_store
 
@@ -657,6 +663,7 @@ _MUTATING = {"edit", "new", "retire", "split", "ack", "revert", "restore", "phas
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     from ..routing.model_routes import add_routing_arguments
+    from .report import add_report_arguments
 
     parser = argparse.ArgumentParser(
         prog="python -m finesub.llm.knowledge",
@@ -790,6 +797,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     add_routing_arguments(adopt)
     adopt.add_argument("--apply", action="store_true", help="apply the proposals through validate→apply")
     adopt.set_defaults(func=_cmd_adopt_base_style)
+
+    report = sub.add_parser(
+        "report", help="read-only signals report: what matched, landed and held up, per entry (no model calls)")
+    add_report_arguments(report)
+    report.set_defaults(func=_cmd_report)
 
     glossary = sub.add_parser("glossary", help="game glossaries (official name lists kept beside the knowledge base)")
     glossary_sub = glossary.add_subparsers(dest="glossary_command", required=True)

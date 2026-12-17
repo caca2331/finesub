@@ -95,11 +95,9 @@ def main():
     import soundfile as sf
     import torch
 
-    from finesub.speech.diarization import diarizen_backend, nemotron3_backend, nemotron3_model
+    from finesub.speech.diarization import nemotron3_backend, nemotron3_model
 
-    dz = Path(diarizen_backend.ensure(None, "cuda"))
-    handles = {device: nemotron3_backend.Handle(n3.MODEL.parent, dz_dir / "diarizen_embedding.ts", dz_dir / "plda")
-               for device, dz_dir in (("cuda", dz), ("cpu", Path(diarizen_backend.ensure(None, "cpu"))))}
+    handles = {device: nemotron3_backend.ensure(None, device) for device in ("cuda", "cpu")}
     OUT.mkdir(parents=True, exist_ok=True)
     nemo = n3.load_model()
     port = {"cuda": nemotron3_model.load(n3.MODEL.parent, "cuda")}

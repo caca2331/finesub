@@ -26,7 +26,7 @@
   能力档「中」，thinking 映射与 3.8 Flash 相同（`medium,medium,low`，同档比较）。agy 1.4.11 的模型表列出 `gemini-4-hydrogen-low|medium|high|xhigh`，
   `--model gemini-4-hydrogen --effort medium` 实测能答。`/usage` 里没有它自己的一组，所以额度池记作 `AGY_GEMINI`（与 3.8 Flash 同池，没用请求核实过）。
   2026-11-13 起每个出厂 agy 组（含 `agy`、`agy-fast` 两个预设的 `test_target`）里 agy 的 Gemini 都是它，代替 3.8 Flash；AI Studio 免费档那一行 `gemini-free-4-hydrogen` 另在出厂的三个 capable 组里
-  （理由都在 `docs/llm_design_notes.md`「Gemini 4 Hydrogen 进出厂模型组的决策记录」）。
+  （理由都在 `docs/ledgers/llm_design_notes.md`「Gemini 4 Hydrogen 进出厂模型组的决策记录」）。
 - **Gemini 4 Neon**（2026-11-23 接线）：fact `local-agy-gemini-4-neon`，target 同名，能力档「高」，窗口与媒体能力照 Hydrogen 填（没单独核实），
   thinking 映射与 Hydrogen 相同，`medium,medium,low`（owner 2026-11-23）。agy 的模型表列出 `gemini-4-neon-low|medium|high|xhigh`；`/usage` 里它在「Gemini Models」组，额度池 `AGY_GEMINI`。
   每个出厂 agy 组里紧跟 Hydrogen，当它的故障替补（超时、不可用、限速与其他临时失败；owner 2026-11-23），不是额度替补：agy 用尽额度时的报错不明说，FineSub 分不出它与临时失败，所以 Gemini 那份用完时 Hydrogen 与 Neon 通常各失败一次、再探一次才冻结整份。
@@ -39,7 +39,7 @@
   多想约 1.5 倍，而没有谁能拿出对应的质量收益；3.8 的两个 target 仍然声明着、`--llm-model` 指
   得到，只是不再进任何出厂模型组。于是上一条的注意事项**反过来不再成立**：各节的 3.7 数字重新
   就是主力路径的记录。3.8 那一行另外把 thinking 映射封在 `medium,medium,low`（见
-  `docs/manual/custom-models.md` 的 `thinking` 列）。
+  `docs/manual/guide/custom-models.md` 的 `thinking` 列）。
 - **它是唯一 `supports_audio=true` / `supports_video=true` 的 agent 行**，且要额外声明"只有高
   分辨率媒体档"（见 16.3）。Codex 与 Claude Code 都是纯文本。这直接改变一条现有行为：`agent-only` + 媒体开关此前必然"无可用 target"
   （`test_agent_only_media_call_never_falls_through_to_api` 正是钉这个），加入 agy 后该前提
@@ -70,7 +70,7 @@ ffmpeg -y -f lavfi -i color=c=black:s=16x16:r=0.05 -i input.flac \
 成本：音频 **≈32 tok/s**；视频轨按它的长度计（不按帧数），所以 driver 只给每段 1 秒的视频轨（见下）。
 **估算继续按 32（owner 定，2026-08-14）**：它是上限侧的保守值，实际会因抖动与压缩低一些。
 一次实测供参考——986.589s 的生产剪辑，Gemini REST 返回 `prompt_audio_tokens=25,476`，
-即 25.82 tok/s（见 `llm_local_agent_experiments.md` [§3.3 生产尺寸纠错窗实测](llm_local_agent_experiments.md#33-生产尺寸纠错窗实测门槛确实被越过2026-08-14)）。**不要据此把估算改成 25.8**：上限用于包络才安全。
+即 25.82 tok/s（见 `experiments/llm_local_agent_experiments.md` [§3.3 生产尺寸纠错窗实测](experiments/llm_local_agent_experiments.md#33-生产尺寸纠错窗实测门槛确实被越过2026-08-14)）。**不要据此把估算改成 25.8**：上限用于包络才安全。
 
 以前（owner 2026-08-14）的做法是把伪造视频压成恰好一帧、铺满整段，按「一帧常量」估开销；2026-10 实测这个估法不对，
 截断也出在这里，owner 2026-10-30 定了改成下面的切段。
@@ -90,7 +90,7 @@ ffmpeg -y -f lavfi -i color=c=black:s=16x16:r=0.05 -i input.flac \
 
 ## 3 视频：分辨率不可调，现有 token 公式失真
 
-**超过 5 分钟的视频也切段**（owner 2026-11-02，与音频一致）：截断按视频轨的长度算，所以长视频同样只给前一部分。driver 用同样的切点（`agy_media_cuts`：在音轨上找，优先落在两行字幕之间）把视频切成不超过 295 秒的几段，每段照常转成 0.25 fps（`split_video_for_agy`），后面跟一句说明（模板 `agy_video_pieces_v1.md`）：每个附件是整段的哪一截，时间按整段算。2026-11-03 在 agy 3.8 Flash 上验过：音频验收那段 11 分钟的录音配上印着时钟的画面，预采样成 0.25 fps 交给 driver，切在 208、426 秒（与音频相同），12 个时间点的话都听到、位置对（与音频验收相当），画面上离这些时间点最近一帧的时钟读数差 0–1 秒；一次调用未缓存输入约 6.9 万。不到 5 分钟、或没有音轨的视频照旧一个附件（没有音轨的超过 5 分钟时，后面那部分仍可能收不到：切点要从声音里找）。agy 哪天整段收下长附件了，音频与视频的切段一起撤掉（owner 2026-11-02），见 [`llm_followups.md`](llm_followups.md) 的「agy 整段收下长附件之后撤掉切段」。
+**超过 5 分钟的视频也切段**（owner 2026-11-02，与音频一致）：截断按视频轨的长度算，所以长视频同样只给前一部分。driver 用同样的切点（`agy_media_cuts`：在音轨上找，优先落在两行字幕之间）把视频切成不超过 295 秒的几段，每段照常转成 0.25 fps（`split_video_for_agy`），后面跟一句说明（模板 `agy_video_pieces_v1.md`）：每个附件是整段的哪一截，时间按整段算。2026-11-03 在 agy 3.8 Flash 上验过：音频验收那段 11 分钟的录音配上印着时钟的画面，预采样成 0.25 fps 交给 driver，切在 208、426 秒（与音频相同），12 个时间点的话都听到、位置对（与音频验收相当），画面上离这些时间点最近一帧的时钟读数差 0–1 秒；一次调用未缓存输入约 6.9 万。不到 5 分钟、或没有音轨的视频照旧一个附件（没有音轨的超过 5 分钟时，后面那部分仍可能收不到：切点要从声音里找）。agy 哪天整段收下长附件了，音频与视频的切段一起撤掉（owner 2026-11-02），见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md) 的「agy 整段收下长附件之后撤掉切段」。
 
 报告里的 258 tok/帧**不是新常量**：owner 判定仓库预设的 `VIDEO_TOKENS_PER_FRAME_HIGH = 269`
 才是对的，258 是非整数视频时长造成的抖动。所以 agy 不需要新的 token 档，它就是**现有的
@@ -150,7 +150,7 @@ token），一次 `view_file` 读入。
 顺序**，模型答全了，但那种序列没看画面也能猜出来，**该结果作废**。改成 10 段乱序后逐字答对，
 再加严到**20 段乱序且颜色重复**（每段仅约 3.75 帧），仍然逐字答对。少量采样帧无法重建这种序列，
 所以整条时间轴都到了模型手里。**文本 `view_file` 的返回上限不适用于媒体**——那条上限此前记作
-「约 12k token」（`llm_local_agent_experiments.md` [§3.2 缓存为什么没接上](llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14) 的顺带观察），2026-08-22 按 transcript
+「约 12k token」（`experiments/llm_local_agent_experiments.md` [§3.2 缓存为什么没接上](experiments/llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14) 的顺带观察），2026-08-22 按 transcript
 核实为 **≈46k 字节/次且可续读**：回复自带「Content truncated: showing bytes 0-46080 of N … call
 this tool again with ContentOffset=46080」（1.5.7 的 `read_file` 改成「Partial read (lines 1-800 of N). Showing bytes 0-46080」，按 `StartLine` / `EndLine` 续读，上限不变），见 [§5 MCP 工具结果的内联上限](#5-mcp-工具结果的内联上限约-4k-字节超过即外置成文件无预览2026-08-22)。
 
@@ -169,7 +169,7 @@ this tool again with ContentOffset=46080」（1.5.7 的 `read_file` 改成「Par
 
 **顺带一个固有现象**：我们创建的每一个 agy 会话，都会在首次回复之后立刻插入一条
 `CHECKPOINT`（"earlier parts … truncated"），**与内容大小无关**——纯文本、无 view_file 的会话
-同样有。它不阻止缓存（`llm_local_agent_experiments.md` [§3.2 缓存为什么没接上](llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14) 里命中的两次也有 checkpoint），但它会把媒体挪进
+同样有。它不阻止缓存（`experiments/llm_local_agent_experiments.md` [§3.2 缓存为什么没接上](experiments/llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14) 里命中的两次也有 checkpoint），但它会把媒体挪进
 `.tempmediaStorage` 并以 artifact 引用替代，值得在排查上下文问题时先想到。
 
 **单次调用内的工具循环里，媒体既不中途卸载、也不打断缓存**
@@ -233,7 +233,7 @@ this tool again with ContentOffset=46080」（1.5.7 的 `read_file` 改成「Par
 （更早一次探针 `tmp/agy_pseudo_turns_probe.py` 用两个全新会话跑同一份输入，结论相同：新会话
 gen#1（17,020）没读到上一轮写下的块，到 gen#3 才读回 16,328。）
 
-**顺带修正 `llm_local_agent_experiments.md` [§3.2 缓存为什么没接上](llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14) 的"隔一次请求才可读"**：真正的规律是**写入有门槛**。三次实验对照——前缀
+**顺带修正 `experiments/llm_local_agent_experiments.md` [§3.2 缓存为什么没接上](experiments/llm_local_agent_experiments.md#32-缓存为什么没接上前缀太小不是路不通2026-08-14) 的"隔一次请求才可读"**：真正的规律是**写入有门槛**。三次实验对照——前缀
 16,800 与 16,218 的那两次，缓存立刻被写入并在随后 1–2 次请求内可读；而本次 gen#1–#4 停在
 13.6k–15.2k，连续五次请求一次都没写入，直到 15,478 之后才出现命中。所以"没命中"要先看
 **这一次请求的前缀有没有过门槛**，再谈滞后。
@@ -270,36 +270,65 @@ Codex 是"如果它想读，它能读"，agy 是"我们必须把一个读文件�
 - Workspace `.agents/hooks.json` 的 `PreToolUse` 可以在调用前 hard-deny。实测的 deny-by-default
   hook 能拒绝 `run_command`、cwd 外 `view_file`，也能在先 `realpath` 后拒绝藏在 workspace 内的
   junction 逃逸，同时允许真实位于 workspace 内的媒体。
-- 这套 hook 只有在该 invocation 显式带正确 `--project <id>` 时才加载；漏传会退回
-  `default-cli-project`，`/hooks` 为空，边界随即消失。因此 driver 必须创建并持久化 project id，
-  每次启动/恢复都显式传入，并在发车前用无配额 `/hooks` 校验 hook 路径与 digest。只检查 cwd 或
-  `--agent` 不够。
+- 这套 hook 从 cwd 的 `.agents/` 加载，所以 hook 校验与模型调用都必须以受控 project 目录为 cwd；
+  在别处起进程就没有边界。agy 1.5.20 起不带 `--project` 也加载（2026-11-30 实测：`/hooks` 列出 cwd 的 hook，
+  guard 真的拒掉了越界的 `read_file`；`--agent` 与 `.agents/mcp_config.json` 也从 cwd 找；调用落在 agy 自带的
+  `default-cli-project`，不新增 project 记录）。1.1.x 上不绑定 project 时 `/hooks` 为空，所以 driver 当时为每个受控目录
+  `--new-project` 注册一次；每次注册都在 `~/.gemini/config/projects/` 留一条记录，Antigravity app 的侧栏全部列出，hook 一改就多一条。
+  现在不注册；哪个 agy 版本又不从 cwd 加载，发车前的 `/hooks` 校验就会失败、拒绝发车。
 
 所以 A1 不再是“CLI 完全做不到”，而是**有条件可过**：生产 driver 必须生成受控 project、固定
-allowlist hook、固定 custom agent，并把 project id/hook digest/tool policy 纳入 execution identity；
+allowlist hook、固定 custom agent，并把 hook/tool policy 纳入 execution identity；
 任一 readiness 检查不符就 fail closed，不把该 fact 加入生产 target。
 
 生产实现会在 episode 同域的 `.agents` 下生成 project、hook、guard script 与 custom agent；每次
-调用先以零 token 的 `/hooks` 查询核对唯一 hook 的来源与动作，再显式带 project id、agent 名与
-sandbox 发车。媒体先复制/转换进本次 capsule，guard 对请求路径做 `realpath` + `commonpath` 校验；
+调用先在受控目录里以零 token 的 `/hooks` 查询核对 FineSub 自己的 hook 恰好一份、来源与动作没变（用户自己的 hook 见下一段），再从同一目录带 agent 名、
+`--settings` 里的授权（见 [6.2 `read_url_content` 还要一条 permission grant](#62-read_url_content-还要一条-permission-grant2026-08-30-实测补上)）与 sandbox 发车。媒体先复制/转换进本次 capsule，guard 对请求路径做 `realpath` + `commonpath` 校验；
 未知工具、越界路径、junction 逃逸和 hook 漂移均在模型工具执行前失败。2026-08-14 真机用
 3.7 Flash/low 跑 18s 音频成功，预处理为 1 帧 MP4（295,808 → 76,878 bytes），返回正确的语音
 概述；usage 为 input 16,629 / output 706 / thinking 358。每次 `/hooks` preflight 增加一段零 token
 启动延迟，这是 fail-closed 边界的明确成本。
 
+**用户自己的 hook 照跑，FineSub 不拦**（owner 2026-12-07：用户配全局 hook 很常见）。`/hooks` 把各处来源的 hook 混在一张表里
+（按名字排序，每条带 `source`）：用户全局的 `~/.gemini/config/hooks.json` 与 cwd 的 `.agents/hooks.json`。agy 没有按会话关掉它们的开关
+（`--settings` 只收 settings.json 的键），FineSub 又不改用户的全局设置，所以核对只管自己那一条：名为 `finesub-view-boundary` 的 hook
+必须恰好一份、来自本 project 的 `hooks.json`、启用、动作与生成时一致，否则失败关闭（同名的第二份、比如用户全局里也有一份，同样失败关闭：
+判不了 agy 实际跑哪一份）；本 project 的 `hooks.json` 里出现别的 hook 算漂移，也失败关闭。其余 hook 放行，进程里第一次看到时打一行
+`Warning:`（代码 `agent-cli-foreign-hooks`）点名它们与来源，说明它们和 FineSub 的守卫一起跑、可能往调用里加上下文或拖慢调用。
+依据（agy 1.5.25，2026-12-07，Gemini 4 Hydrogen low，脚本与读数在 `explore/`）：在受控 project 里放 FineSub 的 guard，
+再加一个对一切回 `allow` 或 `auto_approve` 的 PreToolUse hook，名字排在 FineSub 前后各试一次，让模型 `read_file` project 外的哨兵文件：
+四种都被拒，理由是 guard 的原文，哨兵没漏；排在前面的那个 hook 确实被调用、答了 allow / auto_approve，之后 FineSub 的 deny 照样生效，排在后面时
+FineSub 先拒、它根本没被调用。只放那个 allow hook 的对照臂读到了哨兵。也就是说任何一个 PreToolUse hook 的 deny 都是终局，别家的 allow 开不了它。
+这几臂的 allow hook 放在 project 的 `hooks.json` 里，没放进用户全局文件（不改全局设置），所以「全局层的 allow 遇上 project 层的 deny」
+没有直接测过；agy 把两层列在同一张表里，changelog 也只区分组织强制的 hook。
+
 guard 按字节读 hook 载荷（`json.loads(sys.stdin.buffer.read())`），不按文本读：agy 写的是 UTF-8，而文本 stdin
 按系统代码页解码（agy 的环境走白名单，没有 `PYTHONUTF8`）。中文 Windows 上是 cp936，答案里中文紧挨着转义引号
-`\"` 时，末字节会和反斜杠拼成一个 GBK 字符，JSON 解析失败；崩掉的 hook 被 agy 当成拒绝，`submit` 整份被拒，模型只能
+`\"` 时，末字节会和反斜杠拼成一个 GBK 字符，JSON 解析失败；1.5.25 之前崩掉的 hook 被 agy 当成拒绝，`submit` 整份被拒，模型只能
 整份重写。这是 Nonoka X 在中文系统上查出来的（它的补丁 0008）；本机代码页是 UTF-8，复现不了，测试用 `PYTHONIOENCODING=gbk` 模拟。
+
+⚠ **agy 1.5.25 起 PreToolUse hook 执行出错就放行**（changelog：找不到程序、超时、输出不是 JSON、不认识的 decision 都 fail open，
+安全闸门要以 exit 0 加 `{"decision": "deny"}` 拒绝；组织强制的 hook 除外）。本机实测（2026-12-07，同上一段的探针）：把 FineSub hook
+的命令换成一个 exit 1、什么也不输出的脚本，模型读到了 project 外的哨兵文件。FineSub 因此做了两件事（2026-12-07）：
+
+- 四份 guard（媒体、native、工具会话、工具会话 native）的主体都包在 `try` 里（`_agy_fail_closed`），任何异常、包括读不了的载荷，
+  都照样输出 deny 并 exit 0，理由写 `FineSub guard failed (<异常类名>); denying.`。
+- hook 命令不再写裸 `python`，而是写 hook 的那个进程的解释器绝对路径（`"<sys.executable>" scripts/guard_read_file.py`，常量
+  `AGY_GUARD_PYTHON`）：裸 `python` 按 agy 环境的 PATH 找，安装版的运行环境不在 PATH 上，找不到或找到另一个 Python 都会让 guard 起不来。
+  `/hooks` 核对按同一个值比对；执行身份里记的是 `"<python>"` 占位，换机器、换安装目录不改变身份。agy 1.5.8 起把命令原样交给 cmd.exe，带双引号的路径能用：路径里同时有空格、`(`、`&` 与中文时 guard 照样起得来（2026-12-07 实测，探针的 `finesub_odd_python_path` 变体）。Linux / macOS 上 `sh -c` 在双引号里仍会展开 `$` 与反引号，所以用 `shlex.quote`。
+
+**明确不做：每次调用前先真跑一次 guard、确认它答 deny。** 理由：每次调用要多一次发车前的进程启动；做了上面两件之后，
+剩下的失败要么是解释器本身在运行中途消失（被删、被换），要么是 guard 跑过 10 秒的超时（工具会话的 guard 找相近路径时最多走 5000 个文件）。重开条件：现场见到 guard 崩溃
+（agy 会话库里该拒的调用被放行、或拒绝理由是 `FineSub guard failed`），或 agy 又改了 hook 出错时的放行规则。
 
 这与"知识库都是公开信息"无关——风险对象是用户磁盘上的其他文件，不是知识库内容。
 
 **agy 1.2.13 起读文件还要一条 `read_file` grant**（2026-09-29，在 agent-dispatch 上实测，gemini-3.7-flash
-与 claude opus；2026-09-30 finesub 真机复核：运行根放在临时目录外，capsule 调用照常通过）：hook 放行之后，agy 自己的权限检查还会拒掉 workspace（project 与 cwd）
+与 claude opus；2026-09-30 finesub 真机复核：运行根放在临时目录外，capsule 调用照常通过）：hook 放行之后，agy 自己的权限检查还会拒掉 workspace（cwd，也就是受控 project）
 以外的读取，系统临时目录除外，拒法与 [§6.2](#62-read_url_content-还要一条-permission-grant2026-08-30-实测补上)
 一样：整个 turn 提前结束，stderr 同时含 `permission` 与 `headless`。从 checkout 运行时 capsule 域在临时目录下，
-所以碰不到；managed 域（用户数据目录）和显式指定的根不在，tool-session 读的 assignment 根又在 project 与 cwd
-之外。所以每个 agy project 都授予 `read_file(*)`（`AGY_READ_PERMISSION_RULES`）；读取边界仍是上面的 guard。
+所以碰不到；managed 域（用户数据目录）和显式指定的根不在，native capsule 的 capsule 在 native project 的上层，
+tool-session 读的 assignment 根又在 project 之外。所以每个 agy project 都授予 `read_file(*)`（`AGY_READ_PERMISSION_RULES`）；读取边界仍是上面的 guard。
 
 **agy 1.5.7 把读文件的工具改名为 `read_file`**（2026-11-12 自动更新，changelog 没写这一条）：参数从 `AbsolutePath` 换成 `Path`，
 分页从 `ContentOffset` 换成 `StartLine` / `EndLine`；旧名 `view_file` 成了未知工具，`system.init` 的工具表却仍列着 `view_file`、
@@ -348,10 +377,10 @@ server 把放不下的回复写成 `<assignment>/control/spill/<请求 id>/part-
 - 每份 ≤ 40,000 字节 / 700 行，留在单次读取的 46,080 字节 / 800 行之下（1.4.x 的 `view_file` 实测，1.5.7 的 `read_file` 复测相同），一次必然整份读到，
   不用续读、不切坏字；内容按行写成文本，不是一行 JSON。一步里并行三个 45 KB 的 `view_file`，三份都整份读到（2026-10-22）。
 - driver 每次 invocation 把本次调用的 assignment root 写进槽位 project 的 `.agents/view_roots.json`，tool guard 放行 **realpath 落在这些根之下的现有文件**的
-  `read_file`，其余 `read_file` 与一切别的原生工具照旧 deny；project 记录不需要额外 grant（媒体 project 同款，hook 的 allow 即足够）。
+  `read_file`，其余 `read_file` 与一切别的原生工具照旧 deny；授权只要每个 project 都带的 `read_file(*)`（见 [6.2 `read_url_content` 还要一条 permission grant](#62-read_url_content-还要一条-permission-grant2026-08-30-实测补上)）。
 - 份的路径里有 64 位十六进制的运行时目录名，模型抄的时候会抄丢一段，再拿同一个错路径重试：Gemini 4 Hydrogen 在一个片段的 13 个会话里 5 个出过读文件被拒，
   其中一窗三次都没读到 `kb_read` 的回复（2026-11-21）。所以 tool guard 拒掉一个读取时，在这些根之下找路径结尾与它对得上至少两段、且唯一最长的那个文件，
-  把它的完整路径写进拒绝理由，叫模型照抄（只看最多 5,000 个文件；只有文件名对得上、或两个文件并列时不点名）。capsule 的 guard 不做：它的根是整个运行时域，没出过这个问题。
+  把它的完整路径写进拒绝理由，叫模型照抄（只看最多 5,000 个文件；只有文件名对得上、或两个文件并列时不点名）。点不出一个、而抄的是份的路径（路径里有 `spill` 这一段，抄错的多半正是份所在的 `mcp-…` 那段，这时只有文件名对得上）时，拒绝理由列出这次调用的全部份（每个外置目录一行，几份时写成「`part-01.md` to `part-NN.md`」；最多 40 个目录），叫模型从中照抄一个（2026-12-05）。capsule 的 guard 不做：它的根是整个运行时域，没出过这个问题。
 - 份的清单放不进 argv（整条命令行按 UTF-16 超过 30,000）或桩时，改写成「目录 + `part-01.md` to `part-NN.md`」，模型照样一步读完。
 - 不选的路：继续按 2,800 字节分页（中文一页约 800 字，一个大条目十几轮）；让 hook 放行 agy 自己外置的那个文件（在 agy 的私有目录里，hook 要知道会话 id，
   超过 46 KB 还要续读，放宽读边界会露出别的会话的文件）；正文走 stdin（`--input-format stream-json`，实测 150 KB 整条送到，但多维护一条路，带媒体的调用又用不上，owner 2026-10-23 定只留一条路）。
@@ -430,8 +459,9 @@ message**（driver 侧表现为 `LocalAgentTransientError: ... did not contain a
 assistant message`）。也就是说一次被拒的抓取会连带丢掉它前面已经完成的搜索。
 `search_web` 不需要这条 grant，所以在模型「只搜不抓」之前，授权看起来是完整的。
 
-规则写进 **project 自己的记录**（`~/.gemini/config/projects/<id>.json` 的 `permissionGrants`），
-与 `mcp(finesub/<tool>)` 同一处，**绝不写用户全局 settings**。取值是通配 `read_url(*)`，
+规则随每次调用用 `--settings '{"permissions":{"allow":[...]}}'` 传给 agy（只对本次会话生效、不落盘），
+与 `mcp(finesub/<tool>)`、`read_file(*)` 同一处，**绝不写用户全局 settings**（2026-11-30 前写在注册出来的
+project 记录里，见 [4 准入硬门：`read_file` 的读取边界](#4-准入硬门read_file-的读取边界)）。取值是通配 `read_url(*)`，
 理由与 native guard 不检查参数一致：一旦允许联网，开哪一页就是模型的事；域名白名单只会在
 不在名单上的站点静默失败。capsule 与 tool-session 两条 native 路都要写——capsule 那条没有
 MCP server，此前完全没有 grant 步骤。

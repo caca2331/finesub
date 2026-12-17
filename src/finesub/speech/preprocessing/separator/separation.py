@@ -200,7 +200,7 @@ _MODE_BY_SUFFIX = {"flac": LOSSLESS_MODE, "ogg": ASR_MODE}
 #: libsndfile's scale, 0.0 keeps the most and 1.0 the least. The default (0.6)
 #: measured 24.0 dB against the lossless separation in the 16 kHz band; 0.2
 #: buys 4.6 dB and still halves the file, because the bits now go where the
-#: signal survives (docs/separator-optimization.md).
+#: signal survives (docs/experiments/separator-optimization.md).
 ASR_VORBIS_COMPRESSION = 0.2
 
 

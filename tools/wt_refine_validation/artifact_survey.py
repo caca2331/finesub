@@ -11,7 +11,7 @@ adopted decodes against the evidence the pipeline already produces:
 This measures what the signals say about *post-rescue survivors* only: decodes
 rejected during isolation/coverage rescue never reach these artifacts, so
 decode-time recall cannot be estimated here (that needs an instrumented rerun
-via run.py). See docs/wt-refine-validation.md for the 2026-08-04 findings.
+via run.py). See docs/experiments/wt-refine-validation.md for the 2026-08-04 findings.
 
 Usage:
     python -m tools.wt_refine_validation.artifact_survey out/acceptance \

@@ -179,7 +179,7 @@ NEGATIVE_PAD_RIGHT_MS = 140.0
 # (tools/vad_tuning/FINDINGS.md appendix X).
 MIN_SPEECH_PEAK_DB = -45.0
 
-# --- absolute dBFS tiers (docs/bench-baselines.md 17.14 / 17.17) -------------
+# --- absolute dBFS tiers (docs/experiments/bench-baselines.md 17.14 / 17.17) -------------
 # A SECOND absolute floor, and deliberately not a second copy of the one above:
 # `MIN_SPEECH_PEAK_DB` is a peak of the adaptive weighted `energy_db`, this
 # pair is peak AND power mean of true `frame_dbfs`. The two -45s that used to

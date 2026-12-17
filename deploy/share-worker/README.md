@@ -2,7 +2,7 @@
 
 `deploy/share-server/` 那套是**整台服务端**（VPS 或本机 + Tunnel）。这一套是另一种形态：
 公网上只放一个**信箱 + 快照 CDN**，审核、apply、发链仍然在维护者本机。两种形态怎么选见
-[`docs/manual/share-server.md`](../../docs/manual/share-server.md) 的「两种搭法，先选一种」；
+[`docs/manual/guide/share-server.md`](../../docs/manual/guide/share-server.md) 的「两种部署方式怎么选」；
 更细的取舍依据在维护者的本地计划里（不随公开快照发布）。
 
 ```text

@@ -4,8 +4,8 @@
 prompt。本文是**长期沉淀**：定位、原则、测试协议、失效模式与产物约定。某一轮的现场
 交接笔记放 `tmp/`、不进 `docs/`，接手后仍成立的发现提回本文。prompt 组装事实见
 [`../llm_prompts.md`](llm_prompts.md)；精修标定的合并软门槛见
-[`../merge-calibration.md`](merge-calibration.md)；决策记录见
-[`../llm_design_notes.md`](llm_design_notes.md)。
+[`../merge-calibration.md`](experiments/merge-calibration.md)；决策记录见
+[`../llm_design_notes.md`](ledgers/llm_design_notes.md)。
 
 ## 0. 定位
 
@@ -44,12 +44,12 @@ fragment），无分支改动；每个变体**全量指定、无稀疏继承**�
   `may_join` 的看停顿、长度与翻译风格，其余不并；一条最多 4 行原始 ASR；六列输出、不写 `#` 注释，合并行的 note 写为什么是
   同一个人接着说；并后越过 36 加权字或 7 秒的合并行校验不过、进修复轮。拼法见 [`llm_prompts.md`「单 pass 的拼法」](llm_prompts.md#单-pass-的拼法)。
   v62–v98 的 capableC 是九列加决策点前置 `#` 注释的那份（2026-10-03 owner 定的双向门控随 capable 一族去掉注释作废，
-  见 [`llm_design_notes.md`](llm_design_notes.md)「capable prompt 去掉辅助列与 `#` 注释的决策记录」）。
+  见 [`ledgers/llm_design_notes.md`](ledgers/llm_design_notes.md)「capable prompt 去掉辅助列与 `#` 注释的决策记录」）。
   `--variant capableC` 可用于显式重放同一配置。
 - **capableC-grouped**（三个 pass 的 pass 2）：注释与辅助列一起去掉（owner 2026-10-23）：
   pass 2 上四个模型的对照里，中档能力以上的模型用不着辅助列与注释，`note` 留着主要为可解释；basic 一族当时保留辅助列，
   `basicA` 在 csv-v104 也去掉了。输出是六列 `type|position|corrected_text|translation|conf|note`，超一般长度的
-  理由用一句短结论写进 note，校验数格子（[`llm_harness_behavior.md`「Prompt 信息」](llm_harness_behavior.md#prompt-信息)）。
+  理由用一句短结论写进 note，校验数格子（[`llm_harness_behavior/validation-retry-and-merge.md`「结构校验与严格数格」](llm_harness_behavior/validation-retry-and-merge.md#结构校验与严格数格)）。
   合并规则、契约与 user 模板与单 pass 的 capableC 是同几份，参数洞填「只并标着可并的行」。
   名字里的 C 原本表示「带注释」，名字不改。
 
@@ -106,7 +106,7 @@ python -m tools.session_replay correction `
 - **replay 按 variant 检查当前契约**：basicA 是七列 start CSV；capableC 与分组窗的 `capableC-grouped` 是六列 CSV。
   `start` 只是引导字段，最终时间轴不信任它；benchmark 报偏差仅作
   能力观测。
-- **transport 保护（replay 与生产一致）**：单请求 timeout 随允许的输出量推算（软/硬两段，见 `llm_harness_behavior.md`「API 调用的两段超时」），网络层 sticky retry budget 为 3 次；但连续两次 timeout 时立即抛出当次原始 timeout failure，效果等同耗尽 retry 后的同类 failure，只是不再执行剩余 retry。transport failure 不伪装成 validation sample，也不计入 3/10 或 2/5 的模型回复数。
+- **transport 保护（replay 与生产一致）**：单请求 timeout 随允许的输出量推算（软/硬两段，见 `llm_harness_behavior/transport-and-timeouts.md`「流式调用与两段超时」），网络层 sticky retry budget 为 3 次；但连续两次 timeout 时立即抛出当次原始 timeout failure，效果等同耗尽 retry 后的同类 failure，只是不再执行剩余 retry。transport failure 不伪装成 validation sample，也不计入 3/10 或 2/5 的模型回复数。
 - **失败回复审计有最低抽样量**：一轮存在失败时，至少抽查 **5 个失败 sample**；若失败总数
   少于 5，则审计全部。对每个被抽中的失败 sample，至少逐条核查 **10 条 error**；若该 sample
   的 error 总数少于 10，则核查全部。这里的 error 指 validator/parser 报出的具体错误实例或
@@ -368,7 +368,7 @@ prompt 为这种情况准备了 `<void>`（「写完某行才发现不对时，�
 盲重掷去撞它的代价：6 次调用、47 分钟、整个免费档日额度。
 
 **已实施**（2026-08-15）：同窗重试现在带上一轮输出与逐条校验错误，契约见
-[`../llm_harness_behavior.md`](llm_harness_behavior.md)「重试与拼接」。**这条对 prompt 迭代
+[`llm_harness_behavior/validation-retry-and-merge.md`](llm_harness_behavior/validation-retry-and-merge.md)「修复轮与补丁修复」。**这条对 prompt 迭代
 的影响**：这类机械违规不再是 prompt 强化的靶子——再收紧措辞前，先确认修复轮也治不好它。
 
 ## 6. 关键文件

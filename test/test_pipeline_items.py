@@ -82,6 +82,16 @@ def test_merge_rejects_unknown_keys_and_missing_source() -> None:
         merge_item_options({"language": "ja"}, {})
 
 
+def test_merge_turns_a_row_name_into_its_output() -> None:
+    merged = merge_item_options({"source": "a.wav", "name": "ep01"}, {"language": "ja"})
+    assert "name" not in merged
+    assert Path(merged["output"]) == Path("out") / "ep01" / "ep01.srt"
+    with pytest.raises(ValueError, match="both 'name' and 'output'"):
+        merge_item_options({"source": "a.wav", "name": "ep01", "output": "x.srt"}, {})
+    with pytest.raises(ValueError, match="bare name"):
+        merge_item_options({"source": "a.wav", "name": "../ep01"}, {})
+
+
 def test_read_manifest_rejects_bad_json(tmp_path) -> None:
     manifest = tmp_path / "m.jsonl"
     manifest.write_text('{"source": "a"}\nnot json\n', encoding="utf-8")
@@ -210,6 +220,24 @@ def test_both_halves_of_an_item_get_the_default_of_the_stage_it_runs_to(tmp_path
     item = build_item({"source": str(source), "stage": "raw-srt"})
     item.stages["asr"](item.payload)
     assert calls[0]["_diarize_default"] == "off"
+
+
+def test_a_stage_that_fails_still_leaves_its_telemetry_facts(tmp_path, monkeypatch) -> None:
+    from finesub.telemetry.record import FACTS_KEY
+
+    source = tmp_path / "input.wav"
+    source.write_bytes(b"fake")
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(pipeline, "run_pipeline", failing)
+    item = build_item({"source": str(source), "stage": "raw-srt", "word": True})
+    with pytest.raises(RuntimeError):
+        item.stages["asr"](item.payload)
+    facts = item.payload[FACTS_KEY]
+    assert facts["source"] == str(source) and facts["options"]["values"]["word"] is True
+    assert facts["metadata_json"].endswith("input-metadata.json")
 
 
 def test_first_pass_stage_timing_reaches_the_final_pass(tmp_path, monkeypatch) -> None:
@@ -797,6 +825,28 @@ def test_a_downloaded_video_is_the_items_source_not_its_llm_video(tmp_path, monk
 
     assert payload["audio"].name == "vid.mp4"
     assert payload["llm_video"] is None
+
+
+def test_a_batch_url_downloaded_as_audio_fails_a_video_item_before_asr(tmp_path, monkeypatch) -> None:
+    """As a single run does: the download stage fails it, rather than the LLM half downgrading to audio after
+    separation and ASR have run (they would have taken it as a local audio file)."""
+
+    from finesub.media import source as media_source
+
+    monkeypatch.setattr(media_source, "resolve_video_id", lambda url, data_dir: "vid")
+    monkeypatch.setattr("finesub.paths.resolve_reference_data_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        media_source,
+        "download_audio",
+        lambda url, data_dir, *, video_id, target_dir: (video_id, Path(target_dir) / f"{video_id}.ogg"),
+    )
+    monkeypatch.chdir(tmp_path)
+    opts = {"source": "https://example.test/v", "llm_media": "video", "download_video_source": False}
+
+    with pytest.raises(ValueError, match="downloaded as audio only"):
+        build_item({**opts, "stage": "final-srt"}).stages["download"](None)
+    # An item that stops before the LLM stages never needs the picture.
+    assert build_item({**opts, "stage": "raw-srt"}).stages["download"](None)["audio"].name == "vid.ogg"
 
 
 def test_a_batch_wide_task_summary_is_still_inherited(tmp_path, monkeypatch) -> None:

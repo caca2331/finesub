@@ -125,9 +125,9 @@ def test_every_key_is_documented_where_its_declaration_says(setting) -> None:
         assert re.search(rf"{token}\s*=", example), (
             f"{setting.name} is missing from config.example.toml"
         )
-        resources = (REPO / "docs/manual/resources.md").read_text(encoding="utf-8")
+        resources = (REPO / "docs/manual/guide/resources.md").read_text(encoding="utf-8")
         assert f"`[{setting.section}]`" in resources, (
-            f"[{setting.section}] is missing from the table in docs/manual/resources.md"
+            f"[{setting.section}] is missing from the table in docs/manual/guide/resources.md"
         )
 
 
@@ -136,7 +136,7 @@ _FLAG_SETTINGS = {"--asr": "asr.backend", "--separate": "separator.enabled"}
 
 
 def _tuning_table_defaults() -> list[tuple[settings.Setting, str]]:
-    """Each setting a row of a `| 选项 | 默认 |` table in docs/manual/tuning.md names, with the default
+    """Each setting a row of a `| 选项 | 默认 |` table in docs/manual/reference/cli-options.md names, with the default
     that row gives it. A row names a setting by its flag (the first one in the cell) or as
     `` `[section] key` / `key2` ``, with the defaults split by `` / `` the same way."""
 
@@ -147,7 +147,7 @@ def _tuning_table_defaults() -> list[tuple[settings.Setting, str]]:
                **{f"--{s.section}-{s.key}".replace("_", "-"): s for s in settings.REGISTRY},
                **{flag: by_name[name] for flag, name in _FLAG_SETTINGS.items()}}
     found = []
-    for line in (REPO / "docs/manual/tuning.md").read_text(encoding="utf-8").splitlines():
+    for line in (REPO / "docs/manual/reference/cli-options.md").read_text(encoding="utf-8").splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         if not line.startswith("| `") or len(cells) < 3:
             continue

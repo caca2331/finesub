@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from finesub.llm.client import RoleClient, extract_token_distribution
+from finesub.llm.client import RoleClient, _agent_refusals, extract_token_distribution
 from finesub.llm.media_upload import UploadedFileRef
 from finesub.llm.routing.config import (
     GEMINI_FREE_TIER,
@@ -249,6 +249,16 @@ def test_all_prefiltered_candidates_are_explained(monkeypatch) -> None:
     # `reason x count`, not `reason=count`: "input_limit=2" in a real run was
     # read as "the input limit is 2" rather than "2 candidates hit it".
     assert "provider_disabledx4" in str(raised.value)
+    # No agent was refused, so no refusal suffix.
+    assert "agent CLIs refused" not in str(raised.value)
+
+
+def test_agent_refusals_list_each_reason_once_with_its_targets() -> None:
+    hook = "broken: Antigravity project hook does not match"
+    assert _agent_refusals(
+        [("agy-a", hook), ("api-x", None), ("agy-b", hook), ("codex-c", "missing: codex")]
+    ) == f" [agent CLIs refused: agy-a, agy-b: {hook}; codex-c: missing: codex]"
+    assert _agent_refusals([("api-x", None), ("api-y", "")]) == ""
 
 
 def test_native_search_errors_when_the_bound_group_has_no_native_target(
@@ -1818,3 +1828,8 @@ def test_the_route_decision_trace_records_why_the_agent_was_skipped(monkeypatch)
     assert trace is not None
     agent_rows = [row for row in trace["candidates"] if row["reason"] == "provider_disabled"]
     assert agent_rows and agent_rows[0]["detail"].startswith("broken: ")
+    # Front ends show only the message: the reason travels in it too.
+    assert (
+        f"[agent CLIs refused: {agent_rows[0]['target_id']}: {agent_rows[0]['detail']}]"
+        in str(caught.value)
+    )

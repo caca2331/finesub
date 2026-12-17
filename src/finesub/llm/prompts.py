@@ -29,6 +29,7 @@ from .chunking import (
     has_seams,
     render_window_preceding_as_csv,
     render_window_segments_as_csv,
+    render_window_side_tracks,
 )
 from .routing.config import (
     CapabilityTier,
@@ -568,7 +569,7 @@ def _numbered(items: Sequence[str]) -> str:
     """Render an ordered list whose numbering follows the items actually kept.
 
     The preparation task's background list is assembled per axis
-    (docs/llm_harness_behavior.md), so the numbers cannot live in the template
+    (docs/llm_harness_behavior/switches-and-task-graph.md「准备任务与请求通道」), so the numbers cannot live in the template
     -- a disabled half would leave a hole.
     """
 
@@ -580,7 +581,7 @@ def r1_request_cap(*, downstream_can_request: bool) -> int:
 
     ``KB_WINDOW_NEW_REQUEST_MAX_ENTRIES`` was sized for a *per-window increment*
     -- it leaves room for the next window to ask for more. When no window can
-    request (no request channel; docs/llm_harness_behavior.md), the preparation
+    request (no request channel; docs/llm_harness_behavior/switches-and-task-graph.md「窗口能力授权」), the preparation
     task is the session's only pick and that reserve is pure loss, so it gets
     the whole shared budget.
     """
@@ -690,6 +691,7 @@ def build_correction_csv_messages(
         self_search=self_search,
         agentic=agentic,
         length_scale=window.length_scale,
+        side_tracks=window.side_tracks,
         track_marks=window.speakers is not None and window.speakers.marked(window.source_ids),
     )
     searches = _window_searches(profile, knowledge_enabled=knowledge_enabled, self_search=self_search)
@@ -763,6 +765,8 @@ def build_correction_csv_messages(
         task_update_feedback=asks_feedback,
         agentic=agentic,
         length_scale=window.length_scale,
+        side_tracks_block=render_window_side_tracks(window),
+        side_tracks=window.side_tracks,
         speakers=window.speakers,
         self_search=self_search,
     )
@@ -949,6 +953,7 @@ def build_knowledge_update_messages(
     window_range: str = "",
     style_marks_section: str | None = None,
     heard: bool = False,
+    side_track: bool = False,
 ) -> List[Dict[str, str]]:
     """Unified knowledge-update prompt (docs/knowledge.md).
 
@@ -964,6 +969,8 @@ def build_knowledge_update_messages(
     style's convention section and asks for the ``<style_marks>`` block.
     ``heard``: some raw line of the chunk is one the speaker judge heard
     (`knowledge.materials.HEARD_MARK`), and the inputs say what the mark means.
+    ``side_track``: some final row is a `media` row or follows a side track (`side_tracks.tracks.NOTE_MARK`), whose
+    difference from raw the inputs say is no mishearing.
     """
 
     inputs_block = _load_prompt_template(
@@ -973,6 +980,9 @@ def build_knowledge_update_messages(
             "\n" + _load_prompt_template("fragment_knowledge_update_refined_csv_v1.md").rstrip("\n") if refined else ""
         ),
         heard_bullet=_load_prompt_template("fragment_knowledge_update_heard_v1.md").rstrip("\n") if heard else "",
+        side_track_bullet=(
+            "\n" + _load_prompt_template("fragment_knowledge_update_side_track_v1.md").rstrip("\n") if side_track else ""
+        ),
     ).strip()
     marks = bool(refined and style_marks_section)
     from .knowledge.entry_size import asks_to_compress, offers_split
@@ -1108,7 +1118,9 @@ def agent_tool_worker_opening(
     )
 
 
-def agent_tool_session_followup(*, resumed: bool, chat_text: str = "", errors: Sequence[str] = ()) -> str:
+def agent_tool_session_followup(
+    *, resumed: bool, chat_text: str = "", errors: Sequence[str] = (), repair_instruction: str = ""
+) -> str:
     """What a single-task tool session is asked after it left without
     submitting (docs/llm_agent_tool_protocol.md §4): the answer counts only as
     a `submit`, and what its final chat text failed when judged as one.
@@ -1116,6 +1128,9 @@ def agent_tool_session_followup(*, resumed: bool, chat_text: str = "", errors: S
     ``resumed``: the turn continues the session's own conversation, which
     holds the task and that text. Otherwise it follows the opening of a fresh
     session and carries ``chat_text`` (empty when it is left out).
+    ``repair_instruction``: the text was taken as a rejected answer (small
+    errors, a patch round), and the turn hands over what that rejected submit
+    returned instead of the errors.
     """
 
     if resumed:
@@ -1128,6 +1143,11 @@ def agent_tool_session_followup(*, resumed: bool, chat_text: str = "", errors: S
                 if chat_text.strip()
                 else ""
             ),
+        )
+    if repair_instruction.strip():
+        return _load_prompt_template(
+            "agent_tool_session_text_repair_v1.md", strict=True, previous=previous,
+            repair_instruction=repair_instruction.strip(),
         )
     verdict = (
         _load_prompt_template(

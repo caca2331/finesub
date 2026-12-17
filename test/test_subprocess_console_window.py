@@ -41,6 +41,8 @@ SHARES_THE_TERMINAL = {
     ("src/finesub_bootstrap/shell.py", "run_in_runtime"),
     # `finesub agent-clean` prints its report straight to the terminal.
     ("src/finesub_bootstrap/shell.py", "agent_clean"),
+    # `finesub telemetry ...` prints its answer straight to the terminal.
+    ("src/finesub_bootstrap/shell.py", "telemetry"),
     # $EDITOR may be a console editor (vi), which needs the terminal.
     ("src/finesub/llm/knowledge/maintain.py", "_spawn_editor"),
     # `finesub agent-codex-login`: `codex login` is interactive (browser or

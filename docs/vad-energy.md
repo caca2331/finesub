@@ -61,7 +61,7 @@ python -m finesub.speech.preprocessing.energy out/input/input-vocal.ogg \
    **为什么必须两个条件**：生产语料上均值不绑，两条件退化成单条件；**耳语上不然**——
    耳语区间动态范围被压扁（峰值贴近均值），`peak < −45` 单条会吃掉一份耳语朗读
    **54.5%** 的语音秒数，两条件只吃 **2.6%**。这一对是让绝对门限对**无声源语音**安全
-   的东西。标定与代价见 `bench-baselines.md` 17.14 / 17.17。
+   的东西。标定与代价见 `experiments/bench-baselines.md` 17.14 / 17.17。
 
 7. -45 判据的 **partial apply**（`_carve_low_peak_speech`）：区间内 sub--45 的
    头部前缀/尾部/内部桥接段被修剪或切开（保留 0.14s/0.04s 接缝余量）,

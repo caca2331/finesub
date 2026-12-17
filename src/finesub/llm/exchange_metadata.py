@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import re
 from typing import Any, Dict, List, Mapping
 
 from .chunking import SubtitleWindow, render_window_segments_as_csv
 # Canonical top-level (non-nested) sibling extraction lives in output_tags.
+from .prompt_tables import PROMPT_TEMPLATE_DIR
 from .output_tags import find_top_level_tag_blocks as extract_top_level_tagged_blocks
 from .routing.profiles import video_tokens_per_second
 from .token_budget import TokenCounter
@@ -44,6 +46,32 @@ def extract_tagged_block(text: str, tag: str) -> str:
     """Return the body of the first top-level ``<tag>...</tag>`` block."""
     blocks = extract_top_level_tagged_blocks(text, tag)
     return blocks[0] if blocks else ""
+
+
+_GAME_GLOSSARY_CLOSE = "</game_glossary_candidates>"
+
+
+@lru_cache(maxsize=None)
+def _game_glossary_head() -> str:
+    """The game-glossary fragment's opening words, up to its first placeholder."""
+    from .game_glossary import FRAGMENT
+
+    text = (PROMPT_TEMPLATE_DIR / FRAGMENT).read_text(encoding="utf-8")
+    return text.split("$", 1)[0]
+
+
+def game_glossary_text(user_text: str) -> str:
+    """The rendered game-glossary fragment, its intro lines included: from its opening words through the close of
+    its last block; "" when the prompt carries none. Its blocks cannot be read as tagged blocks: each block's intro
+    names the tag inline (`` `<game_glossary_core>` ``), and a tagged-block read would start there."""
+
+    end = user_text.find(_GAME_GLOSSARY_CLOSE)
+    if end < 0:
+        return ""
+    start = user_text.rfind(_game_glossary_head(), 0, end)
+    if start < 0:
+        start = user_text.rfind("<game_glossary_core>", 0, end)
+    return user_text[start:end + len(_GAME_GLOSSARY_CLOSE)] if start >= 0 else ""
 
 
 def infer_session_name(kind: str, payload: Mapping[str, Any]) -> str:
@@ -90,13 +118,14 @@ def normalize_session_usage(usage: Mapping[str, Any]) -> Dict[str, int]:
 
 
 def _user_message_text(messages: List[Mapping[str, Any]] | None) -> str:
-    if not messages:
-        return ""
-    for message in reversed(messages):
-        if str(message.get("role", "")) == "user":
-            content = message.get("content", "")
-            return str(content) if content is not None else ""
-    return ""
+    """Every user turn the call sends, latest first: a tagged-block read finds a block the latest turn carries
+    (a delivery round's fill: `<entry_details>`, `<search_results>`) before one of the opening turn's, and still
+    finds what only the opening turn carries (side tracks, the glossary, the preceding context), which the call
+    sends again."""
+
+    turns = [str(message.get("content") or "") for message in reversed(messages or [])
+             if str(message.get("role", "")) == "user"]
+    return "\n\n".join(turns)
 
 
 def _is_empty_injection(text: str) -> bool:
@@ -170,6 +199,7 @@ def research_input_components(
         ),
         "knowledge_injection_tokens": count_text_tokens(counter, knowledge_text),
         "search_injection_tokens": count_text_tokens(counter, search_text),
+        "side_track_tokens": count_text_tokens(counter, extract_tagged_block(user_text, "side_tracks")),
     }
 
 
@@ -242,6 +272,8 @@ def correction_input_components(
         "preceding_context_tokens": count_text_tokens(
             counter, extract_tagged_block(user_text, "preceding_context")
         ),
+        "side_track_tokens": count_text_tokens(counter, extract_tagged_block(user_text, "side_tracks")),
+        "game_glossary_tokens": count_text_tokens(counter, game_glossary_text(user_text)),
         # Present only on the query round's prompt (the correction round does
         # not carry the indices).
         **index_block_tokens(counter, user_text),

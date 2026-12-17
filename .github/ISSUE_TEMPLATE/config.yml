@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用手册与快速上手
+    url: https://github.com/caca2331/finesub/blob/main/docs/manual/index.md
+    about: 安装、配置 API Key、转写后端与参数说明
+  - name: 社区讨论 (Discussions)
+    url: https://github.com/caca2331/finesub/discussions
+    about: 使用心得、提问交流与字幕工作流分享

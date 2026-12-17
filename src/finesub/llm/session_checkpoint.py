@@ -147,7 +147,7 @@ class SessionCheckpointStore:
         self.enabled = bool(enabled and self.path is not None)
         # Append + in-memory-map update must be atomic per store: the JSONL
         # semantics (append-only, last wins) are concurrency-safe, the bare
-        # write and dict update were not (docs/llm_harness_behavior.md).
+        # write and dict update were not (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」).
         self._lock = threading.Lock()
         self._records: dict[tuple[str, str, str], SessionCheckpointRecord] = {}
         if self.enabled:

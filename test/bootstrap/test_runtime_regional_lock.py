@@ -78,6 +78,22 @@ def test_a_degraded_mirror_is_not_used_again(tmp_path: Path, monkeypatch) -> Non
     assert runtime.regional_lock() is None
 
 
+def test_an_emptied_pypi_override_uses_the_official_source(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`doctor` reports pypi as the official source then; the install must agree."""
+
+    monkeypatch.setenv("FINESUB_DOWNLOAD_REGION", "cn")
+    runtime = _runtime(tmp_path, lambda command, **kwargs: None)
+    regional = _write_regional(runtime)
+
+    monkeypatch.setenv("FINESUB_PYPI_INDEX", "")
+    assert runtime.regional_lock() is None
+
+    monkeypatch.setenv("FINESUB_PYPI_INDEX", "https://mirror.example/simple")
+    assert runtime.regional_lock() == regional
+
+
 def test_the_marker_does_not_change_with_the_region(
     tmp_path: Path, monkeypatch
 ) -> None:

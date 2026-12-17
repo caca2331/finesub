@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -98,9 +99,13 @@ def load(
 
 
 def write(path: Path, payload: Dict[str, object]) -> None:
-    """Atomically replace a partial without letting cache I/O kill the run."""
+    """Atomically replace a partial without letting cache I/O kill the run.
 
-    temporary = path.with_name(path.name + ".tmp")
+    Staged under a name of this writer's own: two runs of one source share the partial (it is named after the final
+    aligned), and with one staging name each could publish the other's half-written file or find its own gone. The
+    fingerprint `load` checks keeps whichever partial wins from being resumed by a run it does not fit."""
+
+    temporary = path.with_name(f"{path.name}.{os.getpid()}-{secrets.token_hex(4)}.tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary.write_text(
@@ -108,19 +113,24 @@ def write(path: Path, payload: Dict[str, object]) -> None:
             encoding="utf-8",
         )
         os.replace(temporary, path)
-    except OSError as exc:
+    except BaseException as exc:
+        # The name is this writer's alone, so nothing else would ever clear it: a Ctrl-C mid-write too.
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if not isinstance(exc, OSError):
+            raise
         current_reporter().warning(
             "checkpoint-write-failed",
             f"could not write ASR checkpoint {path}: {exc}",
             impact="这次中断后要从头重跑识别",
         )
-        try:
-            temporary.unlink(missing_ok=True)
-        except OSError:
-            pass
 
 
 def clear(path: Path) -> None:
+    """Remove a partial once the artifact it feeds is published (the caller's call, not `align_segments`'): the
+    steps after decoding -- the language audit, the referee, the aligned write -- can still be interrupted."""
     try:
         path.unlink(missing_ok=True)
     except OSError as exc:

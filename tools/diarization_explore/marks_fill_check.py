@@ -23,7 +23,7 @@ import marks_port_check as pc  # noqa: E402
 import marks_step1 as ms  # noqa: E402
 import p2_features as pf  # noqa: E402
 
-from finesub.speech.diarization import marks  # noqa: E402
+from finesub.speech.diarization import marks, nemotron3_backend  # noqa: E402
 from finesub.speech.diarization.assign import assign_all  # noqa: E402
 from finesub.speech.diarization.segments import TrackSegment, segments_from_activity  # noqa: E402
 
@@ -42,7 +42,7 @@ def main():
         by_index = {r["index"]: r for r in records}
         data = np.load(pf.CACHE / f"{ident}.npz")
         native = data["native"]
-        slot_probs = marks.resample(data["probs"], float(data["frame_seconds"]), native.shape[0])
+        slot_probs = nemotron3_backend.resample(data["probs"], float(data["frame_seconds"]), native.shape[0])
         evidence = pc.Evidence(native_activity=native, soft=data["soft"], centroid_of_track=data["centroid_of_track"],
                                hard=data["hard"], slot_probs=slot_probs, slot_grid=pc.grid_for(data["probs"], data["local"]))
         timeline = [TrackSegment(track=t.track, start=t.start, end=t.end)

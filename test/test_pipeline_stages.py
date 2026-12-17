@@ -136,8 +136,8 @@ def test_asr_prefetch_hands_back_the_pinned_revision(monkeypatch) -> None:
     ) == hf_weights.HfLoad("abc123", False)
 
 
-def test_asr_prefetch_covers_every_listed_alternative(monkeypatch) -> None:
-    """A listed alternative gets the same routing as the default model.
+def test_asr_prefetch_routes_only_manifest_models(monkeypatch) -> None:
+    """Both spellings of the default model get the manifest's routing; an unlisted model does not.
 
     The manifest is what makes mirror routing and pinned-revision verification
     possible, so every model it describes must reach `ensure_hf_model` under
@@ -146,7 +146,7 @@ def test_asr_prefetch_covers_every_listed_alternative(monkeypatch) -> None:
     """
 
     from finesub_bootstrap import model_ensure
-    from finesub_bootstrap.model_caches import WHISPER_JA_REPO_ID, WHISPER_REPO_ID
+    from finesub_bootstrap.model_caches import WHISPER_REPO_ID
 
     calls: list[str] = []
     monkeypatch.setattr(model_ensure, "pinned_revision", lambda _id: "abc123")
@@ -160,13 +160,15 @@ def test_asr_prefetch_covers_every_listed_alternative(monkeypatch) -> None:
         lambda: SimpleNamespace(data_root=Path("."), models=Path(".")),
     )
 
-    for model_name in (
-        vad_asr.asr_align.DEFAULT_MODEL,
-        WHISPER_REPO_ID,
-        WHISPER_JA_REPO_ID,
-    ):
+    for model_name in (vad_asr.asr_align.DEFAULT_MODEL, WHISPER_REPO_ID):
         assert vad_asr.ensure_asr_weights(model_name).revision == "abc123"
-    assert calls == ["whisper", "whisper", "whisper-ja"]
+    assert calls == ["whisper", "whisper"]
+
+    # A model the manifest does not describe keeps the library's own lazy download (no pin, no
+    # verification): `large-v3`, or the Japanese finetune whose entry was removed 2026-12-13.
+    for model_name in ("large-v3", "TransWithAI/whisper-ja-1.5B-ct2"):
+        assert vad_asr.ensure_asr_weights(model_name) is vad_asr.hf_weights.UNMANAGED
+    assert calls == ["whisper", "whisper"]
 
 
 def test_aligned_json_keeps_observations_out_of_metadata(tmp_path) -> None:
@@ -324,6 +326,35 @@ def _stage_fakes(monkeypatch) -> None:
     monkeypatch.setattr(vad_asr, "run_vad_asr", fake_vad_asr)
     monkeypatch.setattr(stages.asr_stabilize, "run_asr_stabilize", stabilize)
     monkeypatch.setattr(stages.to_srt, "convert_json_to_srt", to_srt)
+
+
+def test_an_interrupted_asr_step_resumes_from_the_partial_its_final_name_implies(tmp_path, monkeypatch) -> None:
+    """The aligned is built under a per-run temporary name; the resumable partial must not be, or a rerun never
+    finds what the interrupted run decoded (0.7.0-0.7.3 restarted every interrupted ASR step from scratch)."""
+    from finesub.speech.recognition import checkpoint as asr_checkpoint
+
+    source = tmp_path / "input.wav"
+    source.write_bytes(b"fake")
+    output = tmp_path / "out" / "final.srt"
+    paths = stages.default_pipeline_paths(source, output)
+    _stage_fakes(monkeypatch)
+    seen: list[tuple[Path, Path]] = []
+
+    def vad_asr_once_interrupted(input_path, **kwargs):
+        seen.append((Path(kwargs["output_path"]), Path(kwargs["checkpoint_path"])))
+        if len(seen) == 1:
+            raise KeyboardInterrupt
+        Path(kwargs["output_path"]).write_text('{"segments":[]}', encoding="utf-8")
+        return Path(kwargs["output_path"])
+
+    monkeypatch.setattr(vad_asr, "run_vad_asr", vad_asr_once_interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.run_pipeline(source, output_path=output, stage="raw-srt")
+    pipeline.run_pipeline(source, output_path=output, stage="raw-srt")
+
+    (first_out, first_partial), (second_out, second_partial) = seen
+    assert first_out != second_out  # each run writes its own temporary
+    assert first_partial == second_partial == asr_checkpoint.path_for_output(paths.aligned_json)
 
 
 class _StageRecorder(NullReporter):
@@ -492,6 +523,8 @@ def test_pipeline_passes_parameters_to_each_stage(tmp_path, monkeypatch) -> None
             # Separation ran, so the stage gets the mix it came from: the
             # separator-wipe note compares the two.
             "separated_from": source.resolve(),
+            # The partial too: a temporary name is new each run.
+            "checkpoint_path": paths.aligned_json.with_suffix(".partial.json"),
         },
     )
     assert calls[2] == (
@@ -1270,6 +1303,9 @@ def test_pipeline_url_input_downloads_the_video_and_shows_it_only_to_a_video_swi
         "download_video",
         lambda url, data_dir, **kwargs: ("vid1", video),
     )
+    from finesub.media import ffmpeg
+
+    monkeypatch.setattr(ffmpeg, "media_has_video_stream", lambda path: True)  # the stand-in has no real stream
 
     def fake_separate(input_path, **kwargs):
         seen["source_for_separation"] = input_path
@@ -1358,14 +1394,34 @@ def test_llm_media_downgrades_for_audio_only_llm_run(tmp_path) -> None:
     assert "audio-only" in notice
 
 
-def test_a_url_fetched_as_audio_does_not_downgrade_a_video_switch(tmp_path) -> None:
-    # `--no-download-video --llm-media video` fails at the correction request
-    # instead (docs/manual/tuning.md「输入与下载」).
+def test_a_url_fetched_as_audio_fails_a_video_switch_instead_of_downgrading(tmp_path) -> None:
+    # `--no-download-video --llm-media video` (docs/manual/guide/tuning.md「输入下载与运行环境」); a batch's download stage asks
+    # the same question (test_pipeline_items).
     source = tmp_path / "vid1.ogg"
-    media, video, notice = stages.resolve_llm_media_for_source(
+    with pytest.raises(ValueError, match="downloaded as audio only"):
+        stages.resolve_llm_media_for_source(
+            source, stage="final-srt", llm_media="video", llm_video=None, downloaded=True
+        )
+    # Before an LLM stage it is not asked.
+    assert stages.resolve_llm_media_for_source(
+        source, stage="raw-srt", llm_media="video", llm_video=None, downloaded=True
+    ) == ("video", None, "")
+
+
+def test_a_downloaded_video_container_counts_as_video_only_with_a_picture(tmp_path, monkeypatch) -> None:
+    """yt-dlp keeps an audio-only download in its own container, which can be `.webm`: the suffix alone would
+    take it for a video and let the run go on to the LLM stage without a picture."""
+    from finesub.media import ffmpeg
+
+    source = tmp_path / "vid1.webm"
+    monkeypatch.setattr(ffmpeg, "media_has_video_stream", lambda path: False)
+    with pytest.raises(ValueError, match="downloaded as audio only"):
+        stages.resolve_llm_media_for_source(source, stage="final-srt", llm_media="video", llm_video=None,
+                                            downloaded=True)
+    monkeypatch.setattr(ffmpeg, "media_has_video_stream", lambda path: True)
+    assert stages.resolve_llm_media_for_source(
         source, stage="final-srt", llm_media="video", llm_video=None, downloaded=True
-    )
-    assert (media, video, notice) == ("video", None, "")
+    ) == ("video", source, "")
 
 
 def test_llm_media_keeps_video_and_defaults_video_path_for_video_input(tmp_path) -> None:
@@ -1405,6 +1461,75 @@ def test_name_output_path_rejects_separators(bad: str) -> None:
 
     with pytest.raises(ValueError, match="--name must be a bare name"):
         resolve_name_output_path(bad)
+
+
+def _vad_asr_on_one_interval(monkeypatch, tmp_path, intervals):
+    """The real `run_vad_asr` with the models stubbed: VAD answers `intervals`."""
+    source = tmp_path / "vocal.flac"
+    sf.write(str(source), np.zeros((16000 * 4, 1), dtype="float32"), 16000)
+    monkeypatch.setattr(vad_asr.asr_align, "print_peak_resource_usage", lambda *args, **kwargs: None)
+    monkeypatch.setattr(vad_asr.asr_align, "reset_peak_gpu_memory_stats_for_run", lambda *args: None)
+    monkeypatch.setattr(vad_asr, "resolve_asr_device", lambda device, *, gpu_allowed=True: "cpu")
+    monkeypatch.setattr(vad_asr, "ensure_asr_weights", lambda _model: hf_weights.UNMANAGED)
+    monkeypatch.setattr(vad_asr.vad_detection, "detect_segments",
+                        lambda input_path, observer=None: (intervals, {"vad": {"backend": "test"}}, 4.0, {}, None))
+    return source
+
+
+def test_the_vad_asr_stage_clears_the_partial_it_was_handed_once_the_aligned_is_written(tmp_path, monkeypatch) -> None:
+    source = _vad_asr_on_one_interval(monkeypatch, tmp_path, [])
+    output = tmp_path / ".x-aligned.part-1-ab.json"  # what the stage hands over
+    handed, beside = tmp_path / "x-aligned.partial.json", vad_asr.checkpoint_store.path_for_output(output)
+    for partial in (handed, beside):
+        partial.write_text("{}", encoding="utf-8")
+    vad_asr.run_vad_asr(source, output_path=output, device="cpu", vad_silero_assist=False, checkpoint_path=handed)
+    assert output.exists() and not handed.exists() and beside.exists()
+    vad_asr.run_vad_asr(source, output_path=output, device="cpu", vad_silero_assist=False)
+    assert not beside.exists()  # handed none: the one beside the output
+
+
+def test_the_vad_asr_stage_decodes_into_the_partial_it_was_handed_and_keeps_it_when_interrupted(
+        tmp_path, monkeypatch) -> None:
+    import contextlib
+
+    source = _vad_asr_on_one_interval(monkeypatch, tmp_path, [{"start": 0.5, "end": 3.5}])
+
+    class Pool:
+        def lease(self):
+            return contextlib.nullcontext(object())
+
+        def close(self):
+            pass
+
+    seen = {}
+
+    def interrupted(*args, checkpoint_path=None, **kwargs):
+        seen["partial"] = checkpoint_path
+        Path(checkpoint_path).write_text("{}", encoding="utf-8")  # a group was saved
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(vad_asr, "_warm_asr_model_pool", lambda *args, **kwargs: Pool())
+    monkeypatch.setattr(vad_asr.asr_align, "align_segments", interrupted)
+    handed = tmp_path / "x-aligned.partial.json"
+    with pytest.raises(KeyboardInterrupt):
+        vad_asr.run_vad_asr(source, output_path=tmp_path / ".x-aligned.part-1-ab.json", device="cpu",
+                            vad_silero_assist=False, qwen_verify="off", lang_redecode="off", checkpoint_path=handed)
+    assert seen["partial"] == handed and handed.exists()
+
+    # Decoded in full, interrupted after (the audit, the referee, the post-decode chain): the partial still stands.
+    def decoded(*args, checkpoint_path=None, **kwargs):
+        Path(checkpoint_path).write_text("{}", encoding="utf-8")
+        return []
+
+    def after_decoding(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(vad_asr.asr_align, "align_segments", decoded)
+    monkeypatch.setattr(vad_asr, "finish_decoded", after_decoding)
+    with pytest.raises(KeyboardInterrupt):
+        vad_asr.run_vad_asr(source, output_path=tmp_path / ".x-aligned.part-1-ab.json", device="cpu",
+                            vad_silero_assist=False, qwen_verify="off", lang_redecode="off", checkpoint_path=handed)
+    assert handed.exists()
 
 
 def test_vad_asr_empty_vad_output_keeps_aligned_json_schema(tmp_path, monkeypatch) -> None:
@@ -1477,7 +1602,7 @@ def test_pyproject_pins_the_stack_the_pipeline_needs() -> None:
     assert data["project"]["requires-python"] == ">=3.12"
     asr_deps = data["project"]["optional-dependencies"]["asr"]
     # Exact, and they move together: torchaudio stops at 2.11, triton declares
-    # no torch constraint, and the patched CT2 needs cuBLAS from CUDA 12.
+    # no torch constraint, and the patched CT2 needs cuBLAS from torch's CUDA major.
     assert "torch==2.11.0" in asr_deps
     assert "torchaudio==2.11.0" in asr_deps
     assert "torchvision==0.26.0" in asr_deps

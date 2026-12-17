@@ -1,5 +1,5 @@
 """Translations that slid off their rows while the corrected text stayed in place: a warning, never a rejection
-(`finesub.llm.translation_shift`, docs/llm_harness_behavior.md 「重试与拼接」)."""
+(`finesub.llm.translation_shift`, docs/llm_harness_behavior/validation-retry-and-merge.md「内容错位与占位答案检测」)."""
 
 from __future__ import annotations
 

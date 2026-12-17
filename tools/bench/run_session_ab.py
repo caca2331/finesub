@@ -1,4 +1,4 @@
-"""Run the agent session-mode arms (docs/llm_local_agent_experiments.md §3.5).
+"""Run the agent session-mode arms (docs/experiments/llm_local_agent_experiments.md §3.5).
 
 One "run" = one full ``python -m finesub.llm.correction_translation --execute``
 over a frozen stable.json, every text cell bound to one local-agent target

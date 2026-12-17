@@ -28,6 +28,14 @@ shape the harness already reads everywhere (``choices[0].message.content`` +
   it. A call to Anthropic's own API that runs past `KEEPALIVE_SECONDS` keeps
   those entries alive with a ``max_tokens: 0`` request beside it, since the
   five-minute lifetime counts from the start of the request that wrote them.
+- output cap (OpenAI-compatible): ``max_tokens``, the name every
+  OpenAI-compatible server documents. OpenAI's reasoning models refuse it
+  with a 400 that names ``max_completion_tokens`` as the replacement; such a
+  call is re-sent with that field, and the model on that endpoint keeps it
+  for the rest of the process (`_completion_tokens_models`). It is not the
+  default: DeepSeek and Ollama do not document the new name, and a server
+  that ignores an unknown field silently falls back to its own, often
+  smaller, default cap.
 - errors: non-2xx raises ``RuntimeError("HTTP <code> ...")`` so the existing
   keyword-based classification applies, and so does an error event inside a
   200 stream (``streaming.ProviderStreamError``, carrying the error's own
@@ -46,8 +54,15 @@ no thinking parameter at all (a fact declaring ``false`` is the declared way
 to keep providers that 400 on unknown fields happy — vLLM/Ollama may reject
 rather than ignore them, surveyed 2026-08-11, docs/provider-adapters.md).
 
+Decisions (`decide`): one POST returning a probability per yes/no question, in three dialects, by the
+catalog row's ``provider_kind`` -- Gemini's own (`decision_gemini`), System One (`decision_systemone`: TypeSafe Jev,
+Microsoft, OpenRouter) and OpenAI's (`decision_openai`: OpenAI, Azure, Vercel). They differ in field names and where
+the answers sit; the two-sentence criteria go in Gemini's per-question criteria field and after the question
+elsewhere (`DecisionCall`). Not streamed: there is no text to wait on. A 400 for blocked content
+(`DECISION_BLOCKED_CODES`) is permanent; every other error is the same ``HTTP <code> ...`` error as above.
+
 Search, on a call that asks for native retrieval (why: the catalog decision
-record in docs/llm_design_notes.md): Anthropic gets its server-side
+record in docs/ledgers/llm_design_notes.md): Anthropic gets its server-side
 ``web_search`` tool, capped at ``WEB_SEARCH_MAX_USES`` searches and never
 resumed after a ``pause_turn``; an OpenAI-compatible endpoint gets the
 model's own ``search_request`` fields merged into the body, since that dialect
@@ -56,12 +71,17 @@ has no common switch.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional
+import json
+import threading
+from dataclasses import dataclass
+from string import Template
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 import httpx
 
 from . import prompt_cache
-from ..api_http import CONNECT_TIMEOUT_SECONDS
+from ..api_http import CONNECT_TIMEOUT_SECONDS, track_reach
 from ..reporting import current_reporter
 from .http import StreamProgress, every_while, llm_http_client, stream_within_deadline
 from .streaming import (
@@ -96,11 +116,18 @@ ANTHROPIC_WEB_SEARCH_TOOL = {
     "max_uses": WEB_SEARCH_MAX_USES,
 }
 
+#: (base_url, model) pairs that refused ``max_tokens`` and took
+#: ``max_completion_tokens`` instead. Per model, not per endpoint: on one
+#: endpoint (OpenAI's own, or a relay in front of several upstreams) only some
+#: models refuse the old name.
+_completion_tokens_models: Set[Tuple[str, str]] = set()
+_completion_tokens_lock = threading.Lock()
+
 
 class SearchTurnPaused(RuntimeError):
     """Anthropic's server-side search loop stopped the turn before an answer.
 
-    Not resumed (the catalog decision record in docs/llm_design_notes.md): the
+    Not resumed (the catalog decision record in docs/ledgers/llm_design_notes.md): the
     call goes to the group's next member.
     It carries no status and its wording avoids every word the retry and quota
     classifiers read, so it is neither retried in place -- a retry would run
@@ -205,8 +232,11 @@ def openai_compat_generate(
         # Without it the stream carries no usage at all.
         "stream_options": {"include_usage": True},
     }
+    model_key = (base_url, model)
+    with _completion_tokens_lock:
+        cap_field = "max_completion_tokens" if model_key in _completion_tokens_models else "max_tokens"
     if max_tokens:
-        payload["max_tokens"] = int(max_tokens)
+        payload[cap_field] = int(max_tokens)
     level = (thinking_level or "").strip()
     if level:
         # Pre-mapped provider value (the fact's thinking spec).
@@ -232,15 +262,50 @@ def openai_compat_generate(
             timeout=timeout,
         )
 
-    try:
-        data = send()
-    except ProviderHTTPError as exc:
-        if not (cache_key and prompt_cache.is_cache_key_rejection(exc)):
-            raise
-        prompt_cache.note_cache_key_rejected(base_url)
-        payload.pop("prompt_cache_key")
-        data = send()
+    # Each refusal below takes a field off the payload, so the loop ends after
+    # at most two of them: a strict server may refuse the cache key and an
+    # OpenAI reasoning model `max_tokens`, one request at a time.
+    renamed_cap = False
+    while True:
+        try:
+            data = send()
+            break
+        except ProviderHTTPError as exc:
+            if "prompt_cache_key" in payload and prompt_cache.is_cache_key_rejection(exc):
+                prompt_cache.note_cache_key_rejected(base_url)
+                payload.pop("prompt_cache_key")
+            elif "max_tokens" in payload and _asks_for_completion_tokens(exc):
+                payload["max_completion_tokens"] = payload.pop("max_tokens")
+                renamed_cap = True
+            else:
+                raise
+    if renamed_cap:
+        # Only once the new name went through: remembering it on a refusal
+        # alone would pin a model to a field its server may not read.
+        with _completion_tokens_lock:
+            _completion_tokens_models.add(model_key)
     return _normalize_openai_response(data)
+
+
+def _asks_for_completion_tokens(exc: ProviderHTTPError) -> bool:
+    """A 400/422 that refuses ``max_tokens`` and names its replacement.
+
+    OpenAI's reasoning models answer ``Unsupported parameter: 'max_tokens' is
+    not supported with this model. Use 'max_completion_tokens' instead.``
+    Requiring both names keeps a range error on ``max_tokens`` (DeepSeek's
+    "valid range of max_tokens is [1, 8192]") from being re-sent under a name
+    that server would ignore -- and then, once it went through, kept.
+    It is wider than OpenAI's refusal: vLLM's context-overflow error names
+    both fields too, so that call is re-sent once, refused the same way and
+    raised as before, with nothing remembered.
+    """
+
+    text = str(exc)
+    return (
+        getattr(exc, "status_code", None) in (400, 422)
+        and "max_tokens" in text
+        and "max_completion_tokens" in text
+    )
 
 
 def _normalize_openai_response(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -570,3 +635,132 @@ def _normalize_anthropic_response(data: Dict[str, Any]) -> Dict[str, Any]:
     if events:
         normalized["search_events"] = events
     return normalized
+
+
+# --- Decisions --------------------------------------------------------------------------------------------
+
+DECISION_GEMINI = "decision_gemini"
+DECISION_SYSTEMONE = "decision_systemone"
+DECISION_OPENAI = "decision_openai"
+#: Gemini's endpoint, under `llm_runtime.gemini_api_base` (Google, or the `GEMINI_BASE_URL` mirror).
+GEMINI_DECISIONS_PATH = "/decisions"
+#: Questions one request may carry, by dialect: Gemini's guide says 1-1000, OpenAI's 1-400; System One sets none
+#: (a row's ``max_questions`` says its vendor's).
+DECISION_QUESTION_LIMITS = {DECISION_GEMINI: 1000, DECISION_OPENAI: 400}
+#: Gemini's codes for a blocked input (HTTP 400): the input is the problem, resending it changes nothing.
+DECISION_BLOCKED_CODES = frozenset({"safety", "prohibited_content", "blocklist", "image_safety", "content_blocked"})
+#: OpenAI caches the end of a Decisions input by default and bills the write at 1.25x; no two of our inputs share a
+#: prefix, so the request asks for explicit mode and places no breakpoint (no cache). Only OpenAI's own API takes it.
+OPENAI_API_HOST = "api.openai.com"
+#: How a key goes on a request, by the row's ``auth_header``.
+AUTH_HEADERS = {"bearer": ("Authorization", "Bearer {key}"), "api-key": ("api-key", "{key}"),
+                "x-api-key": ("x-api-key", "{key}")}
+DECISION_TIMEOUT_SECONDS = 120.0
+
+
+@dataclass(frozen=True)
+class DecisionCall:
+    """One Decisions request: the shared input, the yes/no questions as (name, text), and the criteria -- one
+    text, ``helps`` / ``no_help``; a dialect without a criteria field gets ``lead`` (a template over $helps and
+    $no_help) after each question."""
+
+    shared: str
+    questions: tuple[tuple[str, str], ...]
+    helps: str
+    no_help: str
+    lead: str
+
+    def inline(self, text: str) -> str:
+        return text + " " + Template(self.lead).substitute(helps=self.helps, no_help=self.no_help)
+
+
+def decision_body(kind: str, model: str, call: DecisionCall, *, url: str = "") -> Dict[str, Any]:
+    if kind == DECISION_GEMINI:
+        criteria = {"true_description": call.helps, "false_description": call.no_help}
+        return {"model": model, "input": call.shared, "questions": {
+            name: {"type": "noul", "criteria": criteria, "instructions": text} for name, text in call.questions}}
+    if kind == DECISION_SYSTEMONE:
+        return {"model": model, "state": call.shared, "questions": {
+            name: {"type": "noul", "instructions": call.inline(text)} for name, text in call.questions}}
+    if kind == DECISION_OPENAI:
+        body: Dict[str, Any] = {"model": model, "input": call.shared, "questions": [
+            {"type": "predicate", "name": name, "instructions": call.inline(text)} for name, text in call.questions]}
+        if urlsplit(url).hostname == OPENAI_API_HOST:
+            body["prompt_cache_options"] = {"mode": "explicit"}
+        return body
+    raise ValueError(f"not a Decisions provider_kind: {kind!r}")
+
+
+def decision_headers(kind: str, api_key: str, auth_header: str = "bearer") -> Dict[str, str]:
+    if kind == DECISION_GEMINI:
+        return {"x-goog-api-key": api_key, "Content-Type": "application/json"}
+    name, value = AUTH_HEADERS[auth_header]
+    return {name: value.format(key=api_key), "Content-Type": "application/json"}
+
+
+@dataclass(frozen=True)
+class DecisionAnswers:
+    """The probability of yes per answered question (a refusal or a missing one is absent, not low) and the input
+    tokens billed (0 when the vendor did not say)."""
+
+    probabilities: Dict[str, float]
+    input_tokens: int
+
+
+def _probability(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if 0.0 <= value <= 1.0 else None
+
+
+def decision_answers(kind: str, data: Mapping[str, Any]) -> DecisionAnswers:
+    """The answers of a 200 response in ``kind``'s dialect."""
+    usage = data.get("usage") if isinstance(data.get("usage"), Mapping) else {}
+    out: Dict[str, float] = {}
+    raw = data.get("answers")
+    if kind == DECISION_OPENAI:
+        for answer in raw if isinstance(raw, list) else []:
+            if isinstance(answer, Mapping) and answer.get("type") == "predicate" and isinstance(answer.get("name"), str):
+                p = _probability(answer.get("probability"))
+                if p is not None:
+                    out[answer["name"]] = p
+        tokens = usage.get("input_tokens")
+    else:
+        for name, answer in (raw.items() if isinstance(raw, Mapping) else ()):
+            if isinstance(answer, Mapping) and answer.get("type", "noul") == "noul":
+                p = _probability(answer.get("noul"))
+                if p is not None:
+                    out[str(name)] = p
+        tokens = usage.get("total_input_tokens" if kind == DECISION_GEMINI else "input_tokens")
+    return DecisionAnswers(out, tokens if isinstance(tokens, int) and not isinstance(tokens, bool) else 0)
+
+
+def decision_blocked(error: ProviderHTTPError) -> bool:
+    """Whether a Decisions error is a blocked input: a 400 whose error code is one of `DECISION_BLOCKED_CODES`."""
+    if error.status_code != 400:
+        return False
+    try:
+        payload = error.response.json()
+    except ValueError:
+        return False
+    detail = payload.get("error") if isinstance(payload, Mapping) else None
+    code = detail.get("code") if isinstance(detail, Mapping) else None
+    status = detail.get("status") if isinstance(detail, Mapping) else None
+    return any(isinstance(v, str) and v.lower() in DECISION_BLOCKED_CODES for v in (code, status))
+
+
+def decide(*, kind: str, url: str, api_key: str, model: str, call: DecisionCall, auth_header: str = "bearer",
+           timeout: float = DECISION_TIMEOUT_SECONDS) -> DecisionAnswers:
+    """One Decisions request to ``url`` (the full endpoint); a non-2xx raises `ProviderHTTPError`. Whether the
+    host answered is booked with the host breaker (`api_http.track_reach`)."""
+    body = decision_body(kind, model, call, url=url)
+    with track_reach(url), llm_http_client(httpx.Timeout(timeout, connect=CONNECT_TIMEOUT_SECONDS)) as client:
+        response = client.post(url, headers=decision_headers(kind, api_key, auth_header),
+                               content=json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    if response.status_code // 100 != 2:
+        raise _http_error(response)
+    try:
+        data = response.json()
+    except ValueError as exc:  # a 200 that is not JSON (a proxy's page): transient, like a dropped stream
+        raise RuntimeError(f"Decisions answer is not JSON (temporarily unavailable): {response.text[:200]}") from exc
+    return decision_answers(kind, data if isinstance(data, Mapping) else {})

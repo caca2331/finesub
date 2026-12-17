@@ -1,4 +1,5 @@
-"""`--asr-aligner`: unit times for MOSS's long segments from Qwen3-ForcedAligner (S6b, `docs/joint-asr.md`).
+"""`--asr-aligner`: unit times for MOSS's long segments and Gemini's turns from Qwen3-ForcedAligner (S6b,
+`docs/joint-asr.md`).
 
 Heavy: transformers (the `[asr]` extra), a 0.6B model from the Hugging Face hub (1.8 GB, revision pinned and
 verified through `model-manifest.json`), about 2.4 GB of RAM on the CPU (float32) or seconds on a GPU (bf16). Only the segments over the splitter's ok limits are sent --
@@ -20,11 +21,13 @@ collapsed line); the ordered decode needs neither, and on every ruler it is at l
 (`docs/joint-asr.md`).
 
 On a GPU, Whisper then re-times the boundaries the aligner is unsure of (`whisper_align`, `--asr-aligner`); the
-aligner is released before Whisper loads, so the two are never on the card together.
+aligner is released before Whisper loads, so the two are never on the card together. Gemini's calls, which align
+every turn, are a family of their own in `GPU_STAGE_GATE` on a card (`aligned_units(gated=True)`).
 """
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Sequence
 
 import numpy as np
@@ -43,6 +46,8 @@ BATCH = 4
 SURE = 0.8
 #: The least a unit lasts once boundaries leave the class grid.
 MIN_UNIT = 0.02
+#: Gemini's calls on a card (`aligned_units(gated=True)`): a `GPU_STAGE_GATE` family of their own.
+GATE_FAMILY = "joint-aligner"
 
 
 def _kept(unit: str) -> str:
@@ -56,6 +61,13 @@ def _span(segments: Sequence[dict], seg: dict, total: float) -> tuple[float, flo
     before = [x["end"] for x in segments if x is not seg and x["end"] <= seg["start"]]
     after = [x["start"] for x in segments if x is not seg and x["start"] >= seg["end"]]
     return max([a, *before]), min([b, *after])
+
+
+def _heard(segments: Sequence[dict], seg: dict, total: float) -> bool:
+    """Whether the segment's padded audio is long enough to align: not past the audio's end, not squeezed to nothing
+    by its neighbours (a transcript file's words past the end; a model's words timed back over a neighbour)."""
+    a, b = _span(segments, seg, total)
+    return b - a >= MIN_UNIT
 
 
 def ordered_classes(logits: np.ndarray, classes: int, *, floor: int = 1) -> np.ndarray | None:
@@ -169,7 +181,7 @@ def _fill(units: list[dict]) -> None:
         u["start"] = u["end"] = prev["end"] if prev else nxt["start"]
 
 
-#: Loaded on a task's first use and kept until the stage calls `release` (35t's repairs align spot by spot).
+#: Loaded on a task's first use and kept until the stage calls `release`; a gated call on a card drops it at its end.
 #: `GPU_LOCK` is held for the load, every pass and the release. `_LOADED_FOR` is the device it was asked for: the
 #: network lane's two workers may run tasks with different `--device` / `--gpu-tier`, so one asking for another
 #: device drops it and loads its own.
@@ -223,37 +235,72 @@ def release() -> None:
 
 
 def _drop() -> None:
+    """Forget the model and give its GPU memory back. Collects even with none loaded: a load that failed half way (out
+    of memory moving it to the card) leaves its tensors to the collector and the allocator's cache. torch is only asked
+    where it was imported: where it never was (a `[cloud]` install) nothing of ours is on a card."""
     global _LOADED, _LOADED_FOR
-    if _LOADED is None:
-        return
     import gc
-
-    import torch
+    import sys
 
     _LOADED = _LOADED_FOR = None
     gc.collect()
-    torch.cuda.empty_cache()  # a no-op where CUDA was never initialised (a CPU run)
+    torch = sys.modules.get("torch")
+    if torch is not None:
+        torch.cuda.empty_cache()  # a no-op where CUDA was never initialised (a CPU run)
 
 
 def aligned_units(segments: Sequence[dict], *, all_segments: Sequence[dict], pcm16k: np.ndarray, device: str = "cuda",
-                  retime: whisper_align.Retime | None = None, record: dict | None = None) -> dict[int, list[dict]]:
+                  retime: whisper_align.Retime | None = None, record: dict | None = None,
+                  gated: bool = False) -> dict[int, list[dict]]:
     """Per index into `segments`, the aligner's units for each segment it aligned (not the fallbacks).
     `all_segments` bound each segment's padded audio; `pcm16k` is the source's 16 kHz int16 samples; `device`
     `cpu` keeps the aligner off the card (`cuda`: there when one is usable, else the CPU with a warning). With `retime`,
     Whisper then re-times the unsure boundaries (`whisper_align`); the aligner is released first, so the two models
     are never on the card together. What Whisper did goes into `record["aligner_whisper"]`; should it fail, the aligner's
-    times stay, with a warning and `record["aligner_whisper_error"]`."""
+    times stay, with a warning and `record["aligner_whisper_error"]`. `gated` (Gemini's, which aligns every turn):
+    on a card, the call is a family of its own in `GPU_STAGE_GATE` and drops the model at its end (`_on_card`)."""
+    if gated and retime is not None:
+        raise ValueError("a gated call takes no Whisper re-timing: one thread would wait on two families")
     wav = pcm16k.astype(np.float32) / 32768
     total = len(wav) / SR
-    todo = [k for k, s in enumerate(segments) if any(_kept(u) for u in units_of(s["text"]))]
+    todo = [k for k, s in enumerate(segments) if any(_kept(u) for u in units_of(s["text"])) and _heard(all_segments, s, total)]
     if not todo:
         return {}
     with GPU_LOCK:
-        timed = _aligned(segments, todo, all_segments, wav, total, device)
+        with _on_card(device, gated):
+            timed = _aligned(segments, todo, all_segments, wav, total, device)
         if retime is not None and timed:
             _drop()
             _retimed(segments, timed, wav, retime, {} if record is None else record)
     return {k: _units(segments[k], t.a, t.seconds) for k, t in timed.items()}
+
+
+@contextmanager
+def _on_card(device: str, gated: bool):
+    """For a gated call that may put the model on a card: its own family in `GPU_STAGE_GATE` (not on the card with
+    the separator, the local Whisper ASR, the joint backends' Whisper re-timing or the speaker diarization of another
+    batch item), and the model dropped before the gate lets another family on. A model that stays on the CPU (asked
+    for, or no usable card) is not dropped, and once loaded there its calls skip the gate. The lease cannot outlast
+    the call: its holder would take `GPU_LOCK` for the next, and the Whisper re-timing waits on the gate holding it.
+    ⚠ Taken while holding `GPU_LOCK`, as the Whisper re-timing's."""
+    on_cpu = _LOADED is not None and _LOADED_FOR == device and _LOADED[0].device.type == "cpu"
+    if not gated or device == "cpu" or on_cpu:
+        yield
+        return
+    from ..runtime.gpu_stage_gate import GPU_STAGE_GATE, clear_frames
+
+    lease = GPU_STAGE_GATE.acquire(GATE_FAMILY)
+    try:
+        try:
+            yield
+        except BaseException as error:
+            clear_frames(error)  # its frames hold the model and the batch's tensors: freed by the drop below
+            raise
+        finally:
+            if _LOADED is None or _LOADED[0].device.type != "cpu":  # None: a load that failed half way
+                _drop()
+    finally:
+        lease.release()
 
 
 class _Timed:
@@ -276,8 +323,9 @@ def _retimed(segments: Sequence[dict], timed: dict[int, _Timed], wav: np.ndarray
         return
     from ..runtime.gpu_stage_gate import GPU_STAGE_GATE, clear_frames
 
-    # Not on the card with the separator, the local Whisper ASR or the speaker diarization of another batch item:
-    # CTranslate2 aborts the process on a CUDA OOM, so this is a family of its own, waiting for theirs to finish.
+    # Not on the card with the separator, the local Whisper ASR, Gemini's alignment or the speaker diarization of
+    # another batch item: CTranslate2 aborts the process on a CUDA OOM, so this is a family of its own, waiting for
+    # theirs to finish.
     # ⚠ Taken while holding `GPU_LOCK`: whoever holds the gate (the separator, VAD-ASR's `wt` lease, diarization)
     # must never take `GPU_LOCK`.
     lease = GPU_STAGE_GATE.acquire(whisper_align.GATE_FAMILY)

@@ -6,7 +6,8 @@ Two passes over step 1's caches (P2 dev hina, the fresh held-out, 姐姐咚咚),
 lines with a reference truth):
 
 1. in memory, from the cached float32 probabilities and float64 soft scores, on step 1's unrounded timeline;
-2. through the product path: the timeline and a sidecar written to disk, `apply_to_stable`, the marks read back.
+2. through the product path: the timeline and a sidecar written to disk, `write_rows`, the marks read back from
+   `-diar-rows.json`.
 
 Both must agree on every line; a difference whose score sits within 1e-9 of p or q is counted and passed. For every
 other difference on the product path the script also says whether `assign` itself labels the line differently on the
@@ -34,7 +35,7 @@ from finesub.speech.diarization import marks, nemotron3_backend  # noqa: E402
 from finesub.speech.diarization.assign import assign_all  # noqa: E402
 from finesub.speech.diarization.evidence import ClusterEvidence, evidence_path, timeline_key  # noqa: E402
 from finesub.speech.diarization.segments import TrackSegment, segments_from_activity, segment_overlap_ratio  # noqa: E402
-from finesub.speech.diarization.stage import DiarizationResult, apply_to_stable, write_timeline  # noqa: E402
+from finesub.speech.diarization.stage import DiarizationResult, write_rows, write_timeline  # noqa: E402
 
 NEAR = 1e-9
 
@@ -126,7 +127,7 @@ def main():
         stable = pf.reference(ident)[0]
         data = np.load(pf.CACHE / f"{ident}.npz")
         native = data["native"]
-        slot_probs = marks.resample(data["probs"], float(data["frame_seconds"]), native.shape[0])
+        slot_probs = nemotron3_backend.resample(data["probs"], float(data["frame_seconds"]), native.shape[0])
         assert np.array_equal(slot_probs, pf.resample(data["probs"], float(data["frame_seconds"]), native.shape[0])), ident
         grid = grid_for(data["probs"], data["local"])
         evidence = Evidence(native_activity=native, soft=data["soft"], centroid_of_track=data["centroid_of_track"],
@@ -149,10 +150,11 @@ def main():
             ClusterEvidence(soft=data["soft"], centroids=np.zeros((1, 1)), native_activity=native, native_step=marks.STEP,
                             centroid_of_track=data["centroid_of_track"], slot_grid=grid, slot_probs=slot_probs,
                             hard=data["hard"], timeline=timeline_key(timeline)).save(evidence_path(diar_path))
-            apply_to_stable(stable_path, diar_path)
-            payload = json.loads(stable_path.read_text(encoding="utf-8"))
-            assert payload["metadata"]["speaker"]["marks"] is not None, ident
-            read = [(segment.get("speaker") or {}).get("mark") for segment in payload["segments"]]
+            rows_path = write_rows(stable_path, diar_path)
+            assert rows_path is not None, ident
+            overlay = json.loads(rows_path.read_text(encoding="utf-8"))
+            assert overlay["speaker"]["marks"] is not None, ident
+            read = [(row.get("speaker") or {}).get("mark") for row in overlay["rows"]]
         passes["product path"][ident] = {i: (w, as_tuple(read[i]), *same(w, as_tuple(read[i]))) for i, w in want.items()}
         stored = assign_all(stable, result.tracks)
         upstream["product path"][ident] = {i for i, (a, b) in enumerate(zip(speakers, stored))

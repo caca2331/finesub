@@ -31,7 +31,7 @@ _FILE_RESERVED = str.maketrans({c: chr(ord(c) + 0xFEE0) for c in '\\/:"<>,'})
 #: Room for the name inside one path component, beside `<name>-speakers-` and `.srt`.
 _NAME_LIMIT = 64
 #: Group names a track or the fallback owns, whether or not this export has that group.
-_TRACK_KEY = re.compile(rf"speaker[0-9]+|{FALLBACK_TRACK}")
+_TRACK_KEY = re.compile(rf"s[0-9]+(?:-.*)?|{FALLBACK_TRACK}")
 
 
 def _keys(speaker: SegmentSpeaker) -> list[tuple[str, object]]:
@@ -47,15 +47,18 @@ def _keys(speaker: SegmentSpeaker) -> list[tuple[str, object]]:
     return [("track", int(track)) for track in dict.fromkeys(tracks or ())]
 
 
-def _shown(keys: Sequence[tuple[str, object]]) -> dict[tuple[str, object], str]:
+def _shown(keys: Sequence[tuple[str, object]], labels: Mapping[int, str]) -> dict[tuple[str, object], str]:
     """Each group's name in the file names and the ASS styles.
 
-    A track reads `speaker4`; a name reads as in the `spk` cell (`cell_name`), with what a file name or an
-    ASS field cannot hold also turned full-width, and cut to `_NAME_LIMIT`. Track ids and `other` keep
-    their names; a name that would land on a name already taken -- ignoring case, as Windows does -- or
-    that reads like a track's or the fallback's (`speaker7`, `other`) gets `-2`, `-3`, so no export
-    overwrites another and no person's file passes for a track's."""
-    shown = {key: FALLBACK_TRACK if key[0] == "other" else f"speaker{key[1]}" for key in keys if key[0] != "name"}
+    A track reads as the product shows it (`labels`, `product.Product.track_labels`: `s1`, or `s1-Ema` where the
+    judge named it; `s4` for a track `labels` lacks); a person's name reads as in the `spk` cell (`cell_name`).
+    Both have what a file name or an ASS field cannot hold turned full-width and are cut to `_NAME_LIMIT`.
+    Tracks and `other` keep their names; a person's name that would land on a name already taken -- ignoring
+    case, as Windows does -- or that reads like a track's or the fallback's (`s7`, `other`) gets `-2`, `-3`, so
+    no export overwrites another and no person's file passes for a track's."""
+    shown = {key: FALLBACK_TRACK if key[0] == "other"
+             else labels.get(int(key[1]), f"s{key[1]}").translate(_FILE_RESERVED)[:_NAME_LIMIT]
+             for key in keys if key[0] != "name"}
     taken = {value.casefold() for value in shown.values()}
     for key in keys:
         if key[0] != "name":
@@ -72,6 +75,7 @@ def _shown(keys: Sequence[tuple[str, object]]) -> dict[tuple[str, object], str]:
 def group_by_speaker(
     subtitles: Sequence[Mapping[str, object]],
     speakers: Sequence[SegmentSpeaker],
+    labels: Mapping[int, str] | None = None,
 ) -> dict[str, list[Mapping[str, object]]]:
     """Split lines into per-speaker groups, keeping every line somewhere.
 
@@ -84,7 +88,8 @@ def group_by_speaker(
     in the reference at all (music, effects) and land in a person's track too.
 
     A name a person wrote onto a label stands for the line's tracks, as in the `spk` cell; the group
-    names are safe as file names and ASS style names (`_shown`).
+    names are safe as file names and ASS style names (`_shown`). The groups come in reading order: the tracks
+    by their place in `labels` (by number without it), then the names, then `other`.
     """
     if len(subtitles) != len(speakers):
         raise ValueError(f"{len(subtitles)} subtitles but {len(speakers)} speaker records")
@@ -93,20 +98,29 @@ def group_by_speaker(
     for subtitle, speaker in zip(subtitles, speakers):
         for key in _keys(speaker) or [("other", None)]:
             keyed.setdefault(key, []).append(subtitle)
-    shown = _shown(list(keyed))
-    return {shown[key]: lines for key, lines in keyed.items()}
+    labels = dict(labels or {})
+    if labels:  # a track the labels lack goes on numbering after them, never onto a number they hand out
+        for track in sorted({key[1] for key in keyed if key[0] == "track"} - set(labels)):
+            labels[track] = f"s{len(labels) + 1}"
+    place = {track: position for position, track in enumerate(labels)}
+    kinds = {"track": 0, "name": 1, "other": 2}
+    keys = sorted(keyed, key=lambda key: (kinds[key[0]], place.get(key[1], len(place) + int(key[1]))
+                                          if key[0] == "track" else 0))
+    shown = _shown(keys, labels)
+    return {shown[key]: keyed[key] for key in keys}
 
 
 def render_speaker_srts(
     subtitles: Sequence[Mapping[str, object]],
     speakers: Sequence[SegmentSpeaker],
+    labels: Mapping[int, str] | None = None,
     *,
     empty_cues: bool,
 ) -> dict[str, str]:
     """One SRT per speaker, as `{name: srt text}`. A line with no text is a ``""`` cue with `empty_cues`
     (`--empty-cues`), left out otherwise -- as in the single-track SRT; the invariant counts it either way."""
     rendered = {}
-    for name, lines in group_by_speaker(subtitles, speakers).items():
+    for name, lines in group_by_speaker(subtitles, speakers, labels).items():
         shown = [line for line in lines if empty_cues or has_text(line.get("text"))]
         segments = [
             SrtSegment(
@@ -192,14 +206,15 @@ def _style_colours(count: int) -> list[str]:
 def render_ass(
     subtitles: Sequence[Mapping[str, object]],
     speakers: Sequence[SegmentSpeaker],
+    labels: Mapping[int, str] | None = None,
 ) -> str:
     """One ASS file with every line, styled by speaker.
 
     Overlapping speech needs no special handling here: two events may share a
     time range, which is exactly what a single SRT track cannot express.
     """
-    groups = group_by_speaker(subtitles, speakers)
-    names = sorted(groups, key=lambda name: (name == FALLBACK_TRACK, name))
+    groups = group_by_speaker(subtitles, speakers, labels)
+    names = list(groups)  # reading order, `other` last
 
     lines = [_ASS_HEADER]
     palette = _style_colours(sum(1 for name in names if name != FALLBACK_TRACK))

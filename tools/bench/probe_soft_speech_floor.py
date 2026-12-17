@@ -1,6 +1,6 @@
 """How quiet does real speech get, and what can a level floor safely remove?
 
-`bench-baselines.md` 17.6b established that the absolute level of the admitted
+`docs/experiments/bench-baselines.md` 17.6b established that the absolute level of the admitted
 frames separates separator residue from real sparse speech where raw coverage
 does not. Turning that into a usable filter needs the other half: the
 conservative lower bound of real speech, measured rather than assumed.
@@ -168,7 +168,7 @@ def cmd_texts(run_dirs: list[str], floor: float) -> int:
 
 #: The 1% line the removed failover predicate warned at
 #: (`speech/preprocessing/vad_failover.py`, deleted 2026-08-30 --
-#: `bench-baselines.md` 17.12). Kept here as a reference mark for reading
+#: `docs/experiments/bench-baselines.md` 17.12). Kept here as a reference mark for reading
 #: coverage tables, not as live behaviour.
 FALLBACK_MIN_COVERAGE = 0.01
 

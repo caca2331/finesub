@@ -53,8 +53,8 @@ def shape_rules(words):
     return Template((HERE.parent / "shape_rules.md").read_text(encoding="utf-8")).substitute(THRESHOLDS, **words)
 
 
-#: PASS1=audio: appended to the shape section; the geometry only listening can fix (docs/llm_harness_behavior.md
-#: 「说话人裁判」, three passes' pass 1)
+#: PASS1=audio: appended to the shape section; the geometry only listening can fix (docs/llm_harness_behavior/speaker-judge.md
+#: 「三个 pass 的 Pass 1 与音频补行」)
 AUDIO_SHAPE_RULES = """
 有音频时，还可以做三件只有听才能做的事（同样写进这一行的 JSON，用不上就不写）：
 - `"split":"<切点之前的原文>"`：这一行里换了人，从换人处切成两行。`track` 答前半段的说话人，`"track2"` 答后半段的（轨号或 `@标签`，不能写 `keep`、`abstain`）；值逐字照抄这一行从开头到切点的原文。只在听得出是两个人说的、听得出切点时用；一个人说的话不切，句中停顿也不切。一行里换了几次人时，只切最清楚的一处；原文里找不到对应切点的（ASR 写漏或写乱了），不切。

@@ -243,6 +243,12 @@ def batch_definition(members: Sequence[str]) -> dict[str, Any]:
             "calls in a row. The calls run in order and none sees another's "
             "result, so a call that needs an earlier result goes in a later "
             "round. Returns one result or error per call, in order."
+            + (
+                " Several queries or URLs go in one web_search / web_fetch "
+                "call's own list, not in separate calls."
+                if {"web_search", "web_fetch"} & set(members)
+                else ""
+            )
         ),
         "inputSchema": {
             "type": "object",
@@ -278,20 +284,35 @@ def batch_definition(members: Sequence[str]) -> dict[str, Any]:
 # Exposed only when the task's retrieval mode is `local`: the harness's own
 # retrieval chain (docs/llm_harness_research.md), metered by the runtime's
 # retrieval ledger. Open-world and not idempotent -- a search is a search.
+def _web_entries(key: str) -> dict[str, Any]:
+    """A list of `{key, guided_query}` entries: one call carries every lookup the model can already name."""
+
+    return {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "properties": {key: {"type": "string"}, "guided_query": {"type": "string"}},
+            "required": [key],
+            "additionalProperties": False,
+        },
+    }
+
+
 WEB_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "web_search",
         "description": (
-            "Search the web through the harness retrieval proxy. Budgeted per "
-            "task; returns result rows with URLs you may then fetch."
+            "Search the web through the harness retrieval proxy. Put every "
+            "query you can already name into one call's `queries`; they run "
+            "in order and none sees another's result. Budgeted per task, each "
+            "query counted; returns one entry per query, with result rows "
+            "whose URLs you may then fetch."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "query": {"type": "string"},
-                "guided_query": {"type": "string"},
-            },
-            "required": ["query"],
+            "properties": {"queries": _web_entries("query")},
+            "required": ["queries"],
             "additionalProperties": False,
         },
         "annotations": {
@@ -305,16 +326,14 @@ WEB_TOOL_DEFINITIONS: tuple[dict[str, Any], ...] = (
     {
         "name": "web_fetch",
         "description": (
-            "Fetch one page whose URL came back from an earlier web_search in "
-            "this task. Budgeted per task."
+            "Fetch pages whose URLs came back from an earlier web_search in "
+            "this task. Put every page you want now into one call's `urls`. "
+            "Budgeted per task, each URL counted; returns one entry per URL."
         ),
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "url": {"type": "string"},
-                "guided_query": {"type": "string"},
-            },
-            "required": ["url"],
+            "properties": {"urls": _web_entries("url")},
+            "required": ["urls"],
             "additionalProperties": False,
         },
         "annotations": {
@@ -1177,42 +1196,61 @@ class HarnessToolServer:
         return self._retrieval_access
 
     def _web_search(self, arguments: Mapping[str, Any], *, request_id: str) -> dict[str, Any]:
-        task, manifest = self._require_task()
-        if manifest.get("retrieval_mode") != "local":
-            raise _ToolError("this task does not retrieve through the harness")
-        query = str(arguments.get("query") or "").strip()
-        if not query:
-            raise _ToolError("web_search needs a query")
-        return dict(
-            self._retrieval().search(
-                assignment_id=self.assignment_id,
-                task_id=str(task["task_id"]),
-                worker_id=self.worker_id,
-                lease_generation=int(task["lease_generation"]),
-                request_id=request_id,
-                query=query,
-                guided_query=str(arguments.get("guided_query") or ""),
-            )
-        )
+        return self._web_lookups(arguments, request_id=request_id, tool="web_search", entries="queries", key="query")
 
     def _web_fetch(self, arguments: Mapping[str, Any], *, request_id: str) -> dict[str, Any]:
+        return self._web_lookups(arguments, request_id=request_id, tool="web_fetch", entries="urls", key="url")
+
+    def _web_lookups(
+        self, arguments: Mapping[str, Any], *, request_id: str, tool: str, entries: str, key: str
+    ) -> dict[str, Any]:
+        """Every entry of one `web_search` / `web_fetch` call, each a ledger call of its own.
+
+        Entry i runs as request `<id>-<i>`: the ledger keys budget and replay
+        on the request id, so entries sharing one id would make the second a
+        replay of the first. They run one after another through the single
+        call path -- the client paces its providers one request at a time
+        anyway (`WebSearchClient.search_many` included), and reserving every
+        entry first would run into the ledger's `max_parallel`. A refused entry
+        (budget, a URL no search showed) is reported in its place and the rest
+        still run. The budget, the same after each entry but for its counts,
+        is reported once, as it stands after the last.
+        """
+
         task, manifest = self._require_task()
         if manifest.get("retrieval_mode") != "local":
             raise _ToolError("this task does not retrieve through the harness")
-        url = str(arguments.get("url") or "").strip()
-        if not url:
-            raise _ToolError("web_fetch needs a url")
-        return dict(
-            self._retrieval().fetch(
-                assignment_id=self.assignment_id,
-                task_id=str(task["task_id"]),
-                worker_id=self.worker_id,
-                lease_generation=int(task["lease_generation"]),
-                request_id=request_id,
-                url=url,
-                guided_query=str(arguments.get("guided_query") or ""),
-            )
-        )
+        listed = arguments.get(entries)
+        if not isinstance(listed, Sequence) or isinstance(listed, (str, bytes)) or not listed:
+            raise _ToolError(f"{tool} needs a non-empty list of {entries}")
+        access = self._retrieval()
+        run = access.search if tool == "web_search" else access.fetch
+        results: list[dict[str, Any]] = []
+        budget: Any = None
+        for index, entry in enumerate(listed, start=1):
+            # A bare string is the entry's `key`: a list of plain queries is the
+            # obvious misreading of the schema, and refusing it costs a round.
+            entry = {key: entry} if isinstance(entry, str) else entry if isinstance(entry, Mapping) else {}
+            value = str(entry.get(key) or "").strip()
+            if not value:
+                results.append({key: value, "error": f"each entry of {entries} needs a {key}"})
+                continue
+            try:
+                reply = dict(run(
+                    assignment_id=self.assignment_id,
+                    task_id=str(task["task_id"]),
+                    worker_id=self.worker_id,
+                    lease_generation=int(task["lease_generation"]),
+                    request_id=f"{request_id}-{index}",
+                    guided_query=str(entry.get("guided_query") or ""),
+                    **{key: value},
+                ))
+            except AgentTaskRuntimeError as exc:
+                results.append({key: value, "error": f"{type(exc).__name__}: {exc}"})
+                continue
+            budget = reply.pop("budget", budget)
+            results.append({key: value, **reply})
+        return {"results": results, **({"budget": budget} if budget is not None else {})}
 
     _EXHAUSTED = {
         "status": "repair_exhausted",
@@ -1377,7 +1415,8 @@ class HarnessToolServer:
         from .. import glossary_store
         from ..game_glossary import GlossaryView
 
-        found = glossary_store.resolve(root, entry)
+        # A correct-only task gets no game glossary (its index does not list one either).
+        found = None if self._kb_correct_only() else glossary_store.resolve(root, entry)
         glossary = glossary_store.load(root, found.sha256) if found else None
         if found is None or glossary is None:
             raise _ToolError(f"unknown entry {entry!r}")
@@ -1731,15 +1770,16 @@ class HarnessToolServer:
                 "validation_errors": list(response.get("validation_errors") or []),
                 "message": "this session was retired for not following the protocol; stop",
             }
-        out: dict[str, Any] = {
-            "status": status,
-            "validation_errors": list(response.get("validation_errors") or []),
-        }
+        out: dict[str, Any] = {"status": status}
+        if response.get("repair_instruction"):
+            # The validator's own words for this repair (a patch, for a mostly right window answer, or the
+            # proofread turn). They list the errors themselves, so the list is not sent beside them a second
+            # time (owner 2026-12-06).
+            out["repair_instruction"] = response["repair_instruction"]
+        else:
+            out["validation_errors"] = list(response.get("validation_errors") or [])
         if response.get("owed_blocks"):
             out["owed_blocks"] = response["owed_blocks"]
-        if response.get("repair_instruction"):
-            # The validator's own words for this repair (a patch, for a mostly right window answer).
-            out["repair_instruction"] = response["repair_instruction"]
         for key in ("patch_merged", "rows_to_fix"):
             # A rejected patch: the errors are about the whole it made, and these are its rows still to fix.
             if response.get(key):

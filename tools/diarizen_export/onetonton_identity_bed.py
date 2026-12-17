@@ -70,13 +70,13 @@ def load_waveform(path: Path):
 
 def embeddings_for(key: int, filtered, *, device: str):
     """Per-(chunk, speaker) embeddings, computed once and cached beside the segmentation."""
-    from finesub.speech.diarization import diarizen_embed
+    from finesub.speech.diarization import speaker_embed
 
     cache = V2 / f"onetonton-{key:02d}" / "embeddings.npy"
     if cache.exists():
         return np.load(cache)
     waveform = load_waveform(audio_path(key))
-    found = diarizen_embed.embed(EXPORT_DIR / "diarizen_embedding.ts", waveform, filtered,
+    found = speaker_embed.embed(EXPORT_DIR / "diarizen_embedding.ts", waveform, filtered,
                                  device=device)
     np.save(cache, found)
     return found
@@ -130,8 +130,8 @@ def embed_span(model, waveform, device="cuda"):
     """One embedding for a whole waveform, through the same exported WeSpeaker resnet."""
     import torch
 
-    from finesub.speech.diarization.diarizen_features import compute_fbank
-    from finesub.speech.diarization.diarizen_runtime import jit_fusion_disabled, tf32_disabled
+    from finesub.speech.diarization.speaker_fbank import compute_fbank
+    from finesub.speech.diarization.ts_runtime import jit_fusion_disabled, tf32_disabled
 
     with jit_fusion_disabled(), tf32_disabled(), torch.inference_mode():
         # `(batch, channel, samples)`: compute_fbank vmaps over the batch.
@@ -181,11 +181,11 @@ def main() -> None:
     import soundfile
 
     import relabel_eval as ev
-    from finesub.speech.diarization import diarizen_assemble as assembler
+    from finesub.speech.diarization import chunk_assemble as assembler
     from frame_grid import to_frame_grid
-    from finesub.speech.diarization import diarizen_cluster as clusterer
+    from finesub.speech.diarization import vbx_cluster as clusterer
     from finesub.speech.diarization import diarizen_runner as runner
-    from finesub.speech.diarization import diarizen_runtime as runtime
+    from finesub.speech.diarization import ts_runtime as runtime
 
     xvec_tf, plda_tf, _ = clusterer.load_plda(PLDA)
     within_same, within_diff = [], []

@@ -60,6 +60,8 @@ labels = [
   # `style.CORRECT_ONLY_TASK`: a correct-only task (a Chinese source) injects only styles whose 任务 names it.
   # Only people write it (owner 2026-11-07): no model preview shows this note, and the knowledge update holds every
   # change to the line (`proposals.hidden_label_gate`).
+  # `side_tracks.tracks.media_lines_hidden` reads it when the final subtitles are written; only people write it.
+  { name = "背景媒体台词", values = ["显示", "不显示"], model_hidden = true, note = "陪看、同步视听的任务里，背景媒体本身的台词（字幕行类型 media）进不进最终字幕；不写就显示。只管显示与否，怎么写这些行写成约定" },
   { name = "任务", model_hidden = true, note = "这套风格写给哪种任务。写了「中文纠错」，中文素材只纠错、不翻译的任务也整份用它（可以和别的并写，如「翻译、中文纠错」）；没写的只用于翻译" },
 ]
 

@@ -17,7 +17,7 @@ from typing import Any, Mapping, Sequence
 
 from ....subtitles.metrics import weighted_char_count
 from ...text_cells import encode_text_cell
-from ...prompt_compose import load_prompt_template
+from ...prompt_compose import load_prompt_template, side_tracks_trust_rules
 from ...general_context import USER_REQUEST_MARK
 from ...prompt_tables import prompt_phrases
 from ..speaker_judge.run import general_blocks, listed, summary_of
@@ -31,6 +31,7 @@ AFTER_TEMPLATE = "proofread_after_v1.md"
 EXTRA_STYLE_TEMPLATE = "fragment_extra_style_v1.md"
 USER_REQUESTS_TEMPLATE = "proofread_user_requests_v1.md"
 WINDOW_CONTEXT_TEMPLATE = "proofread_window_context_v1.md"
+SIDE_TRACKS_TEMPLATE = "fragment_proofread_side_tracks_v1.md"
 
 #: Read-only lines shown before and after a window, for reading a sentence across its edge.
 NEIGHBOUR_ROWS = 2
@@ -124,9 +125,10 @@ def style_text(style_block: str, extra_style: str) -> str:
 
 
 def proofread_prompt(window: Window, lines: Sequence[Line], *, title: str, context_pack: Any, style: str,
-                     kb_terms: str = "") -> tuple[str, str]:
+                     kb_terms: str = "", side_tracks: str = "") -> tuple[str, str]:
     """`(system, user)` for one window. `style` is `style_text`'s; `kb_terms` the names and terms of the
-    knowledge entries the correction used in this window (empty: the block is left out)."""
+    knowledge entries the correction used in this window, `side_tracks` the media tracks its correction window
+    was shown (`run.side_track_text`; each empty: its block is left out)."""
     get = lambda item, key: str(item.get(key) or "").strip()  # noqa: E731
     ids = window.source_ids
     speakers = _listed(listed(context_pack, "speakers", ids),
@@ -147,6 +149,9 @@ def proofread_prompt(window: Window, lines: Sequence[Line], *, title: str, conte
         + "\n\n" if window_context else "",
         user_requests=_user_requests(context_pack, style, window_context),
         style=style.strip(),
+        side_tracks=load_prompt_template(SIDE_TRACKS_TEMPLATE, strict=True, side_tracks=side_tracks,
+                                         trust=side_tracks_trust_rules())
+        if side_tracks.strip() else "",
         kb_terms=load_prompt_template(KB_TERMS_TEMPLATE, strict=True, entries=kb_terms.strip())
         if kb_terms.strip() else "",
         before=load_prompt_template(BEFORE_TEMPLATE, strict=True, rows=neighbours(window.before))

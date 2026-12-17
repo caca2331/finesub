@@ -736,7 +736,12 @@ def test_the_worker_shell_says_how_to_fetch_a_tool_block() -> None:
     assert "`read: tool`" in agent_tool_worker_bootstrap(**kwargs)
 
 
-def test_a_requested_game_glossary_is_picked_not_read_as_an_entry(tmp_path) -> None:
+@pytest.mark.parametrize("correct_only", [False, True], ids=["translates", "correct-only"])
+def test_a_requested_game_glossary_is_picked_not_read_as_an_entry(tmp_path, correct_only: bool) -> None:
+    """A correct-only task gets no game glossary (owner 2026-12-07): no index, no pick."""
+
+    from dataclasses import replace
+
     from finesub.llm import glossary_store
 
     root = _knowledge_root(tmp_path, with_index=True)
@@ -748,10 +753,14 @@ def test_a_requested_game_glossary_is_picked_not_read_as_an_entry(tmp_path) -> N
                               DELIVERY])
     payload = run_prepare_task(
         transcript=TRANSCRIPT, knowledge_root=root, client=client, search_client=FakeSearchClient(),
-        profile=resolve_profile("text", "local", "quality"), task_artifact_dir=tmp_path / "art", task_id="t",
-        max_parse_retries=0,
+        profile=replace(resolve_profile("text", "local", "quality"), correct_only=correct_only),
+        task_artifact_dir=tmp_path / "art", task_id="t", max_parse_retries=0, extra_info="原神直播",
     )
     opening = client.calls[0][1][1]["content"]
-    assert "<glossary_index>" in opening and "- glossary/原神 | Genshin | 原神的官方日中专名对照" in opening
-    assert payload["glossary_selection"] == [{"game": "原神", "sha256": glossary.sha256}]
+    if correct_only:
+        assert "<glossary_index>" not in opening and "glossary/原神" not in opening
+        assert "glossary_selection" not in payload
+    else:
+        assert "<glossary_index>" in opening and "- glossary/原神 | Genshin | 原神的官方日中专名对照" in opening
+        assert payload["glossary_selection"] == [{"game": "原神", "sha256": glossary.sha256}]
     assert payload["missing_entries"] == [] and payload["injected_entries"] == ["主播A"]

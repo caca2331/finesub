@@ -16,7 +16,7 @@ own source and the one it reads like are themselves alike (``SHIFT_ALIKE``, or o
 said twice in the window, one copy misheard and corrected to the other) stays in the run but counts toward no
 offset. Each run is its own shift and goes back on its own. Readings behind the numbers (2026-11-10, about 2300 recorded answers:
 the answers it flags beyond the earlier five-row rule were all real slides of two or three rows; injected
-shifts of 5 rows caught 99.3%, longer ones about always): `docs/llm_harness_behavior.md` 「重试与拼接」.
+shifts of 5 rows caught 99.3%, longer ones about always): `docs/experiments/llm-harness-calibrations.md`「serial_shift 整窗错位检测标定」.
 """
 
 from __future__ import annotations

@@ -1,0 +1,4 @@
+{"source": "D:/media/stream-part1.mp4", "name": "stream-part1", "language": "ja", "extra_info": "主播四月一日，原神实况上集", "knowledge": "update", "group": "stream-2026-12"}
+{"source": "D:/media/stream-part2.mp4", "name": "stream-part2", "language": "ja", "extra_info": "主播四月一日，原神实况下集", "knowledge": "update", "group": "stream-2026-12"}
+{"source": "D:/media/podcast-ep12.wav", "name": "podcast-ep12", "language": "zh", "asr": "moss-local", "separate": false}
+{"source": "https://www.bilibili.com/video/BVxxxxxxxxxx", "name": "urgent-pv", "language": "ja", "priority": 10}

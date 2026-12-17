@@ -515,6 +515,14 @@ def test_every_pipeline_path_is_either_removable_or_a_record() -> None:
     assert sidecar_path(paths.stable_json) == paths.speaker_judge_json
     assert OVERLAY_SUFFIX in artifacts.RECORD_SUFFIXES
     assert overlay_path(paths.stable_json) == paths.diar_rows_json
+    from finesub.llm.side_tracks.tracks import FILE_SUFFIX, path_beside
+
+    assert FILE_SUFFIX in artifacts.RECORD_SUFFIXES
+    assert path_beside(paths.stable_json).name == f"{stem.name}{FILE_SUFFIX}"
+    from finesub.llm.side_tracks import condense
+
+    assert condense.FILE_SUFFIX in artifacts.RECORD_SUFFIXES
+    assert condense.path_beside(paths.stable_json).name == f"{stem.name}{condense.FILE_SUFFIX}"
     from finesub.speech.joint.voices import VOICES_SUFFIX, voices_path  # a cloud task's, beside the stable
 
     assert VOICES_SUFFIX in artifacts.RECORD_SUFFIXES

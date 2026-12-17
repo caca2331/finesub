@@ -118,20 +118,21 @@ def judged(tmp_path, speakers, results, marked=True):
 
 
 def judged_stable(tmp_path):
-    """Four rows: 1 low s2 (+s3, runner-up s5), 2 plain s3 moved to s2, 3 unassigned moved to s3, 4 plain s2."""
+    """Four rows: 1 low s2 (+s3, runner-up s5), 2 plain s3 moved to s2, 3 unassigned moved to s3, 4 plain s2 (raw
+    ids; the cells read raw 2, 3, 5 as s1, s2, s3)."""
     return judged(tmp_path, [labelled(2, 3, review=True, mark={"tier": "low", "alternative": 5}), labelled(3), None,
                              labelled(2)],
                   [{"row": "2", "track": 2, "from": 3}, {"row": "3", "track": 3, "from": None}])
 
 
 JUDGED = [
-    (["2"], "s2<s3", side(["s2"]), side(["s3"])),
-    (["3"], "s3<", side(["s3"]), side([])),
-    (["2", "4"], "s2<s3+s2", side(["s2"]), side(["s3", "s2"])),
-    # Before the judge row 2's s3 led, so row 1's rival s5 stays off the acoustic side; after it, row 1 leads.
-    (["1", "2"], "s2?(s5)+s3<s3?+s2", side(["s2", "s3"], "low", "s5"), side(["s3", "s2"], "low")),
-    # Row 3, moved onto s3, outweighs row 1: s5 was row 1's rival to s2, so it does not follow the judged s3.
-    (["1", "3"], "s3?+s2<s2?(s5)+s3", side(["s3", "s2"], "low"), side(["s2", "s3"], "low", "s5")),
+    (["2"], "s1<s2", side(["s1"]), side(["s2"])),
+    (["3"], "s2<", side(["s2"]), side([])),
+    (["2", "4"], "s1<s2+s1", side(["s1"]), side(["s2", "s1"])),
+    # Before the judge row 2's s2 led, so row 1's rival s3 stays off the acoustic side; after it, row 1 leads.
+    (["1", "2"], "s1?(s3)+s2<s2?+s1", side(["s1", "s2"], "low", "s3"), side(["s2", "s1"], "low")),
+    # Row 3, moved onto s2, outweighs row 1: s3 was row 1's rival to s1, so it does not follow the judged s2.
+    (["1", "3"], "s2?+s1<s1?(s3)+s2", side(["s2", "s1"], "low"), side(["s1", "s2"], "low", "s3")),
 ]
 
 
@@ -146,15 +147,15 @@ def test_the_example_reads_a_close_flag_on_the_judged_side(tmp_path):
     # Without marks a merged line's flag is decided on coverage, on both sides of `<`.
     rows = [{**labelled(0), "coverage": {"0": 1.0}}, {**labelled(2), "coverage": {"2": 1.0}}]
     cell = judged(tmp_path, rows, [{"row": "2", "track": 1, "from": 2}], marked=False)(["1", "2"])
-    assert cell == "s0~+s1<s0~+s2"
-    assert spk_cell.parse(cell) == {"main": "s0", "judged": True, "final": side(["s0", "s1"], "close"),
-                                    "acoustic": side(["s0", "s2"], "close")}
+    assert cell == "s1~+s2<s1~+s3"
+    assert spk_cell.parse(cell) == {"main": "s1", "judged": True, "final": side(["s1", "s2"], "close"),
+                                    "acoustic": side(["s1", "s3"], "close")}
 
 
 def test_the_example_reads_a_moved_filled_line(tmp_path):
     cell = judged(tmp_path, [labelled(3), FILLED], [{"row": "2", "track": 3, "from": {"filled": 4}}])(["2"])
-    assert cell == "s3<s4*"
-    assert spk_cell.parse(cell)["acoustic"] == side(["s4"], "filled")
+    assert cell == "s1<s2*"
+    assert spk_cell.parse(cell)["acoustic"] == side(["s2"], "filled")
 
 
 def test_a_moved_named_line_shows_the_name_on_both_sides(tmp_path):
@@ -165,8 +166,16 @@ def test_a_moved_named_line_shows_the_name_on_both_sides(tmp_path):
     assert spk_cell.parse(cell)["judged"] is True
 
 
+def test_the_example_reads_a_track_the_judge_named():
+    assert spk_cell.parse("s1-钟离<s4") == {"main": "s1-钟离", "judged": True, "final": side(["s1-钟离"]),
+                                            "acoustic": side(["s4"])}
+    assert spk_cell.parse("s2-Aki Tanaka?(s1-钟离)+s3") == {
+        "main": "s2-Aki Tanaka", "judged": False, "final": side(["s2-Aki Tanaka", "s3"], "low", "s1-钟离"),
+        "acoustic": side(["s2-Aki Tanaka", "s3"], "low", "s1-钟离")}
+
+
 @pytest.mark.parametrize("cell", ["s2(s5)", "s2?(s5", "s2<s3<s4", "<s3", "s2*+s3", "s2??", "s2~(s5)", "s2+", "+s2",
-                                  "s1?~", "s1+s2?", "s1(s2)", " ", "Aki ", "s2*+s３*", "Aki?", "Aki~+s2"])
+                                  "s1?~", "s1+s2?", "s1(s2)", " ", "Aki ", "s2*+s３*", "Aki?", "Aki~+s2", "s1-?"])
 def test_the_example_refuses_what_the_grammar_does_not_allow(cell):
     with pytest.raises(ValueError):
         spk_cell.parse(cell)
@@ -190,3 +199,11 @@ def test_the_example_reads_an_annotated_csv(tmp_path):
     path.write_text(ANNOTATED_CSV_HEADER + "\nsub|1,2|1.0|0.0|甲|甲|high|1|s1<s1~+s0|n|o\nsub|3|1.0|0.0|乙|乙|high|1||\n",
                     encoding="utf-8")
     assert list(spk_cell.rows(str(path))) == [(1, "1,2", "s1<s1~+s0"), (2, "3", "")]
+
+
+def test_the_walkthroughs_cells_parse_and_number_tracks_by_first_appearance():
+    path = Path(__file__).resolve().parents[1] / "examples" / "walkthrough-multi-speaker-sidetrack" / "watchalong-annotated.csv"
+    parsed = [spk_cell.parse(cell) for _line, _position, cell in spk_cell.rows(str(path))]
+    order = dict.fromkeys(track for cell in parsed for track in cell["final"]["tracks"])
+    order.update(dict.fromkeys(track for cell in parsed for track in cell["acoustic"]["tracks"]))
+    assert list(order) == [f"s{number}" for number in range(1, len(order) + 1)], "as Product.track_labels numbers them"

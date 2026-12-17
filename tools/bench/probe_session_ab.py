@@ -1,4 +1,4 @@
-"""Blind cross-window checks for the session-mode arms (docs/llm_local_agent_experiments.md §3.5).
+"""Blind cross-window checks for the session-mode arms (docs/experiments/llm_local_agent_experiments.md §3.5).
 
 A per-window judge cannot see whether a later window used what an earlier one
 established. Two packs answer that, both over a probe list fixed before any

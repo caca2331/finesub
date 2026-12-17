@@ -195,7 +195,7 @@ def _config_says_no(user_data: Path | None) -> bool:
     if section is None:
         # No parser, so we cannot tell whether this user wrote
         # `[cli] update_check = false`. Treat that as "disabled": the setting is
-        # a promise in `docs/manual/resources.md`, and the failure we refuse
+        # a promise in `docs/manual/reference/agent-and-runtime.md`, and the failure we refuse
         # here is contacting PyPI for somebody who asked us not to. The cost of
         # being wrong the other way is one missing notice.
         return True

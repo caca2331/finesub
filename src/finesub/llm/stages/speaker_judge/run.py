@@ -2,13 +2,13 @@
 
 Runs after the preparation task and before the correction windows (`correction_translation._run_task`),
 on the raw ASR rows and their acoustic labels; the two never read each other's results in route one
-(`docs/llm_harness_behavior.md`「说话人裁判」). Each correction window is one judge window (owner
+(`docs/llm_harness_behavior/speaker-judge.md`「开关、窗口与分层模型」). Each correction window is one judge window (owner
 2026-10-09), judged in one call that also names who speaks, from the preparation task's speakers and
 people and the knowledge base's streamers. The modality is the switch's (`--diarize judge-text` /
 `judge-audio`), not the correction's; the thinking cell is the correction's (owner 2026-10-08).
 
 The correction's planning sized the window, so it normally fits. As a fallback it is halved the way the
-correction halves a window that does not fit (`docs/llm_harness_behavior.md`「重试与拼接」): when a reply
+correction halves a window that does not fit (`docs/llm_harness_behavior/validation-retry-and-merge.md`「两档重试与单层拆窗」): when a reply
 reaches the output ceiling (API usage), when the retries ran out and the last reply left `<judge>` open
 (an agent's usage cannot tell), or, before any call, when the prompt is past the judge's route's input envelope.
 One level only: a half that still does not fit fails, and its rows keep their acoustic labels.
@@ -21,7 +21,7 @@ most the calls in flight. A unit is judged again only when it failed, is pending
 its rows: a verdict an older prompt gave is reused (owner 2026-10-09), as resume carries on a task's own
 results.
 
-A reply that does not read is repaired as the correction's is (`docs/llm_harness_behavior.md`「重试与拼接」):
+A reply that does not read is repaired as the correction's is (`docs/llm_harness_behavior/validation-retry-and-merge.md`「修复轮与补丁修复」):
 the next call carries the reply and every reason it was refused. When its `<judge>` block has something to keep
 it asks only for the rest as a `<patch>` (`patch.py`), laid over the rows that answered and read whole again;
 when the block closed but nothing in it can stay, it asks for the whole answer again in the judge's format, as
@@ -41,6 +41,11 @@ heard and the ASR missed: the rest of a row's sentence (`fills`, checked to keep
 a whole line after a row (`inserts`, on the source timeline); the reader places both in time. Such a judge's
 move of a short row onto a track outside the row's cell is not taken (`SHORT_ROW_SECONDS`): the row keeps its
 label and the entry lists the move (`gated`).
+
+A judge whose task has a track whose sound is in the recording (`present`) reads the side tracks (`side`) and also
+writes each row's category (`cats`, the count it could not read in `cats_unread`), and a unit judged without them is
+owed. Its `次要·媒体` rows are checked (`media_check`): a triggered unit is asked once more in a fresh session,
+sharing the retry for missing thinking, and records `media_check`.
 """
 
 from __future__ import annotations
@@ -56,6 +61,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Collection, Mapping, Sequence
 
+from finesub.reporting import current_reporter
+
 from ....speech.diarization import judgments as sidecar
 from ....speech.diarization.labels import speaker_of
 from ....subtitles.stable_rows import read_rows
@@ -67,11 +74,26 @@ from ...routing.model_router import FailureKind, classify_failure
 from ...exchange_log import ExchangeLogger
 from ...exchange_metadata import llm_exchange_metadata
 from ...knowledge.base import append_task_artifact
+from ...validation_codes import record_refusal
+from ...side_tracks.media_check import (
+    FUSE_WINDOWS,
+    Fuse,
+    Line,
+    TaskView,
+    WindowCheck,
+    check_window,
+    draw,
+    media_record,
+    media_retry_failed,
+    own_voices,
+    task_view,
+)
 from ...media_upload import window_media_ref, with_speech_spans
 from ...output_protocol import strip_leaked_thought
 from ...routing.config import LLMRole
 from ...routing.profiles import TranslationProfile
 from ...run_context import bind_llm_worker, llm_worker_context
+from ...side_tracks.tracks import SideTracks, digest
 from ...token_books import append_call_error, call_trace
 from .answers import (
     parse_block,
@@ -83,6 +105,7 @@ from .answers import (
     cut_off,
     fill_ends,
     parse_acts,
+    parse_cats,
     parse_fills,
     parse_inserts,
     parse_judge,
@@ -112,13 +135,14 @@ from .prompt import (
     stage_tracks,
 )
 from . import people_io
+from .merge_step import parse_merge_step, placed_cue_splits, placed_merges, source as merge_source
 from ....speech.diarization import track_people as people_table
 from .patch import RepairBase, apply_patch, patch_instruction, repair_base, whole_instruction
 from .windows import JudgeWindow, halves, split_windows
 
 #: The judge's own prompt version, apart from the correction's `PROMPT_VERSION`, recorded with each
 #: verdict; a bump re-judges nothing (owner 2026-10-09: a verdict that still matches its rows is reused).
-PROMPT_VERSION = "speaker-judge-v27"
+PROMPT_VERSION = "speaker-judge-v34"
 #: Calls per unit before it is recorded as failed (agy's malformed replies ran about one in five); repair
 #: rounds count, those a tool session ran inside one call included.
 MAX_ATTEMPTS = 4
@@ -211,6 +235,10 @@ class JudgeReport:
     cut: int = 0
     skipped: str = ""
     stopped: str = ""
+    #: units whose reply had no `<merges>` block (`merge_step`): nothing merged or cut there
+    merges_unread: int = 0
+    #: the merges the standing units read but did not take, by reason: unreadable or failing a check (`merge_step`)
+    merges_refused: dict[str, int] = field(default_factory=dict)
     usage: dict[str, int] = field(default_factory=dict)
 
 
@@ -231,6 +259,42 @@ def prepared_notes(pool: Sequence[Candidate]) -> bool:
     """Whether the person table shows each candidate the preparation task's description (`Candidate.note`, after
     〔准备任务〕) and the prompt says what it is: a candidate carries one."""
     return any(candidate.note for candidate in pool)
+
+
+@dataclass(frozen=True)
+class _Side:
+    """The side tracks a judge reads (L) and the media check over its answers: the task's view (None where the
+    check cannot run: `side_tracks.media_check.task_view`) and the run's fuse."""
+
+    tracks: SideTracks
+    view: TaskView | None
+    fuse: Fuse
+
+    @property
+    def digest(self) -> str:
+        return digest(self.tracks)
+
+    def check(self, rows: Sequence[Any], unit: JudgeWindow, cats: Mapping[str, str]) -> WindowCheck | None:
+        """The check of one answer: the unit's rows it called the media's own (a split's second half and an inserted
+        line are not lines of the view, and are not checked)."""
+        if self.view is None:
+            return None
+        return check_window(self.view, [row.id for row in rows[unit.low:unit.high]],
+                            [row for row, cat in cats.items() if cat == sidecar.CAT_MEDIA])
+
+
+def _side(tracks: SideTracks | None, rows: Sequence[Any], entries: Sequence[Any], ids: Sequence[str],
+          source_language: str | None) -> _Side | None:
+    """`_Side` for a run whose task has a track whose sound is in the recording (``tracks``), else None. The fuse
+    counts the retries a resumed run's units already made on these very tracks: a unit judged on other tracks is
+    judged again (`judgments.holds`), and counting its old retry too would count it twice."""
+    if tracks is None or not tracks.media_heard:
+        return None
+    lines = [Line(str(row.id), float(row.start), float(row.end), str(row.text), own_voices(row.speaker)) for row in rows]
+    found = sidecar.units(entries, ids) or []
+    own = digest(tracks)
+    return _Side(tracks, task_view(lines, tracks, source_language),
+                 Fuse(sum(media_retry_failed(unit.entry) for unit in found if unit.entry.get("side_tracks") == own)))
 
 
 def vocal_audio_for(stable_json: str | Path) -> Path | None:
@@ -260,13 +324,21 @@ def run_speaker_judge(
     limits: Any = None,
     counter: Any = None,
     shape: str | None = None,
+    side_tracks: SideTracks | None = None,
+    source_language: str | None = None,
+    length_scale: float | None = None,
+    merge_step: bool = True,
 ) -> JudgeReport:
     """Judge every unit the sidecar does not already hold; returns what happened.
 
     `media` is the judge's modality (`text` / `audio`); `audio` the recording it hears with `audio`
     (the separated vocals). `limits` is the judge's route group's planning envelope and `counter` a
     token counter: with both, a window whose prompt would not fit is halved before it is sent. `shape`
-    is pass 1's (`judgments.SHAPE_TRACKED`), None for the judge alone."""
+    is pass 1's (`judgments.SHAPE_TRACKED`), None for the judge alone. ``side_tracks``: the task's, read where
+    marked `judged` (L); ``source_language`` is what the media check tells their language from. ``length_scale``: the
+    task's length ratio, which the merge step's length check follows (`merge_step`; None: 1.0). ``merge_step=False``:
+    a cloud task's pass 1 judges without the merge step even so -- a finished task judged again, whose products keep
+    the lines they were written on (its new units merge and cut nothing, as units judged before the step)."""
     report = JudgeReport()
     stable_json = Path(stable_json)
     segments = read_rows(stable_json)
@@ -286,10 +358,18 @@ def run_speaker_judge(
     media = "audio" if use_audio else "text"
     _dump_inputs(Path(task_artifact_dir), stable_json=stable_json, inputs=inputs,
                  summaries={window.id: inputs.summary(ids[window.low:window.high]) for window in windows},
-                 media=media, audio=audio if use_audio else None, shape=shape, profile=profile, task_id=task_id)
-    state = _Run(segments=segments, ids=ids, tracks=tracks, entries=entries, windows=windows, shape=shape)
+                 media=media, audio=audio if use_audio else None, shape=shape, profile=profile, task_id=task_id,
+                 side=side_tracks is not None and side_tracks.media_heard)
+    side = _side(side_tracks, rows, entries, ids, source_language)
+    state = _Run(segments=segments, ids=ids, tracks=tracks, entries=entries, windows=windows, shape=shape,
+                 side=side.digest if side is not None else None, scale=length_scale or 1.0, merge_step=merge_step)
     todo = [index for index in range(len(windows)) if state.owed(index)]
     report.reused = len(windows) - len(todo)
+    if merge_step and folds_merges(rows, shape is not None):
+        older = sum(1 for unit in state.units() if state.stands(unit) and sidecar.LINE_MERGES not in unit.entry)
+        if older:
+            warn(f"{older} 个说话人裁判窗是加入跨插话合并之前判的，照旧沿用（续跑延续任务当时的结果）：这些窗里规则合的字幕照旧合着、"
+                 f"被插话隔开的行不合；要让它们也做这一步，删掉 {path.name} 重判")
     other = sum(1 for unit in state.units() if state.stands(unit) and unit.entry.get("media") not in (None, media))
     if other:
         warn(f"{other} 个说话人裁判窗是用另一种模态判的，照旧沿用（续跑延续任务当时的选择）；要按这次的档位重判，删掉 {path.name}")
@@ -308,16 +388,24 @@ def run_speaker_judge(
             return
         try:
             _judge_whole_window(state, index, session, rows, inputs, audio=Path(audio) if use_audio else None,
-                                serial=serial, limits=limits, counter=counter, write=write, warn=warn)
+                                serial=serial, limits=limits, counter=counter, write=write, warn=warn, side=side)
         except JudgeStopped as stop:
             with state.lock:  # the reason first: a window that only saw the flag must not overwrite it
                 report.stopped = report.stopped or str(stop)
             session.stopped.set()
 
     with state.lock:
-        for index in todo:
-            state.mark_pending(index)
+        reshaped = [unit for index in todo for unit in state.mark_pending(index)]
         write()
+    if reshaped and not merge_step:
+        # Rare (the labels under a finished task's judged window changed); kept as a warning, not carried over.
+        current_reporter().warning(
+            "speaker-judge-reshape-dropped",
+            f"成品补判重判的说话人裁判窗 {', '.join(reshaped)} 原先合过或拆过行，补判不做这一步，它们的行结构回到规则的样子",
+            impact="已有的成品（.srt、-annotated.csv）仍是按原来的合拆写的，按新判决重建的分轨可能与它对不上",
+            # `--no-resume` would not do: the finished output is reused on existence (`_finished_output`)
+            action=f"要一致就删掉成品 .srt 与 -translated.srt 再原样重跑（纠错按现在的行重做，输入没变的窗照旧复用）；"
+                   f"要这些窗重新判合拆，再连 {path.name} 一起删")
     # The run's reporter, generation pins and agent sessions follow the workers, as in the correction's pools.
     if serial:
         # In order, so each unit can be handed the tracks the one before it opened or used.
@@ -335,18 +423,22 @@ def run_speaker_judge(
     report.failed = sum(status == "failed" for status in state.outcome.values())
     report.pending = sum(unit.entry.get("status") == "pending" for unit in state.units())
     report.cut = len(state.cut)
+    report.merges_unread = sum(1 for unit in state.units() if state.stands(unit) and unit.entry.get("merges_unread"))
+    report.merges_refused = dict(Counter(item.get("why") for unit in state.units() if state.stands(unit)
+                                         for item in unit.entry.get("ignored") or () if item.get("act") == "merge"))
     report.usage = session.usage
     return report
 
 
 def _dump_inputs(artifact_dir: Path, *, stable_json: Path, inputs: JudgeInputs, summaries: Mapping[str, str],
-                 media: str, audio: Any, shape: str | None, profile: TranslationProfile, task_id: str) -> None:
+                 media: str, audio: Any, shape: str | None, profile: TranslationProfile, task_id: str,
+                 side: bool = False) -> None:
     """`summaries`: each window's, by window id (a chunked preparation task's differ by window)."""
     payload = {"version": 2, "stable_json": str(stable_json), "title": inputs.title, "summaries": dict(summaries),
                "pool": [{"name": candidate.name, "others": list(candidate.others),
                          **({"note": candidate.note} if candidate.note else {})} for candidate in inputs.pool],
                "media": media, "audio": str(audio) if audio else "", "shape": shape, "marks": marks_shown(),
-               "profile_id": profile.profile_id, "task_id": task_id}
+               "profile_id": profile.profile_id, "task_id": task_id, **({"side_tracks": True} if side else {})}
     artifact_dir.mkdir(parents=True, exist_ok=True)
     (artifact_dir / INPUT_FILENAME).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
@@ -361,6 +453,13 @@ class _Run:
     entries: list[dict]
     windows: list[JudgeWindow]
     shape: str | None = None
+    #: the judge reads the side tracks (L): their digest (`side_tracks.tracks.digest`); a unit without categories, or
+    #: judged on other tracks, is owed
+    side: str | None = None
+    #: the task's length ratio (`merge_step`)
+    scale: float = 1.0
+    #: whether a cloud task's pass 1 does the merge step (`run_speaker_judge`)
+    merge_step: bool = True
     lock: threading.Lock = field(default_factory=threading.Lock)
     #: this run's calls, per unit id (a reused verdict is not "judged")
     outcome: dict[str, str] = field(default_factory=dict)
@@ -374,15 +473,20 @@ class _Run:
         return [unit for unit in self.units() if window.low <= unit.low < window.high]
 
     def stands(self, unit: sidecar.Unit) -> bool:
-        return sidecar.holds(self.segments, unit, self.tracks, shape=self.shape)
+        return sidecar.holds(self.segments, unit, self.tracks, shape=self.shape, side=self.side)
 
     def owed(self, index: int) -> bool:
         return any(not self.stands(unit) for unit in self.window_units(index))
 
-    def mark_pending(self, index: int) -> None:
+    def mark_pending(self, index: int) -> list[str]:
+        """Clear the window's units that no longer hold; the ids of those that had merged or split lines."""
+        reshaped = []
         for unit in self.window_units(index):
             if not self.stands(unit):
+                if unit.entry.get(sidecar.LINE_MERGES) or unit.entry.get(sidecar.CUE_SPLITS):
+                    reshaped.append(unit.id)
                 _record(self.entries[index], unit.id, {"status": "pending"})
+        return reshaped
 
     def key(self, low: int, high: int) -> str:
         return sidecar.window_key(self.segments[low:high], self.ids[low:high], self.tracks)
@@ -427,7 +531,7 @@ def relayed(segments: Sequence[Mapping[str, Any]], found: Sequence[sidecar.Unit]
 
 def _judge_whole_window(state: _Run, index: int, session: "_Session", rows: list, inputs: JudgeInputs, *,
                         audio: Path | None, serial: bool, limits: Any, counter: Any,
-                        write: Callable[[], None], warn: Callable[[str], None]) -> None:
+                        write: Callable[[], None], warn: Callable[[str], None], side: _Side | None = None) -> None:
     """Judge a window's units in order until each holds, failed, or the judge stopped; halve a window
     that does not fit and go on with its halves."""
     while True:
@@ -443,7 +547,8 @@ def _judge_whole_window(state: _Run, index: int, session: "_Session", rows: list
         try:
             entry = _judge_unit(session, rows, part, inputs, tracks=state.tracks, audio=audio, limits=limits,
                                 counter=counter, may_halve=whole and part.size >= 2, shape=state.shape,
-                                segments=state.segments, **relay)
+                                segments=state.segments, side=side, scale=state.scale, merge_step=state.merge_step,
+                                **relay)
         except Cut:
             with state.lock:
                 _halve(state, index, rows)
@@ -704,8 +809,10 @@ def cut_results(found: list[dict[str, Any]], cuts: Sequence[Mapping[str, Any]],
 
 
 def _answers(entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """Everything in a unit's entry that names a track: its results, its splits' second halves, its inserts."""
-    return [*(entry.get("results") or ()), *(entry.get("splits") or ()), *(entry.get("inserts") or ())]
+    """Everything in a unit's entry that names a track: its results, its splits' second halves, its cut rule cues'
+    right parts, its inserts."""
+    return [*(entry.get("results") or ()), *(entry.get("splits") or ()), *(entry.get(sidecar.CUE_SPLITS) or ()),
+            *(entry.get("inserts") or ())]
 
 
 def _track_of(result: Mapping[str, Any], unit_id: str, verdicts: Mapping[str, str]) -> tuple[str, str] | None:
@@ -816,11 +923,10 @@ class _Session:
             else:
                 self._empty.append(name.rsplit("-attempt", 1)[0])
             empty_run, units = len(self._empty), len(set(self._empty))
-        rounds = int(getattr(result, "agent_repair_rounds", 0) or 0)
         append_task_artifact(self.artifact_dir, kind="speaker_judge_response", task_id=self.task_id,
-                             payload={"call": name, "model": result.model, "usage": tokens, **call_trace(result),
-                                      **({"repair": "patch" if repair.base else "whole"} if repair else {}),
-                                      **({"agent_repair_rounds": rounds} if rounds else {})})
+                             payload={"call": name, "model": result.model, "usage": tokens,
+                                      **call_trace(result, prompt_version=PROMPT_VERSION),
+                                      **({"repair": "patch" if repair.base else "whole"} if repair else {})})
         if self.logger is not None:
             self.logger.log(name, messages=messages, response_text=result.content,
                             metadata=llm_exchange_metadata(result, session=name, prompt_version=PROMPT_VERSION))
@@ -987,6 +1093,8 @@ class UnitPrompt:
     rows_on: Mapping[int, Sequence[str]] | None
     cuts: CutState | None
     changed: Mapping[int, Any]
+    #: a cloud task's pass 1: the reply also merges lines across an interjection and cuts rule cues back (`folds_merges`)
+    merging: bool = False
 
 
 def unit_prompt(rows: list, unit: JudgeWindow, inputs: JudgeInputs, *, tracks: Sequence[int],
@@ -994,9 +1102,12 @@ def unit_prompt(rows: list, unit: JudgeWindow, inputs: JudgeInputs, *, tracks: S
                 moved: Mapping[int, tuple[int, int, Sequence[tuple[int, int]]]] | None = None,
                 table: people_table.Table | None = None, people_keys: Mapping[int, str] | None = None,
                 cuts: CutState | None = None, kept: Mapping[int, Sequence[int]] | None = None,
-                old: Mapping[str, Sequence[int]] | None = None, segment: int) -> UnitPrompt:
+                old: Mapping[str, Sequence[int]] | None = None, segment: int,
+                side: SideTracks | None = None, merge_step: bool = True) -> UnitPrompt:
     """The prompt `_judge_unit` sends for `unit` (`heard`: with the audio), and the dry run previews: a cloud task's
-    first unit with no `table` gets one seeded from the candidates (`people_before`), as the first unit judged."""
+    first unit with no `table` gets one seeded from the candidates (`people_before`), as the first unit judged.
+    `side`: the task's side tracks where the judge reads them (L, `judge_prompt`); ``merge_step=False`` leaves the merge
+    step out where it would fold in (`run_speaker_judge`)."""
     shown = stage_tracks(rows, unit, marks=marks_shown())
     stage = None
     if label_source(rows) == "cloud":
@@ -1038,13 +1149,22 @@ def unit_prompt(rows: list, unit: JudgeWindow, inputs: JudgeInputs, *, tracks: S
                                 for track, hint in changed.items()})
     layout = audio_layout(rows, unit, profile.samples) if heard else None
     summary = inputs.summary([row.id for row in rows[unit.low:unit.high]])
+    merging = merge_step and folds_merges(rows, shape)
     system, user, ids = judge_prompt(rows, unit, title=inputs.title, summary=summary, cast=inputs.pool,
                                      marks=marks_shown(), profile=profile, audio=layout, shape=shape,
                                      correct_only=correct_only,
                                      people=people_io.table_section(table, segment, prepared_notes(inputs.pool))
-                                     if table is not None else None, prepared=prepared_notes(inputs.pool))
+                                     if table is not None else None, prepared=prepared_notes(inputs.pool),
+                                     side=side, merging=merging)
     return UnitPrompt(system, user, ids, layout, table, shown, tuple(carried), tuple(tracks),
-                      on_stage if table is not None else [], rows_on, cuts, changed)
+                      on_stage if table is not None else [], rows_on, cuts, changed, merging)
+
+
+def folds_merges(rows: Sequence[Row], shape: bool) -> bool:
+    """Whether a unit's judge also does the merge step: a cloud task's rows (the only ones a rule cue is made on, and
+    the person table's prompt) in pass 1 of three passes, `judge-text` and `judge-audio` alike (owner 2026-12-15)."""
+    return bool(shape) and label_source(rows) == "cloud"
+
 
 
 def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeInputs, *,
@@ -1054,20 +1174,24 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
                 moved: Mapping[int, tuple[int, int, Sequence[tuple[int, int]]]] | None = None,
                 table: people_table.Table | None = None, people_keys: Mapping[int, str] | None = None,
                 cuts: CutState | None = None, kept: Mapping[int, Sequence[int]] | None = None,
-                old: Mapping[str, Sequence[int]] | None = None, segment: int) -> dict[str, Any]:
+                old: Mapping[str, Sequence[int]] | None = None, segment: int,
+                side: _Side | None = None, scale: float = 1.0, merge_step: bool = True) -> dict[str, Any]:
     """One call (and its retries) for one unit. Raises `Cut` when a whole window does not fit; a half
     that does not fit comes back failed (one level only, as the correction's split). `segments` are the
     rows' own (their words: where a split is cut). `kept` (`kept_rows`) makes a cut track's voiceprint its latest
     piece's and tells which tracks sound unlike their earlier rows here, from which row on (`voice_split`); a hinted
-    track the reply does not cut is cut by the script (`voice_guards`)."""
+    track the reply does not cut is cut by the script (`voice_guards`). `side` the side tracks it reads (L); `scale`
+    the task's length ratio (`merge_step`)."""
     session.start_unit()
-    entry: dict[str, Any] = {"prompt_version": PROMPT_VERSION, "media": "audio" if audio else "text"}
+    entry: dict[str, Any] = {"prompt_version": PROMPT_VERSION, "media": "audio" if audio else "text",
+                             **({"side_tracks": side.digest} if side is not None else {})}
     built = unit_prompt(rows, unit, inputs, tracks=tracks, carried=carried, heard=audio is not None,
                         shape=shape is not None, correct_only=session.profile.correct_only, moved=moved, table=table,
-                        people_keys=people_keys, cuts=cuts, kept=kept, old=old, segment=segment)
+                        people_keys=people_keys, cuts=cuts, kept=kept, old=old, segment=segment,
+                        side=side.tracks if side is not None else None, merge_step=merge_step)
     system, user, ids, layout, table = built.system, built.user, built.ids, built.layout, built.table
     shown, carried, tracks, on_stage = built.shown, built.carried, built.tracks, built.on_stage
-    rows_on, cuts, changed = built.rows_on, built.cuts, built.changed
+    rows_on, cuts, changed, merging = built.rows_on, built.cuts, built.changed, built.merging
     if cuts is not None and table is not None and (seen := cuts_seen(cuts, table)):
         entry["cuts_seen"] = seen  # only the cuts it was shown reach its rows (`judgments.resolve`)
     if table is not None and len(people_io.render_table(table)) > people_io.TABLE_CHARS:
@@ -1088,44 +1212,82 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
     # an answer naming a track an earlier unit cut is its latest piece: a row's, a split's second half, an insert
     cut_carry = dict(cuts.carry) if table is not None else {}
 
-    def read(text: str) -> dict[str, Any]:
+    def read(text: str, origin: str | None = None) -> dict[str, Any]:
         """The reply's answers; raises `AnswerError` for one that does not read. With the person table a row
-        answered `pN` opens a new track for that person (`people_io.answers_with_people`)."""
+        answered `pN` opens a new track for that person (`people_io.answers_with_people`). On a cloud task's pass 1 the
+        merge step's blocks too (`merge_step`), from `origin` -- the reply that started this round of repairs --
+        on a repair round."""
         heard = shape is not None and layout is not None
         implied: dict[str, str] = {}
+        step = parse_merge_step(merge_source(text, origin), ids, known,
+                                people_io.pickable(table) if table is not None else {}) if merging else None
         if table is not None:
             text, implied = people_io.answers_with_people(text, table)
-        return {"verdicts": parse_judge(text, ids, known), "implied": implied,
+        if step is not None:
+            implied = {**step.implied, **implied}
+        return {"verdicts": parse_judge(text, ids, known), "implied": implied, "merge": step,
                 "acts": parse_acts(text, ids) if shape is not None else None,
                 "splits": parse_splits(text, ids, known) if heard else ({}, []),
                 "fills": parse_fills(text, ids) if heard else {},
                 "inserts": parse_inserts(text, ids, known) if heard else ({}, []),
+                "cats": parse_cats(text, ids) if side is not None else None,
                 "names": parse_tracks(text), "people": parse_block(text, "people") if table is not None else None}
 
-    def settle(answer: dict[str, Any], redo: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    def checked(answer: dict[str, Any]) -> WindowCheck | None:
+        return None if side is None else side.check(rows, unit, answer["cats"].cats)
+
+    def settle(answer: dict[str, Any], redo: Mapping[str, Any] | None = None,
+               media: tuple[WindowCheck, dict[str, Any]] | None = None) -> dict[str, Any]:
         verdicts, acts = answer["verdicts"], answer["acts"]
         entry.update(model=answer["model"], usage=dict(session.local.usage), status="success")
         if answer["repairs"]:
             entry["repairs"] = answer["repairs"]
         if redo is not None:
             entry["redo"] = dict(redo)
+        if answer["cats"] is not None:
+            entry["cats"] = answer["cats"].cats
+            if answer["cats"].unread:
+                entry["cats_unread"] = len(answer["cats"].unread)
+        if media is not None:
+            entry["media_check"] = media[1]
+            _warn_suspect(unit.id, *media)
         if answer["stripped"]:
             entry["thought_stripped"] = answer["stripped"]
         taken, gated = _short_row_gate(rows, unit, verdicts, carry) if layout is not None else (verdicts, [])
         entry.update(names=answer["names"], results=results(rows, unit, taken, {**carry, **cut_carry}))
         if acts is not None:  # a split is checked against the verdict that stands (a gated row keeps its track)
+            step = answer["merge"]
+            cued, cue_refused = placed_cue_splits(rows, unit, step.splits, acts.acts, {**carry, **cut_carry}) \
+                if step is not None and not step.unread else ([], [])
+            seamed = {split["row"] for split in cued}  # a row cut at a seam takes no audio split or fill
             placed, refused = _placed_splits(segments, rows, unit, taken, acts.acts, answer["splits"][0],
-                                             {**carry, **cut_carry}, {move["row"]: move["track"] for move in gated})
+                                             {**carry, **cut_carry}, {move["row"]: move["track"] for move in gated},
+                                             seamed=seamed)
             ignored = [*acts.ignored, *answer["splits"][1], *refused]
+            filled: list[dict[str, Any]] = []
             if layout is not None:
-                filled, unfilled = _placed_fills(rows, acts.acts, answer["fills"], {split["row"] for split in placed})
-                entry.update(splits=placed, fills=filled,
-                             inserts=_placed_inserts(rows, answer["inserts"][0], layout, {**carry, **cut_carry}))
+                filled, unfilled = _placed_fills(rows, acts.acts, answer["fills"], {split["row"] for split in placed},
+                                                 seamed)
+                inserted = _placed_inserts(rows, answer["inserts"][0], layout, {**carry, **cut_carry})
+                if side is not None:  # the second half's and the inserted line's own categories
+                    for edit, said in ((split, answer["splits"][0]) for split in placed):
+                        edit["cat"] = said[edit["row"]].cat or sidecar.CAT_UNCLEAR
+                    for edit in inserted:
+                        edit["cat"] = answer["inserts"][0][edit["row"]].cat or sidecar.CAT_UNCLEAR
+                entry.update(splits=placed, fills=filled, inserts=inserted)
                 ignored += [*unfilled, *answer["inserts"][1]]
+            if step is not None and step.unread:  # no `<merges>`: nothing merged, the rule's seams stay joined
+                entry.update({sidecar.LINE_MERGES: [], sidecar.CUE_SPLITS: [], "merges_unread": True})
+            elif step is not None:
+                edited = seamed | {edit["row"] for edit in (*placed, *filled)}
+                merged, unmerged = placed_merges(rows, unit, step.merges, acts.acts, edited, scale=scale,
+                                                 cats=answer["cats"].cats if answer["cats"] is not None else None)
+                entry.update({sidecar.LINE_MERGES: merged, sidecar.CUE_SPLITS: cued})
+                ignored += [*step.ignored, *cue_refused, *unmerged]
             entry.update(acts=acts.acts, ignored=ignored)
         if table is not None:  # the unit's `@` labels: its rows', and its placed splits' second halves' and inserts'
-            heard_labels = [edit["label"] for edit in (*entry.get("splits", ()), *entry.get("inserts", ()))
-                            if "label" in edit]
+            heard_labels = [edit["label"] for edit in (*entry.get("splits", ()), *entry.get(sidecar.CUE_SPLITS, ()),
+                                                       *entry.get("inserts", ())) if "label" in edit]
             labels = list(dict.fromkeys([*(verdict.label for verdict in verdicts.values()
                                            if verdict.kind == "new" and verdict.label), *heard_labels]))
 
@@ -1153,7 +1315,7 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
             entry["gated"] = gated
         if entry.get("cuts"):  # what this unit put on a track it cut, from the cut's row on, is the new piece's
             position = {row.id: index for index, row in enumerate(rows)}
-            for name in ("results", "splits", "inserts"):
+            for name in ("results", "splits", sidecar.CUE_SPLITS, "inserts"):
                 if name in entry:
                     entry[name] = cut_results(entry[name], entry["cuts"], position)
         return entry
@@ -1162,10 +1324,12 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
     validator = {"id": VALIDATOR_ID, "params": {"ids": list(ids), "tracks": answer_tracks,
                                                 **({"people": sorted(people_io.pickable(table))}
                                                    if table is not None else {})}}
-    # An answer that read but reported no thinking although it was asked to waits here for one more call in a
-    # fresh session, past the attempt budget; the unit keeps one of the two (`degeneration`, owner 2026-10-17).
-    held: dict[str, Any] | None = None
+    # An answer that read but reported no thinking although it was asked to, or whose media check triggered, waits
+    # here for one more call in a fresh session, past the attempt budget; the unit keeps one of the two
+    # (`degeneration`, owner 2026-10-17; `media_check`).
+    held: _Held | None = None
     repair: _Repair | None = None
+    origin: str | None = None  # the reply a round of repairs started from: its merge blocks hold for the round
     left_open = False
     attempt = repairs = 0
     while attempt < MAX_ATTEMPTS or held is not None:
@@ -1179,13 +1343,12 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
                                   repair=sent, validator=validator, repairs=max(0, MAX_ATTEMPTS - attempt))
         except JudgeStopped as stop:
             if held is not None:  # the answer it had stands; the stop goes on up
-                raise JudgeStopped(str(stop), kept=settle(held, redo_record(
-                    Draw(held["thinking"]), None, "original", error=f"stopped: {stop}"))) from stop
+                raise JudgeStopped(str(stop), kept=settle(*held.settle(None, None, side, error=f"stopped: {stop}"))) \
+                    from stop
             raise
         except Exception as error:  # noqa: BLE001 - a transient error: try again (with the same repair)
             if held is not None:
-                return settle(held, redo_record(Draw(held["thinking"]), None, "original",
-                                                error=f"{type(error).__name__}: {error}"))
+                return settle(*held.settle(None, None, side, error=f"{type(error).__name__}: {error}"))
             continue
         rounds = int(getattr(result, "agent_repair_rounds", 0) or 0)  # run inside the call: on the budget
         attempt += rounds
@@ -1195,11 +1358,12 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
         try:
             if merge is not None and merge.mode == "invalid":
                 raise AnswerError(*merge.errors)
-            answer = {**read(text), "model": result.model, "stripped": stripped,
+            answer = {**read(text, origin if sent is not None else None), "model": result.model, "stripped": stripped,
                       "thinking": thinking_of(result), "repairs": repairs}
         except AnswerError as refused:
+            record_refusal(session.artifact_dir, "speaker_judge", session.task_id, name, refused.errors)
             if held is not None:
-                return settle(held, redo_record(Draw(held["thinking"]), Draw(thinking_of(result)), "original"))
+                return settle(*held.settle(None, None, side, retry_thinking=thinking_of(result)))
             # The output ceiling, by the API's usage (an agent's usage is the whole session's: never compared)
             ceiling = getattr(result, "requested_output_tokens", 0) or (limits.output_limit if limits else 0)
             if ceiling and is_likely_output_limited(result.raw_response, max_tokens=ceiling):
@@ -1207,6 +1371,8 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
                     raise Cut()
                 break
             left_open = cut_off(text)  # the last reply's, as the correction reads its final attempt
+            if sent is None:  # a round of repairs starts here
+                origin = text
             if merge is not None and merge.mode == "invalid":
                 repair = replace(sent, patch_errors=refused.errors)  # the same base, the patch's own errors first
             else:
@@ -1219,19 +1385,65 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
                 if repair is not None and table is not None:
                     repair = replace(repair, people=True)
             continue
+        check = checked(answer)
         if held is not None:
-            chosen = pick_after_retry(Draw(held["thinking"]), Draw(answer["thinking"]), True)
-            return settle(answer if chosen == "retry" else held,
-                          redo_record(Draw(held["thinking"]), Draw(answer["thinking"]), chosen))
+            return settle(*held.settle(answer, check, side))
         # A patch is a few rows: not thinking over it is normal (owner 2026-10-24, as the correction's).
-        if answer["thinking"].skipped and not (merge is not None and merge.mode == "patch"):
-            held = answer
+        # A triggered media check holds the answer only while the run still asks again for it (`side_tracks.media_check.Fuse`).
+        first = draw(answer["thinking"], check, patched=merge is not None and merge.mode == "patch")
+        signs = [sign for sign in first.held_for()
+                 if sign != "media_suspect" or (side is not None and side.fuse.open())]
+        if signs:
+            held = _Held(answer, check, first, for_media="media_suspect" in signs)
             continue
-        return settle(answer)
+        return settle(answer, None, media_record(check))
     if left_open and may_halve:
         raise Cut()  # the fallback when usage cannot tell, as the correction's open `<translated>`
     entry.update(model=session.local.model, usage=dict(session.local.usage), **({"repairs": repairs} if repairs else {}))
     return {**entry, "status": "failed"}
+
+
+@dataclass(frozen=True)
+class _Held:
+    """A unit's answer waiting on the one fresh retry it gets: its draw (`degeneration.Draw`) was held for a sign
+    -- it did not think, or its media check (``check``) triggered while the run still asks again for it
+    (``for_media``)."""
+
+    answer: dict[str, Any]
+    check: WindowCheck | None
+    draw: Draw
+    for_media: bool
+
+    def settle(self, retry: dict[str, Any] | None, check: WindowCheck | None, side: _Side | None, *,
+               error: str = "", retry_thinking: Any = None) -> tuple[dict[str, Any], Any, Any]:
+        """`(answer kept, redo record, media record)` once the retry answered (``retry`` and its ``check``), was
+        refused (``retry_thinking`` what it reported) or could not run (``error``)."""
+        again = draw(retry["thinking"], check) if retry is not None else \
+            Draw(retry_thinking) if retry_thinking is not None else None
+        chosen = "original" if retry is None else pick_after_retry(self.draw, again, True)
+        if self.for_media and side is not None and not error.startswith("stopped") and side.fuse.note(
+                lowered=check is not None and self.check is not None and len(check.violations) < len(self.check.violations)):
+            current_reporter().warning(
+                "side-tracks-media-check-fused",
+                f"已有 {FUSE_WINDOWS} 个说话人裁判窗因背景媒体台词的检查重问后可疑的行没有变少，之后的裁判窗只检查、不再重问",
+                impact="之后被标成作品台词的主播的话不会再重问一次")
+        media = media_record(check if chosen == "retry" else self.check, retried=self.for_media, chosen=chosen,
+                             error=error, original=self.check, retry=check)
+        return (retry if chosen == "retry" and retry is not None else self.answer), \
+            redo_record(self.draw, again, chosen, error=error), media
+
+
+def _warn_suspect(unit_id: str, check: WindowCheck, record: Mapping[str, Any]) -> None:
+    """A kept answer whose media check still triggers: the streamer's words it called the media's own."""
+    if not check.triggered:
+        return
+    current_reporter().warning(
+        "side-tracks-media-suspect",
+        f"说话人裁判窗 {unit_id} 把 {len(check.violations)} 行主播（内部轨号 {check.streamer}）自己的话标成了作品台词，"
+        f"重问{'后仍是这样' if record.get('retried') else '已停（本任务重问没有让它变少）'}：行 " + ",".join(check.violations),
+        impact="纠错会把这些行写成 media；风格设成不显示背景媒体台词时，它们会被藏掉",
+        action="删掉 -speaker-judge.json 里这一窗的记录（已出成品时再删成品 .srt 与 -translated.srt）再续跑，"
+               "或对照 -annotated.csv 手改成品 .srt")
 
 
 def _read_reply(reply: str, repair: _Repair | None) -> tuple[str, PatchMerge | None, int]:
@@ -1269,16 +1481,22 @@ def _short_row_gate(rows: Sequence[Any], unit: JudgeWindow, verdicts: Mapping[st
     return taken, gated
 
 
+#: Why a `judge-audio` split or fill is set aside on a row the merge step cut at a rule seam: the seam the rule recorded
+#: is surer than a cut placed by ear (`merge_step`)
+SEAMED = "the row is cut at a rule seam (／)"
+
+
 def _placed_splits(segments: Sequence[Mapping[str, Any]], rows: Sequence[Any], unit: JudgeWindow,
                    verdicts: Mapping[str, Verdict], acts: Mapping[str, Mapping[str, str]],
                    splits: Mapping[str, Split], carried: Mapping[int, tuple[str, str, str]],
-                   gated: Mapping[str, int] | None = None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+                   gated: Mapping[str, int] | None = None, *, seamed: Collection[str] = ()
+                   ) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """The unit's splits as the sidecar keeps them -- row, prefix, `at` (the second half's first word), the
     row's acoustic main track (`from`, as a result has) and who speaks after the cut -- and the ones set
     aside: on a dropped row, a second half on the first half's speaker (split is for a change of
     speaker), a second half on the track the short-row gate refused the row (`gated`: row id -> track; the
-    same mishearing, owner 2026-11-02), or a prefix that does not open the row on a word boundary with words
-    left after it."""
+    same mishearing, owner 2026-11-02), a row the merge step cuts at a rule seam (`seamed`: that cut stands), or a
+    prefix that does not open the row on a word boundary with words left after it."""
     placed, refused = [], []
     position = {row.id: index for index, row in enumerate(rows)}
     for key, split in sorted(splits.items(), key=lambda item: position[item[0]]):
@@ -1288,6 +1506,8 @@ def _placed_splits(segments: Sequence[Mapping[str, Any]], rows: Sequence[Any], u
         why = ""
         if acts.get(key, {}).get("act") == sidecar.ACT_DROP:
             why = "the row is dropped"
+        elif key in seamed:
+            why = SEAMED
         elif _speaker_key(split.second, row) == _speaker_key(verdicts[f"q{key}"], row):
             why = "second half is the first half's speaker"
         elif split.second.kind == "track" and (gated or {}).get(key) == split.second.track:
@@ -1303,17 +1523,19 @@ def _placed_splits(segments: Sequence[Mapping[str, Any]], rows: Sequence[Any], u
 
 
 def _placed_fills(rows: Sequence[Any], acts: Mapping[str, Mapping[str, str]], fills: Mapping[str, str],
-                  split: set[str]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+                  split: set[str], seamed: Collection[str] = ()) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """The unit's fills as the sidecar keeps them -- row, the text as heard whole, and how many characters it
     adds at the row's head and tail (the reader grows the row's time by them) -- and the ones set aside: on a
-    dropped row, on a row split here (a row takes one of the two, split first), or a text that does not keep
-    the row's own whole or adds nothing to it."""
+    dropped row, on a row split here (a row takes one of the two, split first), on a row the merge step cuts at a
+    rule seam (`seamed`), or a text that does not keep the row's own whole or adds nothing to it."""
     placed, refused = [], []
     position = {row.id: index for index, row in enumerate(rows)}
     for key, text in sorted(fills.items(), key=lambda item: position[item[0]]):
         ends, why = None, ""
         if acts.get(key, {}).get("act") == sidecar.ACT_DROP:
             why = "the row is dropped"
+        elif key in seamed:
+            why = SEAMED
         elif key in split:
             why = "the row is split"
         else:

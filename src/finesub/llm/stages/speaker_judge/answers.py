@@ -4,7 +4,7 @@ A refused reply is repaired (agy's answers came back malformed about one time in
 experiments): `survey` reads the `<judge>` block line by line and lists every reason it does not answer,
 and the rows that do, so the repair round asks only for the rest (`patch.py`); the strict parsers below
 refuse with the same reasons. Only what the sidecar needs survives: results, never `keep` -- a word that
-only means something inside this prompt (the sidecar: `docs/llm_harness_behavior.md`「说话人裁判」).
+only means something inside this prompt (the sidecar: `docs/llm_harness_behavior/speaker-judge.md`「续跑与成品补判」).
 """
 
 from __future__ import annotations
@@ -18,7 +18,9 @@ from typing import Any, Mapping, Sequence
 
 from finesub import jsonl
 
-from ....speech.diarization.judgments import ACT_DROP, ACTS, CHARS_PER_SECOND, acoustic_main
+from ....speech.diarization.judgments import ACT_DROP, ACTS, CAT_UNCLEAR, CATS, CHARS_PER_SECOND, acoustic_main
+from ...prompt_tables import prompt_phrases
+from ...validation_codes import CodedError, coded
 from .prompt import Row
 from .windows import JudgeWindow
 
@@ -45,7 +47,7 @@ class Verdict:
 def _block(text: str, name: str) -> str:
     match = re.search(BLOCK.format(name), text or "", re.S)
     if match is None:
-        raise AnswerError(f"reply has no <{name}> block")
+        raise AnswerError(coded("missing_block", f"reply has no <{name}> block"))
     return match.group(1)
 
 
@@ -89,9 +91,10 @@ def listed(items: Sequence[str]) -> str:
     return shown if len(items) <= LISTED else f"{shown} and {len(items) - LISTED} more"
 
 
-def collapsed(kind: tuple[str, str], items: Sequence[str]) -> str:
-    """One error line for every row with the same fault: `"{n} {kind}: {rows}"`, ``kind`` as `(one, several)`."""
-    return f"{len(items)} {kind[len(items) != 1]}: {listed(items)}"
+def collapsed(kind: tuple[str, str], items: Sequence[str], code: str) -> CodedError:
+    """One error line for every row with the same fault: `"{n} {kind}: {rows}"`, ``kind`` as `(one, several)`;
+    ``code`` the fault's (`validation_codes`)."""
+    return coded(code, f"{len(items)} {kind[len(items) != 1]}: {listed(items)}")
 
 
 #: The faults a `<judge>` row can have, each reported once for all its rows (`collapsed`).
@@ -106,6 +109,9 @@ OLD_PIECE = ("row answers an earlier piece of a cut track: <judge> answers track
              "rows answer earlier pieces of cut tracks: <judge> answers track numbers only (s3), earlier pieces "
              "(s3-1) are written in <tracks>")
 FAULTS = (NOT_JSON, NOT_OBJECT, UNEXPECTED, REPEATED, NOT_AN_ANSWER, OLD_PIECE)  # the order the errors are listed in
+#: each fault's code (`validation_codes`)
+FAULT_CODES = {NOT_JSON: "json_parse", NOT_OBJECT: "json_not_object", UNEXPECTED: "unknown_id",
+               REPEATED: "repeat_id", NOT_AN_ANSWER: "invalid_answer", OLD_PIECE: "old_piece"}
 #: what OLD_PIECE catches: a track with a piece number (any dash) or `前` (a name for an earlier piece the prompt does
 #: not use)
 _PIECE = re.compile(r"s\d+\s*(?:[-‐‑‒–—―ー−~〜～]\s*\d+|前\d*)")
@@ -193,9 +199,9 @@ def survey(text: str, ids: Sequence[str], tracks: Sequence[int] | None) -> Surve
         rows[key] = payload
     rows = {key: payload for key, payload in rows.items() if key not in faulty}
     missing = tuple(key for key in ids if key not in rows and key not in faulty) if tracks is not None else ()
-    errors = [collapsed(kind, items) for kind, items in faults.items() if items]
+    errors = [collapsed(kind, items, FAULT_CODES[kind]) for kind, items in faults.items() if items]
     if missing:
-        errors.append(f"reply misses {len(missing)} of {len(ids)} rows: {listed(missing)}")
+        errors.append(coded("missing_rows", f"reply misses {len(missing)} of {len(ids)} rows: {listed(missing)}"))
     return Survey(True, rows, lines, tuple(faulty), missing, tuple(untold), tuple(errors))
 
 
@@ -247,6 +253,52 @@ def parse_acts(text: str, ids: Sequence[str]) -> Acts:
     return Acts(acts, ignored)
 
 
+#: What a written category may differ by and still read: spaces, quotes and the dot between its two words in any
+#: of its forms (`次要·媒体`, `次要・媒体`, `次要媒体`, `次要-媒体`).
+_CAT_NOISE = re.compile(r"[\s\"'`「」·・．.\-—_/／:：]")
+
+
+def _cat_words() -> dict[str, str]:
+    """The written forms that read as each category: the prompt's values (`phrases_v1.toml`), their second word
+    alone (`媒体`, `现场`), and the sidecar's own names."""
+    words: dict[str, str] = {}
+    for cat, written in prompt_phrases("speaker_judge_side")["cats"].items():
+        plain = _CAT_NOISE.sub("", written)
+        words[plain] = cat
+        words[cat] = cat
+        if plain.startswith("次要") and len(plain) > 2:
+            words[plain[2:]] = cat
+    return words
+
+
+def cat_of(value: Any) -> str | None:
+    """The category (`judgments.CATS`) a written `cat` names, or None for one that names none."""
+    if not isinstance(value, str):
+        return None
+    cat = _cat_words().get(_CAT_NOISE.sub("", value).casefold())
+    return cat if cat in CATS else None
+
+
+@dataclass(frozen=True)
+class Cats:
+    """Each judged row's category by row id (not the prompt's `q` id), and the rows whose `cat` was missing or
+    named none: they read as unclear (`judgments.CAT_UNCLEAR`) and are counted, never refused."""
+
+    cats: dict[str, str]
+    unread: list[str]
+
+
+def parse_cats(text: str, ids: Sequence[str]) -> Cats:
+    """The `cat` fields of a reply whose rows `parse_judge` read."""
+    cats, unread = {}, []
+    for key, payload in _rows(text, ids).items():
+        row, cat = key.removeprefix("q"), cat_of(payload.get("cat"))
+        cats[row] = cat or CAT_UNCLEAR
+        if cat is None:
+            unread.append(row)
+    return Cats(cats, unread)
+
+
 @dataclass(frozen=True)
 class Split:
     """An audio judge's `split` on one row: the row's text up to where the speaker changes, and who speaks
@@ -254,6 +306,8 @@ class Split:
 
     prefix: str
     second: Verdict
+    #: the second half's category (`cat2`), None where none reads
+    cat: str | None = None
 
 
 def _speaker(answer: Any, known: set[int]) -> Verdict | None:
@@ -280,7 +334,7 @@ def parse_splits(text: str, ids: Sequence[str], tracks: Sequence[int]) -> tuple[
         if second is None:
             ignored.append({"row": row, "act": "split", "why": f"track2 {payload.get('track2')!r}"})
             continue
-        out[row] = Split(prefix.strip(), second)
+        out[row] = Split(prefix.strip(), second, cat_of(payload.get("cat2")))
     return out, ignored
 
 
@@ -299,6 +353,8 @@ class Insert:
     end: float | None
     text: str
     who: Verdict
+    #: its category (`cat` in the object), None where none reads
+    cat: str | None = None
 
 
 def _seconds(value: Any) -> float | None:
@@ -329,7 +385,7 @@ def parse_inserts(text: str, ids: Sequence[str], tracks: Sequence[int]) -> tuple
         if why:
             ignored.append({"row": row, "act": "insert", "why": why})
             continue
-        out[row] = Insert(start, _seconds(insert.get("end")), words, who)
+        out[row] = Insert(start, _seconds(insert.get("end")), words, who, cat_of(insert.get("cat")))
     return out, ignored
 
 

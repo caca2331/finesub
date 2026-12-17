@@ -2,7 +2,7 @@
 
     python spk_cell.py out/<name>/<name>-annotated.csv     # one JSON object per subtitle line
 
-What the cell means is in docs/manual/diarization.md, section "读 `spk` 列". Its grammar, exactly
+What the cell means is in docs/manual/guide/diarization.md, section "读懂 `spk` 列". Its grammar, exactly
 (no whitespace but single ASCII spaces inside a name):
 
     cell    = "" | side | side "<" [ side ]     left of "<": after the speaker judge; right: before it
@@ -12,15 +12,17 @@ What the cell means is in docs/manual/diarization.md, section "读 `spk` 列". I
                                                  (first seen instead when a name is on the line)
     lead    = track [ "?" [ "(" track ")" ] | "~" ] | name
     member  = track | name
-    track   = "s" digit { digit }
+    track   = "s" digit { digit } [ "-" name ]   numbered from s1 per file; "-" and the speaker judge's name
     name    = characters other than  + < ? ~ ( ) * | tab, line break; not starting or ending with a
-              space; never of the form "s" digits
+              space; never of the form "s" digits, nor "s" digits "-" anything (in either case)
 
 `?` is a low confidence mark, with the acoustic layer's runner-up track in brackets when it has one;
 `~` is "two tracks cover the line almost equally" (a run without confidence marks). `(` only ever
 follows `?`, and `*` never shares a side with the other marks. A name stands where a person wrote one
 onto a label, in place of that source's track id and without flags; finesub shows any of the reserved
-characters inside it as full-width look-alikes (`+` as `＋`), so a member that is not `s<number>` is a name.
+characters inside it as full-width look-alikes (`+` as `＋`), so a member that is not `s<number>` or
+`s<number>-<name>` is a name. Tracks are numbered from `s1` by first appearance in the file (the tracks the
+lines end on first); `s3-Ema` is track 3, which the speaker judge identified as Ema.
 
 `parse` raises ValueError on anything outside the grammar rather than guessing: a cell this file
 does not understand means finesub changed the format, and reading it silently wrong is the failure
@@ -33,10 +35,11 @@ import json
 import re
 import sys
 
-TRACK = re.compile(r"s[0-9]+")
 _MEMBER = r"[^+<?~()*|\s](?:(?:[^+<?~()*|\s]| )*[^+<?~()*|\s])?"
+_TRACK = rf"s[0-9]+(?:-{_MEMBER})?"
+TRACK = re.compile(_TRACK)
 NAME = re.compile(_MEMBER)
-LEAD = re.compile(rf"(?P<member>{_MEMBER})(?:(?P<low>\?)(?:\((?P<alt>s[0-9]+)\))?|(?P<close>~))?")
+LEAD = re.compile(rf"(?P<member>{_MEMBER})(?:(?P<low>\?)(?:\((?P<alt>{_TRACK})\))?|(?P<close>~))?")
 
 
 def parse_side(text: str) -> dict:

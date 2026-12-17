@@ -23,11 +23,11 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping
 from ... import api_keys, settings
 from ...reporting import current_reporter
 from ..postprocessing import segmentation as seg
-from . import (GEMINI_35T, LOCAL, MAI2, MOSS_DIAR_ALIGNER, MOSS_LOCAL, MOSS_PRO, ROWS_BACKENDS, SCRIBE,
+from . import (BACKENDS, GEMINI_TRANSCRIBE, LOCAL, MAI2, MOSS_DIAR_ALIGNER, MOSS_LOCAL, MOSS_PRO, QWEN, ROWS_BACKENDS, SCRIBE,
                SEGMENT_BACKENDS, resolve_backend)
-from .cache import IDENTITY_FILE, CacheMiss, audio_fingerprint, recorded
+from .cache import IDENTITY_FILE, CacheMiss, audio_fingerprint, recorded, take_tally
 from . import lines as joint_lines
-from . import whisper_align
+from . import singing, whisper_align
 from . import repair as cloud_repair
 
 if TYPE_CHECKING:
@@ -40,22 +40,26 @@ TIMING = {False: "S5b", True: "S6b"}
 #: `--asr-aligner` (owner 2026-11-20). `auto`: the forced aligner in a language it was trained on (`--language` not
 #: given counts as one; local MOSS takes 50-odd), on the GPU where this run may use one, else on the CPU (2.6-3.1 min
 #: an audio hour); on a GPU, Whisper then re-times the MOSS segments' unsure boundaries, except in English, where the
-#: aligner alone is closer. `on`: the aligner in any language, and Whisper on a GPU in English too. 35t's repairs
-#: take the aligner alone: Whisper's offset is one material's, and a repair aligns one spot at a time.
+#: aligner alone is closer. `on`: the aligner in any language, and Whisper on a GPU in English too. Gemini's words
+#: (every turn, a collapse, a gap-fill; `retime`) take the aligner alone: Whisper's offset is one material's, and the
+#: evaluation measured the aligner alone.
 ALIGNER_MODES = ("auto", "on", "off")
 #: Qwen3-ForcedAligner's languages, as `--language` codes (transformers' `FORCED_ALIGNER_LANGUAGES`).
 ALIGNER_LANGUAGES = frozenset({"zh", "yue", "en", "ja", "ko", "fr", "de", "it", "pt", "ru", "es"})
 
 AZURE_ENDPOINT_ENV = "FINESUB_AZURE_SPEECH_ENDPOINT"
 AZURE_KEY_ENV = "FINESUB_KEY_AZURE_SPEECH"
-#: MAI2's price per audio hour on every route (OpenRouter and Azure 2026-10, Vercel 2026-11), for the estimate it
-#: prints.
+#: MAI2's price per audio hour on every route (MAI-Transcribe-2.5 on OpenRouter and Vercel 2026-12, the same as 2), for
+#: the estimate it prints.
 MAI2_USD_PER_HOUR = 0.10
 #: What the repair's re-asks add to MAI2's audio, by the survey (about 7 re-asks of 30 s per hour of source).
+#: The singing gate (`singing.py`) leaves these as they were: on talk it opens 0.8-2.7 more gaps an hour (two sets);
+#: on the 4.7 h set, its gaps with 1 s either side are an estimated 0.7% more audio (no re-asks were run there; a
+#: span also goes out to a pause). A source that is mostly songs re-asks more.
 MAI2_REPAIR_SHARE = 0.06
 
-_PROVIDER_NAMES = {MAI2: "MAI-Transcribe-2", GEMINI_35T: "Gemini 3.5 Transcribe", MOSS_PRO: "MOSS Pro",
-                   SCRIBE: "ElevenLabs Scribe"}
+_PROVIDER_NAMES = {MAI2: "MAI-Transcribe-2.5", GEMINI_TRANSCRIBE: "Gemini Transcribe 1", MOSS_PRO: "MOSS Pro",
+                   SCRIBE: "ElevenLabs Scribe", QWEN: "Qwen-Audio 3.1 ASR"}
 
 
 class JointAsrError(RuntimeError):
@@ -84,7 +88,12 @@ def task_backend(stable_json: Path, aligned_json: Path, requested: str | None) -
         if path.exists():
             # A product that does not parse reads as local: a corrupt product is outside the resume
             # contract (delete it and its downstream to rerun), so this only picks which error comes first.
-            return _read_backend(path) or LOCAL
+            found = _read_backend(path) or LOCAL
+            if found not in BACKENDS:  # a backend since removed (gemini-35t, 2026-12): said before any stage runs
+                raise JointAsrError(
+                    f"{path.name} was made by the ASR backend {found!r}, which no longer exists: delete "
+                    f"{aligned_json.name}, {stable_json.name} and what was made from them to transcribe again")
+            return found
     return resolve_backend(settings.ASR_BACKEND.resolve(requested))
 
 
@@ -111,7 +120,7 @@ def uses_aligner(value: str, backend: str, language: str | None, *, gpu_tier: st
     value = value.strip().lower()
     if value not in ALIGNER_MODES:
         raise ValueError(f"--asr-aligner must be one of {', '.join(ALIGNER_MODES)} (got {value!r})")
-    if backend not in (*SEGMENT_BACKENDS, GEMINI_35T) or value == "off":
+    if backend not in (*SEGMENT_BACKENDS, GEMINI_TRANSCRIBE) or value == "off":
         return None
     lang = (language or "").strip().lower().split("-")[0]
     if value == "auto" and lang and lang not in ALIGNER_LANGUAGES:
@@ -216,7 +225,7 @@ class _Mai2Bill:
                     if self.repair != "off" else "")
             print(  # product output
                 f"Warning: MAI2 ({self._route[0]}) bills per audio hour: {hours:.2f} h, about "
-                f"${hours * MAI2_USD_PER_HOUR:.2f} at ${MAI2_USD_PER_HOUR:.2f}/h (2026-10 price){more}, less what is "
+                f"${hours * MAI2_USD_PER_HOUR:.2f} at ${MAI2_USD_PER_HOUR:.2f}/h (2026-12 price){more}, less what is "
                 "cached", file=sys.stderr)
         self._announce()
         return self._route[1](audio, locale=locale)
@@ -224,33 +233,44 @@ class _Mai2Bill:
 
 def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | None, duration: float,
                repair: str, aligner: AlignerUse | None, gpu_tier: str | None = None, device: str | None = None,
-               speech: SpeechSpans | None = None, offline: bool = False,
-               answer: dict | None = None, uploads: _Uploads | None = None):
+               speech: SpeechSpans | None = None, song: bool, offline: bool = False,
+               answer: dict | None = None, uploads: _Uploads | None = None, merge_voices: bool = True):
     """(transcript, what the metadata records about the route). `gpu_tier` and `device` are the run's, for local
-    MOSS; `speech` the source's PCM and Silero's verdicts, shared with the caller's line timing (the MOSS backends').
+    MOSS; `speech` the source's PCM and Silero's verdicts, shared with the caller's line timing (the MOSS backends');
+    `song` whether a word backend's own reads the singing detector (`--song-rescue`).
     The word backends also take `offline` (the cache only: a miss is `CacheMiss`) and `answer` (one answer over the
-    whole source, from a transcript file; no cache, no call). `uploads` says whether a request went out."""
+    whole source, from a transcript file; no cache, no call). `uploads` says whether a request went out.
+    `merge_voices`: Gemini's windows' labels merged by voice (not where local MOSS gives the speakers)."""
+    from .mosspro import SpeechSpans
+
     uploads = uploads or _Uploads(backend)
+    speech = speech or SpeechSpans(source, song=song)  # the word backends' own, freed when they return
     if backend == MAI2:
         from . import mai2
 
         # the route a request would take; with none configured, the one the cache was made with (a source the cache
         # holds needs no key), else Vercel's
-        made = None if answer is not None else recorded(cache_root, MAI2, audio_fingerprint(source)).get("via")
+        kept = {} if answer is not None else recorded(cache_root, MAI2, audio_fingerprint(source))
+        made = kept.get("via")
         route = None if offline or answer is not None else _mai2_route(api_keys.read_dotenv())
         via = made if offline else None if answer is not None else route[0] if route else made or "vercel"
         transcript = mai2.transcribe(source, cache_root=cache_root, language=language, via=via or "", repair=repair,
                                      caller=_Mai2Bill(duration, repair, uploads(lambda: None)), duration=duration,
                                      offline=offline, answer=answer, speech=speech)
-        return transcript, ({"via": via} if via else {})
-    if backend == GEMINI_35T:
-        from . import gemini35t
+        # the metadata names what the lines are made of: cached answers made on another route or model are kept
+        # (the cache only warns), so a cache this source has answers in names the route and model it was first
+        # stored with -- true of part only where this run asked for more (repairs too): `cloud-cache-identity` warns
+        said = {key: value for key, value in (("via", made or via), ("model", kept.get("model"))) if value}
+        return transcript, said
+    if backend == GEMINI_TRANSCRIBE:
+        from . import gemini_transcribe
         from .live import Live
 
-        return gemini35t.transcribe(source, cache_root=cache_root, language=language, repair=repair,
-                                    caller=gemini35t.Caller(announce=uploads(lambda: None)),
+        return gemini_transcribe.transcribe(source, cache_root=cache_root, language=language, repair=repair,
+                                    caller=gemini_transcribe.Caller(announce=uploads(lambda: None)),
                                     live=Live(announce=uploads(lambda: None)), duration=duration,
-                                    aligner=aligner, offline=offline, answer=answer, speech=speech), {}
+                                    aligner=aligner, offline=offline, answer=answer, speech=speech,
+                                    merge_voices=merge_voices), {}
     if backend == MOSS_PRO:
         from . import mosspro
 
@@ -262,11 +282,19 @@ def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | 
 
         from .scribe_keys import KeyPool
 
-        more = (", plus a re-ask where its timestamps collapse or it returns a stretch of talk as one word "
-                "(--asr-repair off: none)" if repair != "off" else "")
+        more = (", plus a re-ask where its timestamps collapse, it returns a stretch of talk as one word, or it left "
+                "out a stretch a voice is heard in (--asr-repair off: none)" if repair != "off" else "")
         return scribe.transcribe(source, cache_root=cache_root, language=language, repair=repair,
                                  caller=KeyPool(note=more, announce=uploads(lambda: None)), duration=duration,
                                  offline=offline, answer=answer, speech=speech), {}
+    if backend == QWEN:
+        from . import qwen
+
+        announce = uploads(lambda: None)
+        caller = qwen.Caller(announce=announce, on_first=lambda: qwen.print_estimate(duration, repair))
+        fallback = qwen.Caller(model=qwen.FALLBACK_MODEL, refused=qwen.FALLBACK_REFUSED, announce=announce)
+        return qwen.transcribe(source, cache_root=cache_root, language=language, repair=repair, caller=caller,
+                               fallback=fallback, duration=duration, speech=speech), {}
     if backend == MOSS_LOCAL:
         from . import moss_local
 
@@ -279,6 +307,11 @@ def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | 
 
 #: A transcript file whose words start past the audio's end in more than this share is probably another source's.
 LATE_WORDS = 0.05
+
+
+def repairs(backend: str) -> bool:
+    """Whether `--asr-repair` does anything on `backend`: the MOSS backends keep their own re-asks."""
+    return backend not in (MOSS_PRO, MOSS_LOCAL)
 
 
 def rows_backend(value: str | None) -> str:
@@ -339,16 +372,18 @@ def rows_input(path: str | Path | None, rows: str, source: Path) -> RowsInput:
 
 def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: str | None, duration: float,
                        params: seg.SplitParams, repair: str, aligner: AlignerUse | None, gpu_tier: str | None,
-                       device: str | None, speech: SpeechSpans | None,
-                       given: RowsInput = RowsInput(),
-                       uploads: _Uploads | None = None) -> tuple[list[dict], list, dict[str, Any]]:
+                       device: str | None, speech: SpeechSpans | None, song: bool,
+                       given: RowsInput = RowsInput(), uploads: _Uploads | None = None,
+                       forced: bool = False) -> tuple[list[dict], list, dict[str, Any]]:
     """The lines and VAD built from the transcript, and what `metadata.joint_asr` records. `given`: where a word
-    backend's transcript is read from (`rows_input`)."""
+    backend's transcript is read from (`rows_input`); `forced`: the rows of `moss-diarization-aligner`, whose
+    speakers local MOSS gives."""
     try:
         transcript, route = transcribe(backend, src, cache_root=given.cache_root or cache_root, language=language,
                                        duration=duration, repair=repair, aligner=aligner, gpu_tier=gpu_tier,
-                                       device=device, speech=speech,
-                                       offline=given.offline, answer=given.answer, uploads=uploads)
+                                       device=device, speech=speech, song=song,
+                                       offline=given.offline, answer=given.answer, uploads=uploads,
+                                       merge_voices=not forced)
     except CacheMiss as error:
         if not given.offline:
             raise
@@ -358,6 +393,9 @@ def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: s
         if given.answer is None:
             raise
         raise JointAsrError(f"--asr-transcript {given.path} does not read as {backend}'s answer: {error!r}") from error
+    finally:
+        if given.cache_root:  # another task's cache, read offline: no request of this run (`stages._record_cloud_calls`)
+            take_tally(given.cache_root)
     units = [u.as_dict() for u in transcript.units()]
     if given.answer is not None:
         if not any(u["text"].strip() for u in units):  # another backend's shape reads as words with no text
@@ -367,10 +405,17 @@ def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: s
         if late > LATE_WORDS * len(units):
             print(f"Warning: {late} of the {len(units)} words in --asr-transcript {given.path} start after the "  # product output
                   f"audio's end ({duration:.0f} s): is it this source's transcript?", file=sys.stderr)
+        if backend == GEMINI_TRANSCRIBE:  # read, so whatever fails from here is not the file's shape
+            units = _gemini_file_fixed(units, transcript.log, src, duration=duration, aligner=aligner,
+                                       speech=speech, song=song)
     record: dict[str, Any] = {"backend": backend, "model": transcript.model, **route}
     # absent: off, so an `off` product is what it was before the option; the MOSS backends have no repair
-    if backend not in SEGMENT_BACKENDS and repair != "off":
+    if repairs(backend) and repair != "off":
         record["repair"] = repair
+    if not song:  # absent: on
+        record["song_rescue"] = "off"
+    elif singing.unavailable():  # the detector could not load: the gates read the mix alone
+        record["song_rescue"] = "unavailable"
     from . import sbd
 
     boundary = sbd.loaded()  # None: switched off, or it could not load (warned)
@@ -406,7 +451,7 @@ def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: s
             record["aligner_error"] = failed[0]
     else:
         segments, vad = joint_lines.word_lines(units, duration=duration, params=params, language=language,
-                                               per_turn=backend == GEMINI_35T, grid=backend == GEMINI_35T,
+                                               per_turn=backend == GEMINI_TRANSCRIBE, grid=backend == GEMINI_TRANSCRIBE,
                                                sentence_ends=sentence_ends, clauses=clauses)
         pads = {MAI2: (joint_lines.MAI2_EDGE_PAD, joint_lines.MAI2_EDGE_PAD)}
         if backend == SCRIBE:
@@ -419,9 +464,31 @@ def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: s
             vad = joint_lines.derived_vad(sorted((w for s in segments for w in s.get("words") or []),
                                                  key=lambda w: w["start"]))
             record["edge_pad"] = [start, end]
+    if backend == GEMINI_TRANSCRIBE:  # how its words were timed, as the segment backends record it
+        timed = next((e for e in reversed(transcript.log) if "timing" in e), {})
+        record.update({k: timed[k] for k in ("timing", "aligner_error") if k in timed})
     if transcript.log:
         record["log"] = transcript.log
     return segments, vad, record
+
+
+def _gemini_file_fixed(units: list[dict], log: list[dict], src: Path, *, duration: float,
+                       aligner: AlignerUse | None, speech: SpeechSpans | None, song: bool) -> list[dict]:
+    """A Gemini answer read from a file (`--asr-transcript`), repaired locally as a transcribed one is
+    (`gemini_transcribe.local_fixes`): one answer, so the stretch written twice is looked for once over it; no voice
+    merge (local MOSS gives the speakers). The entries go into `log`."""
+    from . import gemini_transcribe
+    from .mosspro import SpeechSpans
+    from .relink import VOICEPRINTS
+    from .retime import Aligner
+
+    speech = speech or SpeechSpans(src, song=song)
+    units, dropped = gemini_transcribe.repass(units)
+    align = Aligner(aligner, speech.pcm)
+    units, fixed = gemini_transcribe.local_fixes(units, total=duration, speech=speech, align=align,
+                                                 voiceprints=VOICEPRINTS, merge_voices=False)
+    log += [*dropped, *fixed, {"timing": align.timing, **({"aligner_error": align.error} if align.error else {})}]
+    return units
 
 
 def run(
@@ -433,6 +500,7 @@ def run(
     language: str | None,
     aligner: str | None = None,
     repair: str | None = None,
+    song_rescue: str | None = None,
     split_length_scale: float | None = None,
     gpu_tier: str | None = None,
     device: str | None = None,
@@ -441,12 +509,12 @@ def run(
     overlap_cue: bool | None = None,
     diar_record: str | Path | None = None,
 ) -> Path:
-    """Transcribe `source` with `backend` and write the aligned artifact to `output_path`. `aligner` and `repair`
-    are `--asr-aligner` and `--asr-repair` (None: `[asr] aligner` / `[asr] repair`); `gpu_tier` and `device` are the
-    run's (local MOSS).
-    `moss-diarization-aligner` only: `rows`, `transcript` and `overlap_cue` are `--asr-rows`, `--asr-transcript` and
-    `--asr-overlap-cue` (None: `[asr] rows` / none / `[asr] overlap_cue`); `diar_record` is where its
-    `<stem>-moss-diar.json` goes (None: not written)."""
+    """Transcribe `source` with `backend` and write the aligned artifact to `output_path`. `aligner`, `repair` and
+    `song_rescue` are `--asr-aligner`, `--asr-repair` and `--song-rescue` (None: `[asr] aligner` / `[asr] repair` /
+    `[asr] song_rescue`); `gpu_tier` and `device` are the run's (local MOSS); `overlap_cue` is `--asr-overlap-cue`
+    (None: `[asr] overlap_cue`), one person's pieces around an interjection joined (`lines.overlap_cues`).
+    `moss-diarization-aligner` only: `rows` and `transcript` are `--asr-rows` and `--asr-transcript` (None:
+    `[asr] rows` / none); `diar_record` is where its `<stem>-moss-diar.json` goes (None: not written)."""
     from ...media.ffmpeg import probe_media_duration
     from .mosspro import SpeechSpans
 
@@ -468,24 +536,30 @@ def run(
     # Decoded once, on first use: MOSS Pro's gap check and the line timing below read the same samples; the forced
     # decode's parts and voiceprints the same as its word backend's repairs. Otherwise the word backends' repairs
     # keep their own, freed when they return.
-    speech = SpeechSpans(src) if backend in SEGMENT_BACKENDS or forced else None
+    song = singing.enabled(settings.SONG_RESCUE.resolve(song_rescue))
+    speech = SpeechSpans(src, song=song) if backend in SEGMENT_BACKENDS or forced else None
     uploads = _Uploads(words_from)
     try:
         segments, vad, record = _transcribed_lines(
             words_from, src, cache_root=Path(cache_root), language=language, duration=duration, params=params,
-            repair=repair, aligner=aligner, gpu_tier=gpu_tier, device=device, speech=speech,
-            given=given, uploads=uploads)
+            repair=repair, aligner=aligner, gpu_tier=gpu_tier, device=device, speech=speech, song=song,
+            given=given, uploads=uploads, forced=forced)
     finally:
         if aligner:  # its GPU memory back before local MOSS (this task's or the next batch item's) counts it
             from .aligner import release
 
             release()
+    overlap_cue = bool(settings.ASR_OVERLAP_CUE.resolve(overlap_cue))
     if forced:
         segments, record = _diarization_aligned(
             src, segments, record, given=given, uploads=uploads, language=language, duration=duration, params=params,
-            gpu_tier=gpu_tier, device=device, speech=speech,
-            overlap_cue=bool(settings.ASR_OVERLAP_CUE.resolve(overlap_cue)),
+            gpu_tier=gpu_tier, device=device, speech=speech, overlap_cue=overlap_cue,
             diar_record=Path(diar_record) if diar_record else None)
+    else:
+        joined: list[list[int]] = []
+        if overlap_cue:
+            segments, joined = joint_lines.overlap_cues(segments, params=params)
+        record["overlap_cues"] = len(joined)
     payload = {
         "segments": segments,
         "vad_timeline": {"intervals": vad, "pause_hints": {"scorer": [], "padding": []}},
@@ -508,8 +582,11 @@ def _diarization_aligned(src: Path, lines: list[dict], rows_record: dict[str, An
                          gpu_tier: str | None, device: str | None, speech: SpeechSpans, overlap_cue: bool,
                          diar_record: Path | None) -> tuple[list[dict], dict[str, Any]]:
     """`moss-diarization-aligner`'s steps 2 and 3 over the word backend's `lines`: local MOSS's speaker for each
-    line (`moss_local.label_rows`), the lines relabelled (`lines.relabelled`) and, with `overlap_cue`, one person's
-    pieces around an interjection joined (`lines.overlap_cues`). -> (lines, `metadata.joint_asr`). `diar_record`
+    line (`moss_local.label_rows`), the lines MOSS hears two people in split (S'+, `lines.split_rows`), the lines
+    relabelled (`lines.relabelled`; both halves of a split line keep its `_row`), two shapes of an interjection's label
+    fixed (`lines.root_relabels`), a line whose voice sounds like another label of its part marked (`lines.SPEAKER_VOICE`;
+    not a split line, whose whole was scored; a relabelled one loses it) and, with `overlap_cue`, one person's pieces around an interjection
+    joined (`lines.overlap_cues`). -> (lines, `metadata.joint_asr`). `diar_record`
     gets the steps' record (`<stem>-moss-diar.json`): written when the decode is done and again with the merges;
     nothing reads it back."""
     from . import moss_local
@@ -526,10 +603,23 @@ def _diarization_aligned(src: Path, lines: list[dict], rows_record: dict[str, An
         current_reporter().warning("moss-diar-unlabelled", f"{got.unlabelled} 行没有落进任何一段，说话人记作未知",
                                    impact="这些行没有说话人")
     kept = {"rows": lines, "parts": got.parts, "voice_merges": [list(m) for m in got.merges],
-            "labels": [{"row": i, "speaker": s, "margin": m} for i, (s, m) in enumerate(zip(got.speakers, got.margins))]}
+            "labels": [{"row": i, "speaker": s, "margin": m, "part": p,
+                        **({"voice": got.voice[i]} if i in got.voice else {})}
+                       for i, (s, m, p) in enumerate(zip(got.speakers, got.margins, got.kept))]}
     _write_record(diar_record, kept)
-    out = joint_lines.relabelled([dict(line, _row=i) for i, line in enumerate(lines)], got.speakers, got.margins,
-                                 duration=duration)
+    marked = [dict(line, _row=i, **({joint_lines.SPEAKER_VOICE: {"tier": "low", "alternative": got.voice[i]}}
+                                    if i in got.voice and i not in got.splits else {}))
+              for i, line in enumerate(lines)]
+    split, speakers, margins = joint_lines.split_rows(marked, got.speakers, got.margins, got.splits)
+    splits = [[i, k, got.speakers[i], back] for i, (k, back) in sorted(got.splits.items())]
+    record["row_splits"] = len(splits)
+    out = joint_lines.relabelled(split, speakers, margins, duration=duration)
+    before = out
+    out, root, aab = joint_lines.root_relabels(before, lambda k: got.alternatives(before[k]["_row"]),
+                                               duration=duration)
+    fixes = {name: [[before[k]["_row"], before[k][joint_lines.LINE_SPEAKER], label] for k, label in sorted(done.items())]
+             for name, done in (("root_relabels", root), ("aab_relabels", aab))}
+    record.update({name: len(done) for name, done in fixes.items()})
     merges: list[list[int]] = []
     if overlap_cue:
         order = [line["_row"] for line in out]
@@ -538,7 +628,7 @@ def _diarization_aligned(src: Path, lines: list[dict], rows_record: dict[str, An
     record["overlap_cues"] = len(merges)
     for line in out:
         line.pop("_row", None)
-    _write_record(diar_record, {**kept, "overlap_cues": merges})
+    _write_record(diar_record, {**kept, "row_splits": splits, **fixes, "overlap_cues": merges})
     return out, record
 
 

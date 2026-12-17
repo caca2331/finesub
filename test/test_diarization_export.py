@@ -43,8 +43,8 @@ def test_every_line_reaches_a_track():
 def test_a_line_with_two_speakers_appears_in_both_tracks():
     subtitles = [line(0, 2, "both")]
     groups = group_by_speaker(subtitles, [on_track(0, tracks=[0, 1])])
-    assert sorted(groups) == ["speaker0", "speaker1"]
-    assert groups["speaker0"] == groups["speaker1"] == subtitles
+    assert sorted(groups) == ["s0", "s1"]
+    assert groups["s0"] == groups["s1"] == subtitles
 
 
 def test_an_unplaced_line_lands_in_the_fallback_track():
@@ -60,7 +60,7 @@ def test_a_named_speaker_names_the_track():
 
 def test_completeness_reports_the_missing_line_rather_than_just_failing():
     subtitles = [line(0, 1, "kept"), line(1, 2, "lost")]
-    groups = {"speaker0": [subtitles[0]]}
+    groups = {"s0": [subtitles[0]]}
     assert check_completeness(subtitles, groups) == [1]
 
 
@@ -73,21 +73,21 @@ def test_srt_tracks_are_independently_numbered_from_one():
     subtitles = [line(0, 1, "a"), line(1, 2, "b"), line(2, 3, "c")]
     speakers = [on_track(0), on_track(1), on_track(0)]
     rendered = render_speaker_srts(subtitles, speakers, empty_cues=False)
-    assert rendered["speaker0"].startswith("1\n")
-    assert rendered["speaker1"].startswith("1\n")
-    assert "\n2\n" in rendered["speaker0"], "the second line of that track, not of the file"
+    assert rendered["s0"].startswith("1\n")
+    assert rendered["s1"].startswith("1\n")
+    assert "\n2\n" in rendered["s0"], "the second line of that track, not of the file"
 
 
 def test_srt_text_survives_the_round_trip():
     rendered = render_speaker_srts([line(0, 1, "こんにちは")], [on_track(0)], empty_cues=False)
-    assert "こんにちは" in rendered["speaker0"]
+    assert "こんにちは" in rendered["s0"]
 
 
 @pytest.mark.parametrize("empty_cues, texts", [(False, ["a"]), (True, ["a", '""'])])
 def test_a_line_without_text_is_in_a_track_only_with_empty_cues(empty_cues, texts):
     subtitles = [line(0, 1, "a"), line(1, 2, " ")]
     rendered = render_speaker_srts(subtitles, [on_track(0), on_track(0)], empty_cues=empty_cues)
-    assert [cue.text for cue in parse_srt(rendered["speaker0"])] == texts
+    assert [cue.text for cue in parse_srt(rendered["s0"])] == texts
 
 
 def test_ass_keeps_overlapping_speech_as_two_events():
@@ -99,8 +99,28 @@ def test_ass_keeps_overlapping_speech_as_two_events():
 
 def test_ass_declares_a_style_per_speaker():
     text = render_ass([line(0, 1, "a"), line(1, 2, "b")], [on_track(0), on_track(1)])
-    assert "Style: speaker0," in text
-    assert "Style: speaker1," in text
+    assert "Style: s0," in text
+    assert "Style: s1," in text
+
+
+def test_tracks_read_as_the_product_labels_them_in_its_order():
+    subtitles = [line(0, 1, "a"), line(1, 2, "b"), line(2, 3, "c")]
+    speakers = [on_track(12), on_track(3), UNPLACED]
+    labels = {3: "s1-Ema", 12: "s2"}
+    assert list(group_by_speaker(subtitles, speakers, labels)) == ["s1-Ema", "s2", FALLBACK_TRACK]
+    styles = [row.split(",")[0] for row in render_ass(subtitles, speakers, labels).splitlines()
+              if row.startswith("Style: ")]
+    assert styles == ["Style: s1-Ema", "Style: s2", "Style: other"]
+
+
+def test_a_track_the_labels_lack_numbers_on_after_them():
+    groups = group_by_speaker([line(0, 1, "a"), line(1, 2, "b")], [on_track(1), on_track(9)], {9: "s1"})
+    assert groups == {"s1": [line(1, 2, "b")], "s2": [line(0, 1, "a")]}, "raw 1 would read s1, 9's number"
+
+
+def test_a_judges_name_keeps_no_character_a_file_name_cannot_hold():
+    (shown,) = group_by_speaker([line(0, 1, "x")], [on_track(4)], {4: "s1-A/B:C"})
+    assert shown == "s1-A／B：C"
 
 
 def test_ass_events_are_ordered_by_time_across_speakers():
@@ -145,16 +165,17 @@ def test_a_long_name_is_cut_to_fit_a_file_name():
 
 def test_names_that_would_share_a_file_get_their_own():
     subtitles = [line(0, 1, "a"), line(1, 2, "b"), line(2, 3, "c"), line(3, 4, "d"), line(4, 5, "e")]
-    speakers = [on_track(1), on_track(2, name="speaker1"), on_track(3, name="Aki"), on_track(4, name="aki"),
+    speakers = [on_track(1), on_track(2, name="S1"), on_track(3, name="Aki"), on_track(4, name="aki"),
                 on_track(5, name="other")]
     groups = group_by_speaker(subtitles + [line(5, 6, "f")], speakers + [UNPLACED])
-    assert list(groups) == ["speaker1", "speaker1-2", "Aki", "aki-2", "other-2", FALLBACK_TRACK]
+    assert list(groups) == ["s1", "Ｓ1", "Aki", "aki-2", "other-2", FALLBACK_TRACK]
     assert [lines[0]["text"] for lines in groups.values()] == ["a", "b", "c", "d", "e", "f"]
 
 
 def test_a_name_never_passes_for_a_track_or_the_fallback():
-    groups = group_by_speaker([line(0, 1, "a"), line(1, 2, "b")], [on_track(0, name="Speaker7"), on_track(1, name="other")])
-    assert list(groups) == ["Speaker7-2", "other-2"], "no track 7 and no unplaced line in this export"
+    groups = group_by_speaker([line(0, 1, "a"), line(1, 2, "b"), line(2, 3, "c")],
+                              [on_track(0, name="S7"), on_track(1, name="other"), on_track(2, name="S7-Ema")])
+    assert list(groups) == ["Ｓ7", "other-2", "Ｓ7-Ema"], "no track 7 and no unplaced line in this export"
 
 
 def test_the_same_name_written_two_ways_is_one_person():

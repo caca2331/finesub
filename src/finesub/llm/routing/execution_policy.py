@@ -315,8 +315,8 @@ def load_execution_settings() -> ExecutionSettings:
     (`lease_ttl_for`), so raising it raises how long we hold the task too and
     nothing has to be kept in sync by hand. It is *not* how long a
     conversational run waits for somebody to join: that is a fixed hang guard,
-    and the answer to "I will be back in three hours" is the two-step run in
-    docs/manual/agent.md, not a bigger number here.
+    and the answer to "I will be back in three hours" is a two-step run
+    (first `--stage raw-srt`, then `--stage final-srt`), not a bigger number here.
     """
 
     config = settings.read()

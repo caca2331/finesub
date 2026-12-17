@@ -2,7 +2,7 @@
 
 Whispered speech (ASMR, whispered reading) has no pitch; the separator, trained
 on voiced singing and talking, removes it as noise -- 20-60 dB in a 30 s
-window, where ordinary speech loses 0-1 dB (docs/bench-baselines.md 17.13,
+window, where ordinary speech loses 0-1 dB (docs/experiments/bench-baselines.md 17.13,
 17.19). Whisper then has nothing to transcribe, and the run ends with an
 almost empty subtitle and no error. The joint backends read the unseparated
 mix and do not have this failure, so the remedy is a note naming them, not a
@@ -165,6 +165,6 @@ def note_message(record: Mapping[str, Any]) -> str:
     return (
         f"人声分离把约 {minutes:.0f} 分钟的轻声人声（耳语、ASMR 一类）当噪声去掉了，"
         "这些地方几乎转不出字。这类素材请换成直接读原始混音的转写重跑："
-        "--asr moss-local（本机，RTX 30 系列或更新、8 GB 显存以上），或云端的 --asr gemini-35t / moss-pro。"
+        "--asr moss-local（本机，RTX 30 系列或更新、8 GB 显存以上），或云端的 --asr gemini-transcribe / moss-pro。"
         "同一个任务目录续跑会沿用这次的识别结果，所以先删掉任务目录或换一个 --name。"
     )

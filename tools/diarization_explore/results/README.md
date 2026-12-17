@@ -23,7 +23,7 @@
 | `dz-identity-meancentroid-20260920.json` | **身份分离重算**：簇心改用加权**均值**（原来混着轨长），姐姐咚咚同集 4/53 + 跨集 374/745 | `docs/diarization-findings.md` 第 8 节 |
 | `nemotron3-20260924.json` | **Nemotron-3-Diarization 一轮**：公开真值集 DER 与重叠精确率 / 召回（21 份，含前几轮缓存臂）、W2 / W2b 预注册编辑代价（对 DiariZen）、输入扰动、三后端单遍耗时、CPU 单份粗测、平滑阈值扫描、显存随时长，以及超过 8 人的方法台（`over8.py`：VoxConverse ≥9 人 61 份 / 魔裁 4 小时 / AliMeeting 5 份 / hina 19 / 姐姐咚咚 15）。由 `nemotron3_freeze.py` 从当时 worktree `tmp/` 的逐文件输出重算（那些输出已丢弃，重生成须先重跑推理）。⚠ 记录里的 `scripts` 摘要是对 LF 换行的文件算的，Windows 检出（autocrlf）要先把 CRLF 换回 LF 再比；`over8.py` 冻结后只加过一行注释（`bc52cfce`），所以它的摘要对不上；`recurvbx` / `enrollmerge` / `vbx-ahc0.45` 在 VoxConverse 上只有筛选子集或部分文件，看各自的 n | `docs/diarization-findings.md` 2.6 与 7、维护者本地的换默认后端计划 |
 | `nemotron3-port-20260925.jsonl` | **生产移植对 NeMo eager**（`nemotron3_port.py`，预注册）：4 份（hina-04 / hina-10 / 魔裁 01、05），每份 σ=1e-7 噪声臂与移植臂的帧级 / 链级差异，外加一份 CPU 臂；修了 bf16 前端之后那一轮（修之前 hina-10 帧级 15%，只记在 findings） | `docs/diarization-findings.md` 2.6「生产移植」 |
-| `dz-max-speakers-rerun-20260920.json` | **Q11 臂 1 的 24 份跑**（中位 +530、区间 [−37, +1353]、23/24 变差）——取代 `dz-max-speakers-20260920.json` 那份 10 份的 | 本地归档的收口计划、`docs/manual/tuning.md`、`cluster()` docstring |
+| `dz-max-speakers-rerun-20260920.json` | **Q11 臂 1 的 24 份跑**（中位 +530、区间 [−37, +1353]、23/24 变差）——取代 `dz-max-speakers-20260920.json` 那份 10 份的 | 本地归档的收口计划、`docs/manual/guide/tuning.md`、`cluster()` docstring |
 
 ⚠ **W2 / W2b 原来只写进 `tmp/`**，而它们的数被 tracked 文档引用着——正是本目录 README 这条规则要防的情况（2026-09-20 审计 §5.3）。`backend_cost.py --write` 现在写到这里。
 

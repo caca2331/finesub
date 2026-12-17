@@ -5,7 +5,7 @@ The bug being guarded against is not a wrong threshold, it is a wrong *shape*:
 majority of the same quantity, so a systematically wrong majority produces no
 contradiction and the detector never fires. Measured on a synthetic ja+en mix:
 89.7% of the Japanese labelled `en`, **zero** triggers
-(`docs/bench-baselines.md` 15.3).
+(`docs/experiments/bench-baselines.md` 15.3).
 
 So the load-bearing test here is not "does it warn when told to" but
 `test_the_case_lang_redecode_is_blind_to`: a run where every group agrees with

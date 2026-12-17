@@ -78,7 +78,7 @@ def reference(ident):
 
 def slot_maps(data, frames):
     """Per slot j: track id per 20 ms frame (-1 = unattributed), and the slot's majority purity."""
-    from finesub.speech.diarization import diarizen_assemble as da
+    from finesub.speech.diarization import chunk_assemble as da
     from finesub.speech.diarization.nemotron3_backend import STEP_SECONDS
     local, hard, centroid_of_track = data["local"], data["hard"], data["centroid_of_track"]
     chunks, per_window, slots = local.shape

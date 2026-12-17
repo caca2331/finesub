@@ -69,7 +69,7 @@ GPU_RESERVE_FLOOR_GB = 0.5
 #: lifts that ceiling.
 #:
 #: Having room is not a reason to use it. `high` runs three separator workers,
-#: and the worker sweep (`docs/separator-optimization.md` E7) puts the
+#: and the worker sweep (`docs/experiments/separator-optimization.md` E7) puts the
 #: throughput peak at *two* -- three is measurably slower. So a 16GB card
 #: getting `high` from `auto` would be handed a slower run for having a bigger
 #: card, which is the opposite of what a tier is for.
@@ -160,7 +160,7 @@ class TierSpec:
 #: actually changes (ASR is always one worker, whatever the tier).
 #:
 #: **There is no 4-separator tier.** The worker sweep on this hardware
-#: (`docs/separator-optimization.md` E7) puts the throughput peak at *two*
+#: (`docs/experiments/separator-optimization.md` E7) puts the throughput peak at *two*
 #: workers -- 3 and 4 are slower, not merely less good -- and 4 workers are
 #: reachable only on audio past 15 minutes, where the loss is largest. A tier
 #: that costs VRAM to run slower is not a tier. The 3-worker rung stays because
@@ -217,14 +217,14 @@ GPU_TIERS: tuple[TierSpec, ...] = (
 #: ASR decode batch per tier. **Derived statically, never probed**: CT2 answers
 #: a CUDA OOM with a process-level abort, so an adaptive "try a bigger batch and
 #: back off" would take the run down rather than degrade
-#: (`docs/bench-baselines.md` 10.4).
+#: (`docs/experiments/bench-baselines.md` 10.4).
 #:
 #: Every entry is 1 today, i.e. **the feature is off at every tier**. The knob,
 #: the resolver and the provenance record exist so that turning it on is one
 #: table edit plus the assembly step -- see `resolve_asr_decode_batch` for what
 #: is deliberately still missing.
 # 1 everywhere: the assembly exists (`transcribe.DecodePrefetch`) and was swept
-# on 12 products at B=4/8/16 (docs/bench-baselines.md 二十二) -- text and
+# on 12 products at B=4/8/16 (docs/experiments/bench-baselines.md 二十二) -- text and
 # timing pass the pre-registered gate at 4 and 8, but the end-to-end speedup is
 # 1.06x against the 1.15x floor (single-window groups only; multi-window groups
 # cascade), so the default stays off and the knob is an explicit opt-in.
@@ -505,7 +505,7 @@ def resolve_asr_decode_batch(
     A value above 1 makes `align_segments` prefetch the next windows in one
     batched decode (`transcribe.DecodePrefetch`, wavefront in order); the
     tier table is the default and is set from the measured break-even per
-    tier (`docs/bench-baselines.md` 第十 for the gate, 二十二 for the numbers).
+    tier (`docs/experiments/bench-baselines.md` 第十 for the gate, 二十二 for the numbers).
     The value is recorded in the artifact as provenance, never in the
     checkpoint key -- resuming with another batch size is legitimate.
 

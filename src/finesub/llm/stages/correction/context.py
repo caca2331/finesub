@@ -419,7 +419,7 @@ class CorrectionRun:
     task_update_feedback: bool
     test_profile: bool
     resume: bool
-    # Two-tier retry (docs/llm_harness_behavior.md 「重试与拼接」): repairs within one
+    # Two-tier retry (docs/llm_harness_behavior/validation-retry-and-merge.md「两档重试与单层拆窗」): repairs within one
     # session chain, then fresh-session replacements; total calls per window
     # are the product of the two (n+1) forms.
     max_retries_per_window: int

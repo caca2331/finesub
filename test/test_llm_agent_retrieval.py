@@ -339,3 +339,50 @@ def test_the_mcp_server_keeps_one_retrieval_access_for_its_process(
 
     assert server._retrieval() is server._retrieval()
     assert len(built) == 1
+
+
+def test_one_web_call_carries_every_query_or_url_as_a_ledger_call_of_its_own(tmp_path) -> None:
+    """`web_search` / `web_fetch` take a list, so a model that cannot call tools
+    in parallel still names every lookup it already has in one round. Each
+    entry is its own ledger call: budgeted on its own, refused in its place
+    while the rest still run."""
+
+    from finesub.llm.agent.agent_mcp_server import HarnessToolServer
+
+    from .test_llm_agent_tool_session import _call
+
+    runtime, _claimed = _runtime(tmp_path)  # max_queries=2
+    client = _SearchClient()
+    server = HarnessToolServer(
+        runtime,
+        assignment_id="assignment-1",
+        worker_id="worker-1",
+        session_id="s",
+        instance_id="local",
+    )
+    server._retrieval_access = AgentRetrievalAccess(
+        runtime, client=client, count_tokens=lambda text: len(text) // 4
+    )
+
+    searched = _call(server, 1, "web_search", queries=[
+        "one", {"query": "  "}, {"query": "two", "guided_query": "why"}, {"query": "three"},
+    ])
+    assert [entry.get("status") or entry.get("error") for entry in searched["results"]] == [
+        "completed", "each entry of queries needs a query", "completed", "budget_exhausted",
+    ]
+    assert [entry["query"] for entry in searched["results"]] == ["one", "", "two", "three"]
+    assert searched["results"][2]["result"]["guided_query"] == "why"
+    # The budget once, after the last entry; not repeated on each.
+    assert searched["budget"]["used"]["queries_used"] == 2
+    assert all("budget" not in entry for entry in searched["results"])
+    assert client.search_calls == 2
+
+    fetched = _call(server, 2, "web_fetch", urls=[
+        {"url": "https://attacker.test/not-shown"}, {"url": "https://example.test/finesub"},
+    ])
+    refused, page = fetched["results"]
+    assert "completed search result" in refused["error"]
+    assert page["status"] == "completed" and page["result"]["content"] == "public page"
+    assert client.fetch_calls == 1
+
+    assert _call(server, 3, "web_search", queries=[])["isError"] is True

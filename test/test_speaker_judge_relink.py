@@ -134,6 +134,19 @@ def test_the_people_section_lists_high_first_keeping_each_tier_s_order(tmp_path)
         == ["- s0 与 s2：高", "- s1 与 s2：高", "- s0 与 s1：中"]
 
 
+
+def test_the_people_section_names_only_the_tiers_the_backend_has(tmp_path):
+    stable = write_stable(tmp_path, ["A", "B"])
+    rows = rows_of(stable)
+    labels = {"A": X, "B": [0.8, 0.6, 0.0]}  # mid with a mid tier, nothing without one
+    payload = write_voices(stable, [labels[k] for k in "AB"], labels)
+    both = P.voice_lines(rows, [0, 1], payload, None, {}, {})
+    assert "只列高、中两档" in both and "比不到「中」" in both and "- s0 与 s1：中" in both
+    payload["tiers"]["mid"] = None
+    high_only = P.voice_lines(rows, [0, 1], payload, None, {}, {})
+    assert "只列「高」一档" in high_only and "中" not in high_only.replace("其中", "")
+    assert "（没有达到「高」的两条轨）" in high_only and "比不到「高」" in high_only
+
 # --- lines on earlier pieces ---------------------------------------------------------------------------------
 
 

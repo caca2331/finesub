@@ -64,7 +64,7 @@ def bounded_intra_op_threads(concurrency: int):
     This is a preventive measure against that hypothesis, not a proven fix --
     the stall was never reproduced. It is cheap and reversible: only the number
     of threads changes, never the work, and aligned output was verified
-    unchanged across thread counts (docs/wt-parallelism.md).
+    unchanged across thread counts (docs/experiments/wt-parallelism.md).
     """
 
     workers = max(1, int(concurrency))

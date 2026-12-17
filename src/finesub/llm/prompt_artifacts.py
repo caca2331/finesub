@@ -42,11 +42,12 @@ from .prepare_prompts import build_prepare_task_messages
 from .request_prompts import build_window_task_messages
 from .window_speakers import task_speakers
 from .routing.config import MAX_WINDOW_SEARCH_QUERIES
-from .research import render_research_transcript
+from .research import render_research_transcript, research_side_tracks, side_track_stretches
 from .stages.task_graph import resolve_execution_strategy, window_flow
 from .exchange_log import messages_to_text
 from .stages.correction.metadata import _window_audio_label, window_to_metadata
 from .token_budget import TokenCounter, default_token_counter, requested_output_limit
+from .side_tracks.tracks import SideTracks
 
 PREVIEW_AUDIO_LABEL = "[preview-audio.aac]"
 PREVIEW_VIDEO_PATH = Path("preview-video.mp4")
@@ -108,6 +109,8 @@ def build_prompt_artifacts(
     source_language: str = "",
     #: A single-judged task: the windows carry their speaker material and show the tracked set, as the run's do.
     tracked: bool = False,
+    #: The task's side tracks: its file, when its recorded choice uses them.
+    side_tracks: SideTracks | None = None,
 ) -> Dict[str, Any]:
     segments = load_segments_from_stable_json(stable_json)
     research_query_limit = research_search_query_limit(len(segments))
@@ -129,8 +132,12 @@ def build_prompt_artifacts(
             max_window_subtitle_tokens=max_window_subtitle_tokens,
             # the run's own envelope, or the preview shows windows the run will not cut
             limits=correction_planning_limits(profile),
+            side_tracks=side_tracks,
         )
     transcript = render_research_transcript(segments, windows)
+    # The run gives the preparation task the media tracks over the whole stretch when it is one chunk.
+    stretches = list(side_track_stretches(segments, windows).values()) if side_tracks is not None else []
+    research_tracks = research_side_tracks(side_tracks, stretches[0][0], stretches[-1][1]) if stretches else ""
     windows = [replace(window, length_scale=length_scale.value) for window in windows]
     if grouped:
         from .stages.three_pass import preview_windows
@@ -149,8 +156,9 @@ def build_prompt_artifacts(
     entries_available = index_texts_present(index_texts)
     # The preparation task also sees the installed game glossaries (`stages/prepare_task.py`); the windows' flow
     # does not (`research.knowledge_index_available`).
+    # A correct-only task gets no game glossary.
     prepare_indexes = (glossary_store.with_index(index_texts, knowledge_root)
-                       if knowledge_enabled and knowledge_indexes is None else index_texts)
+                       if knowledge_enabled and knowledge_indexes is None and not profile.correct_only else index_texts)
     prepare_readable = index_texts_present(prepare_indexes)
     # The preparation task: the dry-run must show the prompt the run sends --
     # which means its own strategy, not the window's. The production default
@@ -188,6 +196,7 @@ def build_prompt_artifacts(
             style_catalog=style_catalog,
             extra_style=extra_style,
             speakers=speakers,
+            side_tracks=research_tracks,
         )
     ]
     # None: a model still picks the style, so no block is certain yet (`_previewed_style_names`).
@@ -195,7 +204,8 @@ def build_prompt_artifacts(
         knowledge_root, style_names, correct_only=profile.correct_only)
     use_video = bool(video_path) and profile.correction_use_video
     glossary = _preview_glossary(knowledge_root, extra_info, segments, source_language, counter,
-                                 fixed=profile.continuity == "parallel") if knowledge_enabled else None
+                                 fixed=profile.continuity == "parallel"
+                                 ) if knowledge_enabled and not profile.correct_only else None
     # Plan §8, last bullet: the dry run must show the window prompt the run
     # would send -- the request-channel opening under the batched strategy,
     # the tool-session shape under agentic.
@@ -307,6 +317,7 @@ def write_prompt_artifacts(artifacts: Dict[str, Any], output_dir: str | Path) ->
             "correction_messages",
             "correction_basic_example_messages",
             "speaker_judge_messages",
+            "chat_condense_request",
         }
     }
     (output_path / "plan.json").write_text(
@@ -323,6 +334,9 @@ def write_prompt_artifacts(artifacts: Dict[str, Any], output_dir: str | Path) ->
             messages_to_text(messages),
             encoding="utf-8",
         )
+    if artifacts.get("chat_condense_request"):
+        (output_path / "chat-condense-0001.json").write_text(
+            json.dumps(artifacts["chat_condense_request"], ensure_ascii=False, indent=1), encoding="utf-8")
     for messages in artifacts.get("speaker_judge_messages") or []:
         (output_path / "speaker-judge-0001.txt").write_text(messages_to_text(messages), encoding="utf-8")
     if artifacts.get("correction_basic_example_messages"):

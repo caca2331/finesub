@@ -2,9 +2,90 @@
 
 ## [Unreleased]
 
-### Apple Silicon 本地识别
+## [0.8.0] - 2026-12-16
 
-- 源码安装的本地识别默认使用实验性 MLX refine 后端；`--device cpu` / `--gpu-tier cpu` 仍使用补丁版 CTranslate2 CPU。
+这一版的大头：显卡运行环境迁到 CUDA 13（NVIDIA 驱动须 580 或更新）；`--asr gemini-transcribe` 换成 Gemini Transcribe 1，免费额度大很多；新增云端转写后端阿里云 Qwen-Audio 3.1；`quality` 档翻译可以喂背景作品字幕与直播弹幕（旁轨）；一体转写的说话人裁判会合并被插话切开的同一个人的话；默认开启匿名用量数据（可一键关闭）；Apple Silicon 的源码安装多了实验性的 MLX 本地识别。
+
+### 升级前请注意
+
+- **NVIDIA 显卡驱动须升级至 580 或更新（切换至 CUDA 13.0）**：驱动停留在 570–579 的机器会退回 CPU，升级驱动即可（Volta 架构如 V100 / TITAN V 不再支持 GPU 识别，消费级显卡不受影响）。安装版升级后会自动重建一次运行环境，首次运行时分离器编译加速包也会重编一次（约 1–2 分钟）；源码安装请按 [从源码安装](docs/manual/guide/source-install.md) 从 `cu130` 索引重装 PyTorch 三件套，并替换为带 `cu130` 的补丁版 CTranslate2。
+- **默认开启匿名用量数据**：升级后每次运行会记下一份去敏的用量统计，下次运行时在后台发送（不含字幕与转写文本、文件名、路径、网址和 key）。不想发送的，升级后先运行 `finesub telemetry off`（源码运行用 `python -m finesub.telemetry off`），或设环境变量 `FINESUB_NO_TELEMETRY=1`；收什么、怎么查看见下面「新增功能」的第一条。
+- **`--asr gemini-35t` 改名为 `--asr gemini-transcribe`（短名 `gemini` 不变），底下的模型换成 Gemini Transcribe 1**：`config.toml` 的 `[asr] backend` / `rows` 或没跑完的 `--resume-batch` 队列里写着 `gemini-35t` 的，会报未知后端，改成新名字即可。用旧模型转过的任务目录不再续跑，开工就报错：删掉 `-aligned.json`、`-stable.json` 及其下游产物重跑（会重新调用新模型、花当天的请求数；旧的云端缓存不再读）。
+- **说话人轨的名字改了**：`-annotated.csv` 的 `spk` 列与 `--speaker-tracks` 的分轨文件、ASS 样式改为每份产物从 `s1` 起按出场先后编号（分轨文件由 `<名字>-speakers-speaker4.srt` 改为 `<名字>-speakers-s1.srt`）；一体转写任务开了说话人裁判时，裁判认出是谁的轨写成 `s1-名字`。按旧文件名或旧编号读这些产物的脚本要跟着改，`-diar.json` 等内部文件里的编号不变、与新编号对不上。详见 [说话人分离](docs/manual/guide/diarization.md#读懂-spk-列)。
+- **`finesub knowledge-update` 写入知识库需显式加 `--apply`**：现在与其他知识库维护命令统一为三步流（不加参数预览 → `--execute` 出建议不写库 → `--execute --apply` 才写入），移除了旧参数 `--no-apply`。主命令的 `--knowledge update` 不受影响。
+- **Antigravity（agy）最低版本要求 1.5.20**：请先运行 `agy update`；旧版本留下的侧栏项目可用 `finesub agent-clean --all-domains` 清理。
+- **研究用的说话人分离后端 `diarizen` 与 `sortformer` 已删除**：`--diarize-backend` 只剩默认的 `nemotron3`、不再出现在帮助与手册里，写另外两个会报错；用它们生成过的 `-diar.json` 照常续用。
+- **Apple Silicon 的源码安装，本地识别默认改走 MLX**：只认默认的 `large-v3-turbo` 或 MLX 格式的模型，`--model large-v3` 这类 CTranslate2 模型会在开工前报错；要继续用它们，加 `--device cpu`（走补丁版 CTranslate2 CPU）。见下面「Apple Silicon 本地识别（实验）」。
+- **`-diar.json` 不再记每条轨的试听片段（`hints.samples`）**：生产流程里没有环节读它；已有文件里的这一项会被忽略。
+- **日语微调模型 `TransWithAI/whisper-ja-1.5B-ct2` 不再登记在模型清单里**：仍可用 `--model` 指定，但和 `large-v3` 等其他非默认模型一样由 faster-whisper 直接下载，不走镜像加速与校验。
+
+### 新增功能
+
+- **匿名用量数据（默认开启，可一键关闭）**：每次运行后记录所用模型、开关、各步耗时、token 用量、字幕长短分布与失败类别等数字和名称，下次运行时在后台发送，用来改进项目与校准用量估算；不收字幕与转写文本、文件名、路径、网址和 key。`finesub telemetry show` 查看待发内容，`finesub telemetry off`、`config.toml` 的 `[telemetry] enabled = false` 或环境变量 `FINESUB_NO_TELEMETRY=1` / `DO_NOT_TRACK=1` 关闭。详见 [匿名用量数据](docs/manual/guide/telemetry.md)。
+- **背景媒体字幕与直播弹幕（旁轨）**：在 `quality` 档翻译任务中，可通过 `--side-track` 喂入同步观看的作品字幕（含 AOR 消声对齐后的字幕）与直播弹幕，辅助区分背景作品台词、核准专名与理解观众梗，并支持按风格隐藏背景作品台词。用 `finesub side-tracks add` 把字幕或弹幕文件打包成旁轨文件，再用 `--side-track` 交给任务；录音里听得到作品声音的轨（`audio` 为 `present` / `partial`）要配说话人裁判（`--diarize judge-text` / `judge-audio`，`quality` 档默认就开），写了 `--diarize off` 或 `acoustics` 时开工前报错。弹幕会在开工前自动去刷屏并按分钟浓缩（方式用 `--chat-condense` 选，默认 `auto`），模型表同步新增三种 Decisions 接口。详见 [背景媒体与直播弹幕](docs/manual/guide/side-tracks.md)。
+- **新增云端转写后端：阿里云 Qwen-Audio 3.1（`--asr qwen-asr` / `qwen`）**：在 `.env` 配阿里云百炼（北京地域）的 `QWEN_ASR` 即可使用，按 2026-11 单价估算约 0.11 元/音频小时，在日语对照样本上行时间准确度处于第一梯队；支持长音频切窗、自动补漏转与混语误译段自动重转。详见 [转写后端选择](docs/manual/guide/asr-backends.md)。
+- **一体转写支持补回漏掉的歌**：云端转写与本地 MOSS 遇到 10 秒以上空档时，会启用轻量唱歌检测模型（首次下载约 2.4 MB）识别歌声并尝试单独补转，`scribe` 也同步接入了空档补转；会带来少量额外转写耗时与费用，不需要补歌可加 `--song-rescue off` 关闭。详见 [命令行选项与配置全表](docs/manual/reference/cli-options.md#识别侧常用选项) 与 [docs/joint-asr.md](docs/joint-asr.md#退化的修补)。
+- **Gemini 转写可在免费额度用完后改用付费 Key（默认关）**：`config.toml` 写 `[asr] gemini_transcribe_paid = true` 后，`--asr gemini-transcribe` 在 `GEMINI_FREE` 当天用完时接着用 `GEMINI_PAID` 的 Key 转写，开始计费时打一行提示；付费 Key 的预付额度用完（HTTP 402）时停用这把、充值后当天重跑即可。只配了 `GEMINI_PAID` 时打开它也能转写。详见 [转写后端选择](docs/manual/guide/asr-backends.md#gemini-transcribe-1gemini-transcribe)。
+- **安装版拉取游戏专名列表自动安装日语读音库**：运行 `finesub knowledge glossary fetch <游戏>` 后会自动安装 `kb-phonetic` 附加包（下载约 105 MB，独立存放不受环境重建影响），让安装版日语纠错也能按读音匹配易错专名；未联网装不上时名单照常可用，联网后重跑原命令即可补装。详见 [知识库与翻译风格](docs/manual/guide/knowledge.md#游戏专名列表)。
+- **安装版新增知识库只读报告命令**：支持直接运行 `finesub knowledge report`（`--subject` / `--rev` / `--min-exposures`），离线查看词条命中与风格遵守统计。
+
+### 优化与改进
+
+#### 转写
+
+- **`--asr gemini-transcribe` 换成 Gemini Transcribe 1，额度大很多**：免费档每个 Google Cloud 项目每天 300 次请求（约 32 音频小时，以前每把 Key 25 次、约 2.7 小时）；在对照素材上字准略好、说话人分得更清，专名认出率中 / 日 / 英 68% / 46% / 71%。本机还会不花额度地修几处：去掉模型偶尔写了两遍的一段与混进正文的 `spk:`、把被挤成一瞬的句子挪回原位、按话轮重定每个字的时间（`--asr-aligner`，默认开，有卡每音频小时约多 2 分钟，无卡约 7 分钟，第一次用时下载约 1.8 GB 对齐模型）、按声纹把各窗里同一个人的轨并起来（第一次用时下载约 26 MB 声纹模型）；`--asr-repair off` 也照做。详见 [转写后端与说话人分离细节](docs/manual/reference/asr-and-diarization.md#云端转写限速402-与缓存规则)。
+- **批处理里 `--asr gemini-transcribe` 的强制对齐与人声分离、本机 Whisper、说话人分离轮流使用显卡**：Gemini 每份都对齐全部话轮，混合批里与这些步骤同时占卡会成为常态，显存紧张的卡上可能让整个进程中止；现在它等其他显卡步骤下卡再上，用完即卸。代价是混合批里转写会多等一会儿，且每次对齐多约 2 秒载入模型（一份任务通常只对齐几次）；没有显卡时不受影响。
+- **`--asr mai2` 升级至微软 MAI-Transcribe-2.5**：价格不变（限时优惠 0.10 美元/时至 2026-12-31），日语多人节目与游戏配音的说话人区分明显提升，已缓存的 MAI-2 续跑结果继续复用。见 [转写后端选择](docs/manual/guide/asr-backends.md)。
+- **一体转写也把被插话切开的句子合成一条字幕**：`--asr mai2`、`scribe` 等一体转写现在与 `moss-diarization-aligner` 一样（`--asr-overlap-cue`，默认开，`--no-asr-overlap-cue` 关掉），同一个人的一句话被别人短短插一句切开时合成一条，插话单独一条、与它同时显示。
+- **重叠 cue 合出的字幕最多 28 字**：一体转写把同一个人被插话隔开的几段合成一条字幕时，合出来的加权字数上限从分句的 36 收到 28（照样跟着 `--split-length-scale`），更长的保持拆开，免得一条字幕太长不好跟、到 LLM 阶段又难拆。日语电话上合出的字幕约少三成。
+- **`moss-diarization-aligner` 拆开两个人粘成的一行**：云端那家把两个人的话写进同一行时，本地 MOSS 在换人处听出另一个人就拆成两行，后一行给那个人（`-raw.srt` 就看得到，没有开关）。日语多人节目上，读者判为两人粘连的行拆对约六成，单人行被误拆每小时约 3 行。对齐那一步会慢一些。
+- **`moss-diarization-aligner` 的插话行更常归对人**：云端那家读「甲 乙 甲」、本地 MOSS 把中间的短插话也归给甲时，插话改成 MOSS 的次选；云端读「甲 甲 乙」、MOSS 把中间一行归给乙时，改回甲。日语多人节目上，这两类行里读者认得出是谁的，改前对 77 行、改后对 519 行（共 694 行）。
+- **MOSS 与 Qwen 的 Silero 定时段尾不再早收 0.1 秒**：按 Silero 定时且语音一直说到段尾的片段（不含强制对齐超长段）保留原段尾。
+
+#### 说话人裁判
+
+- **一体转写任务的说话人裁判会合并被插话隔开的同一个人的两行**：开了说话人裁判、走三个 pass 的一体转写任务（`quality` 档默认如此），第一步裁判在改正说话人时，还会把被别人一句插话隔开的同一个人的前后两行合成一条（从前一行开始显示到后一行结束，插话照旧单独显示），并可把转写时按重叠规则自动合成一条的字幕在接缝处拆回、重新判右半条是谁说的。只影响纠错及之后的产物，`-raw.srt` 不变。升级前已判过的裁判窗续跑时照旧沿用、不做这一步（会提示一次），已出成品后再补判的窗也不做；少数原先合拆过的窗要重判时，会提示成品与重建的分轨可能对不上，要一致就删成品 `.srt` 与 `-translated.srt` 再重跑（手动删 `-speaker-judge.json` 重判时同理，见 [完整重跑清理表](docs/manual/reference/rerun-and-batch.md#完整重跑清理表)）。详见 [转写后端与说话人分离细节](docs/manual/reference/asr-and-diarization.md#三个-pass)。
+- **说话人裁判不再预设转写模型更常把一个人拆到几条轨**：云端转写与本地 MOSS 任务的裁判 prompt 改为并列几种常见的说话人错误（一个人拆到几条轨、几个人并进一条轨、个别行挂错），由裁判按凭据自己判断是哪一种；原来的前提对 `moss-diarization-aligner` 这类多把两个人并成一条轨的后端不成立。已判过、行没变的窗口续跑照常复用。
+- **`--asr moss-diarization-aligner` 的说话人裁判新增声纹置信标**：1 秒以上、声音明显更像同一段里另一个人的字幕行，会向裁判标出并提示更像谁，裁判结合台词决定改不改；在测试素材上，这些行约七成原本挂错，带标后裁判改对的明显变多（目前只在一个裁判模型上验证过）。只对开了说话人裁判的 `--asr moss-diarization-aligner` 任务生效，不用设置；已判的窗口续跑照旧复用，已转完的任务要删掉 `-aligned.json` 及下游重跑才有标。见 [转写后端与说话人分离细节](docs/manual/reference/asr-and-diarization.md#进阶组合moss-diarization-aligner-与---asr-transcript)。
+- **理顺云端说话人裁判的声音相似度说明**：对只分「高」一档相似度的转写后端（MOSS 两家、`moss-diarization-aligner`、`scribe`），裁判提示不再提不存在的「中」档，几处说法与实际的连轨、并轨判法对齐。已判的窗口续跑照旧复用。
+- **云端任务的说话人裁判规则更精简**：认人规则的提示文字缩短约四分之一，「名字只认当面被叫到的那几行」放到最前；读数与原规则持平，续跑的旧任务照常复用已判的单元。
+
+#### LLM 纠错与本机 Agent
+
+- **兼容 agy 用户全局 hook 且不再塞满侧栏**：用户自定义了全局 hook 时不再阻断调用（仅提醒一次），并修复了未装系统 Python 时只读边界 hook 失效、导致 agy 1.5.25+ 放行越界读文件的问题；agy 会话也统一归入内置 CLI Project，不再为每个任务注册新项目。感谢 [@Ricori](https://github.com/Ricori) 报告（[#23](https://github.com/caca2331/finesub/issues/23)）。
+- **无可用模型时报错直接说明本地 Agent 被跳过的原因**：报错末尾附带 `[agent CLIs refused: ...]`，图形前端也能直接看到真实原因（如 agy hook 校验失败）。感谢 [@Ricori](https://github.com/Ricori) 报告（[#23](https://github.com/caca2331/finesub/issues/23)）。
+- **本机 Agent 交互体验提升**：Codex 与 CodeBuddy 未按工具提交答案时改为接着原对话追问（会在客户端目录下留存会话记录，清理见 [用本机 AI 订阅跑](docs/manual/guide/agent.md#排查查额度与清理现场)）；纠错窗口与说话人裁判只错个别行时改为补丁修复，不再整窗重写。
+- **联网检索会话自动注入当前日期**：纠错、准备任务、`knowledge verify`、共享审核与中文定名核查等联网会话现在附带本机当天日期，便于判断时效信息；同时关闭 Codex 自带的环境块以提升跨窗缓存命中率。
+- **自动适配 OpenAI 官方推理模型**：自定义 `openai_compat` 接入 o 系列 / GPT-5 等模型时，遇到 `max_tokens` 被拒自动切换为 `max_completion_tokens` 重发并记住。
+- **Claude Code 与 agy 的 Sonnet 思考档上调一级**：原本用 `medium` 的调用（`quality` 与 `intermediate` 的纠错、说话人裁判等）改用 `high`（此前 `medium` 下多数窗口不触发思考），`efficiency` 由 `low` 改为 `medium`；agy 的 Sonnet 做准备任务与知识更新时同样上调。单窗耗时与输出 token 会明显增加。
+- **`--llm-video` 另配视频时保留输入音频**：模型现在听到的是被转写的那份音轨（如消声后的纯净录音），而非原视频自带音轨。
+
+#### 其他
+
+- **批处理与后处理提示更清晰**：URL 批处理只下到音频却开了 `--llm-media video` 时改为下载后立刻报错；识别尾部时间晚于音频末尾而被压短的字幕行现在会打印告警并标出条号。
+- **用户手册重排成三级**：「快速上手 / 使用指南 / 参考」，选项表与续跑、清理规则这类细节集中在 [参考](docs/manual/reference/index.md)；旧版本报错里与外部帖子里指向手册旧路径的链接会失效，请从 [手册首页](docs/manual/index.md) 重新找。手册与示例也发布成了可全文搜索的文档站：<https://caca2331.github.io/finesub/>。
+
+### 问题修复
+
+- **识别中途中断后重跑，又能从断点接着转了**：0.7.0 起每次重跑都从头识别，长素材中断一次要重花全部识别时间；现在照旧从上次存下的进度接着转。升级前就中断了的任务接不上旧进度，要再从头转一次。
+- **MOSS Pro 补空档的那次调用出错时不再让整个任务失败**：比如额度用完，或日语素材里的英文歌两次都被答成英文；现在放弃这一处空档、打一行告警，其余照常完成。同一处还改了：唱得快的副歌复读不再被当成死循环删掉，只删快过人能说的。
+- **两处处理建议改对了**：任务报告遇到 Gemini File 403 时，现在建议直接重跑同一条命令（媒体会重新上传，已完成的窗口照用，不用删产物）；`side-tracks-media-suspect` 告警补上「已出成品时还要删成品 `.srt` 与 `-translated.srt`」，否则续跑不会重判。
+- **批量 manifest 行可以写 `"name"` 了**：以前写了会以 `unknown manifest keys` 让整批起不来；现在和单个任务的 `--name` 一样，产物落在 `out/<名字>/`。同一行别和 `"output"` 一起写。
+- **新装机下载 FFmpeg 不再因上游换小版本而 404**：0.7.3 把钉着的版本换成 9.1 止血，这一版改为动态获取当前 9.x 构建并校验官方 sha256，上游再换小版本也不受影响；已装过内置 FFmpeg 的机器升级后会重下一次（约 200 MB）并自动清理旧版，其余托管工具换版时也会一并清理旧版。
+- **修复 Windows 分离器编译加速因并发冲突被永久禁用**：改为按进程隔离临时解压目录并自动清理残留，且禁用标记 14 天后自动失效重试。
+- **修复 `FINESUB_PYPI_INDEX=""` 不一致问题**：设为空值时，安装版运行环境与 `kb-phonetic` 现在也会统一走官方 PyPI 源（设为具体地址时仍只换安装脚本入口，运行环境照旧）。
+- **修复 `gemini-transcribe` 补长空档发送过快断连**：改为按 3 倍实时流式发送，并丢弃对齐严重失真的空档插字（受限于模型自身行为，长段漏转仍常只补回开头几句）。
+- **修复 Claude `reasoning_extraction` 拒答处理**：遇到该类拒答不再徒劳去掉检索资料重试，而是直接切到组内下一个模型并告警。
+- **修复中文只纠错任务误带日语游戏专名表**：中文素材不再注入面向日译中的游戏专名列表。
+- **一体转写切行时不再拆开带变音的拉丁词、邮箱与网址**：`café` 这类词、`name@example.com` 与链接保持完整。
+- **修复本地 MOSS 运行时多余的 PyTorch `UserWarning`**：复制 Silero 模型时关闭梯度记录，输出更干净。
+
+### Apple Silicon 本地识别（实验）
+
+源码安装在 Apple Silicon 上时，本地识别默认走实验性的 MLX refine 后端，只认默认的 `large-v3-turbo` 或 MLX 格式的模型；
+`--device cpu` / `--gpu-tier cpu` 改走补丁版 CTranslate2 CPU。其余 torch 阶段仍在 CPU 上，`--gpu-tier auto` 落 `standard` 档。`--model` 写了 MLX 读不了的模型时在开工前（下载之前）报错。
+
+这一节来自外部贡献者 [@chichengjerry](https://github.com/chichengjerry) 的 [PR #15](https://github.com/caca2331/finesub/pull/15)。感谢！
 
 ## [0.7.3] - 2026-12-05
 
@@ -19,7 +100,7 @@
 ### 升级前要看的
 
 - **托管安装升级到这一版会重建一次运行环境**：`[asr]` 与 `[cloud]` 多了日语切词的 `nagisa`（连带 `dynet38`），运行时的锁变了。第一次用到新功能时还会下载：MOSS 两家的行用的分句模型约 1.1 GB（与 MAI2、35t、Scribe 共用，用过就不再下）；有 GPU 时 MOSS 长段重对切点用的 Whisper 约 1.6 GB（本机转写用的同一个）；没有 GPU 时 `--asr-aligner auto` 在 CPU 上对齐用的对齐模型约 1.8 GB。
-- **从源码运行的**：拉下新代码后按原来的装法重装一次依赖（`[asr]`、Windows 上 AMD / Intel 卡的 `[asr-win-rocm]` / `[asr-win-xpu]`，只用云端转写的 `[cloud]`；之后补丁版 CTranslate2 怎么确认见 [`docs/manual/repo-install.md`](docs/manual/repo-install.md)）；不重装时，MOSS 两家的日语任务到分行那一步会因为缺 `nagisa` 报错（`moss-pro` 那时已经调过 API）。
+- **从源码运行的**：拉下新代码后按原来的装法重装一次依赖（`[asr]`、Windows 上 AMD / Intel 卡的 `[asr-win-rocm]` / `[asr-win-xpu]`，只用云端转写的 `[cloud]`；之后补丁版 CTranslate2 怎么确认见 [`docs/manual/guide/source-install.md`](docs/manual/guide/source-install.md)）；不重装时，MOSS 两家的日语任务到分行那一步会因为缺 `nagisa` 报错（`moss-pro` 那时已经调过 API）。
 - **删掉与改名的**：`--asr-speaker-merge` 与 `config.toml` 的 `[asr] speaker_merge` 删了（还写着的只提示一行没人读的键）；target `local-agy-gemini-4-argon` 与额度池 `AGY_ARGON` 删了，写了的改成 `local-agy-gemini-4-neon` 与 `AGY_GEMINI`（target 旧名启动报错；自己 catalog 里的 `AGY_ARGON` 不报错，但会被当成单独一份额度、记账分开）；`model_catalog.toml` 的 `knowledge_csv_tokens` 改名 `knowledge_chunk_tokens`，旧键加载时报错。
 - **默认行为变了的**：只出 `raw-srt`、不开说话人裁判的一体转写任务，长素材上同一个人会拆在几条轨上；`--asr moss-local` 长过 10 分钟的源一律分段转；中文只纠错默认读知识库（`--knowledge none` 关掉）；agy 的 Gemini 那份额度用完时，出厂 agy 组里的 Gemini 成员一起停（以前 Argon 单独一份额度，还能接着跑）；Claude Code 跑文字任务时，会在你自己的 Claude Code 会话记录里留下这些对话（见下面「本机 agent 把答案写成正文、没有提交时也能交付」）。
 - **产物格式**：窗口记录与说话人裁判、校对 sidecar 里记重答的键 `thinking` 改名 `redo`；一体转写开了裁判的任务多了 `-joint-voices.json`（别删，见下面「一体转写的任务：说话人裁判把同一个人的几条轨并成一条，认人靠一张接力的人物表」），`moss-diarization-aligner` 的任务多了可删的 `<名字>-moss-diar.json`；`-speaker-judge.json` 一体转写任务的窗口多了 `writes` 与 `people`；`rendered/` 与 `knowledge show` 的术语行末尾多了核查进度的注释。
@@ -38,7 +119,7 @@
 
 补转回来的话（MAI2、Scribe 重问，35t 的 Live 与 `quota` 重问，MOSS Pro 与本地 MOSS 补问空档）只按声纹配说话人。补回的那个人总共说话不到约 5 s、声音太少认不准时记成 `unknown`（MOSS 两家以前把这样的人当成新的人，`c1:` 开头），开了说话人裁判时由裁判按台词把认得出的行挪给对的人；说得更多的照旧按声纹并回已有的人。35t 的 Live 补回的多半很短（量过的 178 处里 166 处有声不到 5 s），所以这些字基本都不再配说话人。本地 MOSS 补转时一并重转的前后文里，说话少、声纹认不准的那些，只要是原来那句话，就保留原来的说话人。Scribe 粘成一个词重问回来的人，声音够约 5 s 又配不上已有的人时记成新的人（`c1:` 开头）。
 
-0.7.1 加的 `--asr-speaker-merge`（`config.toml` 的 `[asr] speaker_merge`）删掉了：MAI2 的标签常混着几个人，按声纹合并并错的太多，交给裁判；`config.toml` 里还写着这一项的，运行时提示一行没人读的键，删掉即可。见 [`docs/manual/asr-backend-choice.md`](docs/manual/asr-backend-choice.md)「说话人」。
+0.7.1 加的 `--asr-speaker-merge`（`config.toml` 的 `[asr] speaker_merge`）删掉了：MAI2 的标签常混着几个人，按声纹合并并错的太多，交给裁判；`config.toml` 里还写着这一项的，运行时提示一行没人读的键，删掉即可。见 [`docs/manual/reference/asr-and-diarization.md`](docs/manual/reference/asr-and-diarization.md)「进阶组合：`moss-diarization-aligner`」。
 
 ### 一体转写的任务：说话人裁判把同一个人的几条轨并成一条，认人靠一张接力的人物表
 
@@ -46,7 +127,7 @@
 
 认人靠裁判在窗口之间传的一张人物表：起点是候选人物与准备任务给他们写的认人描述，每个窗口凭台词记下哪条轨是谁（被叫到的名字、自我介绍）、哪两条轨是同一个人，交给下一个窗口核对、接着认；表只在窗口按顺序判（`--llm-continuity serial`，默认）时往下传，并行时每个窗口只看到候选人物。转写模型把先后两个人挂在同一条轨上时，裁判可以从换人的那一行起切开，切下的部分在 `spk` 列里是一条新编号的轨。每个窗口记下了什么写在 `-speaker-judge.json` 那个窗口的 `writes` 与 `people` 里。准备任务给每个说话人写的 `note` 也改成了不超过 80 字的认人描述（所有列说话人的任务都是）。
 
-已经开始的任务续跑时，按旧版 prompt 判完的窗不重判、也不参与合并。见 [`docs/manual/diarization.md`](docs/manual/diarization.md)「一体转写的任务」。
+已经开始的任务续跑时，按旧版 prompt 判完的窗不重判、也不参与合并。见 [`docs/manual/reference/asr-and-diarization.md`](docs/manual/reference/asr-and-diarization.md)「三个 pass」。
 
 ### 本地 MOSS 补转漏掉的话：上下文更足，片头不再整段错开
 
@@ -99,7 +180,7 @@
 
 ### 中文素材只纠错时读知识库
 
-中文素材只纠错的任务以前不碰知识库；现在 `--knowledge read`（默认）下照常读：库里每条术语的中文定名和条目的档案会给到模型，帮着把专名写对，词条里讲译法与口吻的句子不给。没对着中文资料核实过的定名只当作机器的猜测（见下一条）。不做翻译任务那种知识更新（`--refined-srt` 不用，提示一行）；`--knowledge update` 时写库只做下一条的中文定名核查。不想读就写 `--knowledge none`。这之前开始、还没做完的中文任务续跑时，剩下的部分会读库。见 [`docs/manual/chinese.md`](docs/manual/chinese.md)。
+中文素材只纠错的任务以前不碰知识库；现在 `--knowledge read`（默认）下照常读：库里每条术语的中文定名和条目的档案会给到模型，帮着把专名写对，词条里讲译法与口吻的句子不给。没对着中文资料核实过的定名只当作机器的猜测（见下一条）。不做翻译任务那种知识更新（`--refined-srt` 不用，提示一行）；`--knowledge update` 时写库只做下一条的中文定名核查。不想读就写 `--knowledge none`。这之前开始、还没做完的中文任务续跑时，剩下的部分会读库。见 [`docs/manual/guide/chinese.md`](docs/manual/guide/chinese.md)。
 
 ### 中文定名的核查
 
@@ -107,11 +188,11 @@
 
 带 `--knowledge update` 的任务把这些搜索交给写库那一步：它开头先核这次用到的定名，搜到的写法与出处当线索，AI 联网对着中文资料核，也看原文与描述，有错就改库（已经核实过的定名，纠错在搜索里碰到另一个有出处的写法时也送来再核；改的是定名、原文、描述里错的那几列；你自己写过或 `ack` 过的行只列出来、不改；纠错自己推出来、哪里都找不到出处的原文写法不登记成误听，也不拿来当原文那一列或别名的写法）；一次任务用到多少就核多少，分批跑，结果列在任务报告里。查不到的按「以后可能有官方名」与「只出自直播本身」分开，前者隔 30–180 天再核，这期间纠错不再专门去搜它。模型自己联网时搜索出错、什么都没读到的行这次不算查过，下次用到再核。一条定名被两次核查各自印证、隔至少 7 天才算核实；改过的定名从头再核。`rendered/` 与 `knowledge show` 在每条术语行末尾注明核查进度（`<!-- 已核 -->`、`<!-- 未核，印证 1 次 -->` 这类，改文件时留着删掉都不影响）。
 
-`finesub knowledge verify` 的术语行也由这种核查来核，用来补上没被任务用到的行（原来的整行核查只剩没核过的事实句；`--apply` 和 `finesub knowledge-update --execute` 一样，先收进你在 `rendered/` 里改过的内容）。已经跑完的任务加 `--knowledge update` 重跑、或单跑 `finesub knowledge-update --execute`，不核任何名字。模型不能自己联网搜时（例如免费 Gemini），由 FineSub 用你配的搜索服务（Exa、Tavily 等）替它搜；两样都没有时这一步跳过，打一行 `Note:`。精修字幕回喂时留住了的定名也算核过一次。见 [`docs/manual/knowledge.md`「中文定名怎么被核实」](docs/manual/knowledge.md#中文定名怎么被核实)。
+`finesub knowledge verify` 的术语行也由这种核查来核，用来补上没被任务用到的行（原来的整行核查只剩没核过的事实句；`--apply` 和 `finesub knowledge-update --execute` 一样，先收进你在 `rendered/` 里改过的内容）。已经跑完的任务加 `--knowledge update` 重跑、或单跑 `finesub knowledge-update --execute`，不核任何名字。模型不能自己联网搜时（例如免费 Gemini），由 FineSub 用你配的搜索服务（Exa、Tavily 等）替它搜；两样都没有时这一步跳过，打一行 `Note:`。精修字幕回喂时留住了的定名也算核过一次。见 [`docs/manual/reference/knowledge-and-sidetracks.md`「`rendered/` 精确行文法」](docs/manual/reference/knowledge-and-sidetracks.md#rendered-精确行文法)。
 
 ### 知识更新按随窗口走的全部材料分块；catalog 的 `knowledge_csv_tokens` 改名
 
-知识更新以前只数窗口的 CSV，合计超过 100k token 才分块；现在数这几窗随着走的全部材料（CSV 加反馈与上下文切片），上限 110k，整块放不进模型的输入上限时再切小。按模型设这道上限的 catalog 键从 `knowledge_csv_tokens` 改名 `knowledge_chunk_tokens`：自己的 `model_catalog.toml` 里还写着旧键的，加载时报错并提示新键名，改个名就行。见 [`docs/manual/custom-models.md`「三个质量上限」](docs/manual/custom-models.md#三个质量上限)。
+知识更新以前只数窗口的 CSV，合计超过 100k token 才分块；现在数这几窗随着走的全部材料（CSV 加反馈与上下文切片），上限 110k，整块放不进模型的输入上限时再切小。按模型设这道上限的 catalog 键从 `knowledge_csv_tokens` 改名 `knowledge_chunk_tokens`：自己的 `model_catalog.toml` 里还写着旧键的，加载时报错并提示新键名，改个名就行。见 [`docs/manual/reference/routing-and-custom-models.md`「常用配置键速查」](docs/manual/reference/routing-and-custom-models.md#常用配置键速查)。
 
 ### 三个 pass 的第二步几乎不合并时，整窗重做一次
 
@@ -126,11 +207,11 @@
 
 ### 校对之后的字幕不再出现孤零零的「=」
 
-三个 pass 的第三步（校对，`quality` 档默认开）只改了译文的行，模型有时把纠错文写成「=」，这个「=」会原样进 `-corrected.srt` 与 `-annotated.csv`，之后的知识更新还可能把「原文 → =」当一条听错收进知识库。现在没改的那格写「=」是允许的写法，写回时换回这一行原来的文字；以前答好、续跑时照用的校对回答里的「=」也一并换回；已经产出的字幕里有「=」的，删掉那个任务的 `-translated.srt` 与最终 `.srt` 再用原命令跑一次，成品按存着的回答重写，不再花额度。已经写进知识库的这类听错不会自动删，改法见使用手册 `docs/manual/knowledge.md`「改内容的四条路」。
+三个 pass 的第三步（校对，`quality` 档默认开）只改了译文的行，模型有时把纠错文写成「=」，这个「=」会原样进 `-corrected.srt` 与 `-annotated.csv`，之后的知识更新还可能把「原文 → =」当一条听错收进知识库。现在没改的那格写「=」是允许的写法，写回时换回这一行原来的文字；以前答好、续跑时照用的校对回答里的「=」也一并换回；已经产出的字幕里有「=」的，删掉那个任务的 `-translated.srt` 与最终 `.srt` 再用原命令跑一次，成品按存着的回答重写，不再花额度。已经写进知识库的这类听错不会自动删，改法见使用手册 `docs/manual/guide/knowledge.md`「修改与维护知识库的四条路」。
 
 ### 游戏专名列表：加了崩坏：星穹铁道与绝区零，原神换成新的一份
 
-`finesub knowledge glossary fetch` 现在取得到原神、崩坏：星穹铁道与绝区零三份名单（`星穹铁道`、`ZZZ` 这样的别名也认）。三份里列出的名字，发布前都按游戏自己的文本表核对过日中英的写法；不常用的名字留在文件里但不用。每窗附的常驻名单也收了读音短、模型多半不认得的老角色（原神的 ドリー、リサ，绝区零的 カリン 等）。0.7.1 取回的原神名单是旧格式，这个版本读不了：选中它的任务会告警、不用它跑，再取一次就换成新的。见 [`docs/manual/knowledge.md`](docs/manual/knowledge.md)「游戏专名列表」。
+`finesub knowledge glossary fetch` 现在取得到原神、崩坏：星穹铁道与绝区零三份名单（`星穹铁道`、`ZZZ` 这样的别名也认）。三份里列出的名字，发布前都按游戏自己的文本表核对过日中英的写法；不常用的名字留在文件里但不用。每窗附的常驻名单也收了读音短、模型多半不认得的老角色（原神的 ドリー、リサ，绝区零的 カリン 等）。0.7.1 取回的原神名单是旧格式，这个版本读不了：选中它的任务会告警、不用它跑，再取一次就换成新的。见 [`docs/manual/guide/knowledge.md`](docs/manual/guide/knowledge.md)「游戏专名列表」。
 
 ### agy 的出厂模型组里 Gemini 4 Argon 换成 Gemini 4 Neon
 
@@ -140,7 +221,7 @@ agy 的 Pro 订阅上 Gemini 4 Argon 原来单独一份额度，现在并进了 
 
 ### 本机 agent 把答案写成正文、没有提交时也能交付
 
-本机 agent（Claude Code、CodeBuddy 等）有时把整份答案写在最后的回复里、没有调用提交工具；以前这次调用会重开一次会话，还不交就失败，这一窗或这一步没有结果。现在先把那段回复按提交时的检查判一次：过了就当作这次的答案，并打一条 `Warning:` 说明答案是从回复里收的。没过时再问它一次，告诉它答案要用提交工具交、附上没过的原因：Claude Code 接着原来那段对话问，它前面读过的材料和推理都还在；别的 agent 另开一次会话，开场带上它上次的回复。为此 Claude Code 跑文字任务时会在它自己的会话记录里留下这些对话（见 [`docs/manual/agent.md`「8. FineSub 创建的会话」](docs/manual/agent.md#8-finesub-创建的会话)）。
+本机 agent（Claude Code、CodeBuddy 等）有时把整份答案写在最后的回复里、没有调用提交工具；以前这次调用会重开一次会话，还不交就失败，这一窗或这一步没有结果。现在先把那段回复按提交时的检查判一次：过了就当作这次的答案，并打一条 `Warning:` 说明答案是从回复里收的。没过时再问它一次，告诉它答案要用提交工具交、附上没过的原因：Claude Code 接着原来那段对话问，它前面读过的材料和推理都还在；别的 agent 另开一次会话，开场带上它上次的回复。为此 Claude Code 跑文字任务时会在它自己的会话记录里留下这些对话（见 [`docs/manual/guide/agent.md`「排查、查额度与清理现场」](docs/manual/guide/agent.md#排查查额度与清理现场)）。
 
 ### agy 跑的会话读不到长回复的情形少了
 
@@ -167,13 +248,13 @@ agy 的 Pro 订阅上 Gemini 4 Argon 原来单独一份额度，现在并进了 
 
 ### 新的云端转写后端：ElevenLabs Scribe（`--asr scribe`）
 
-`--asr scribe` 把原始混音交给 ElevenLabs Scribe v3 转写（`.env` 里的 `ELEVENLABS` key，可配最多 3 把、从前往后用、付费的放最后；约 0.20 美元 / 音频小时）。key 开了 User: Read 权限时，本机上传前查余额，剩的不够就换下一把、用完的记到刷新时间，开工前那行说明用哪把 key、免费档还剩多少。日语节目上字准与 MAI2 分不出、专名漏写更少，多人节目上说话人比 MAI2、35t 分得好（不如 MOSS Pro）；电话这类音质差的录音明显不如 MAI2。本机在它给的字上重新分句（与 35t 共用约 1.1 GB 的分句模型）、行首提前 0.17 秒，并修掉它回答里的几处毛病（标点的时间把一个词拉过停顿、「听不清」的括号占位）。它偶尔把一段话的时间挤坏，或把一大段话（见过 16 分钟的）粘成一个词交回来：粘住的一段本机先按它自带的逐字时间拆开分行；`--asr-repair on`（默认）时这两种都只把那一段再转一次，粘住的一段由此拿回说话人，`off` 或重转失败时那一段的说话人全记成同一个人，并打一条告警。见 [`docs/manual/asr-backend-choice.md`](docs/manual/asr-backend-choice.md)。
+`--asr scribe` 把原始混音交给 ElevenLabs Scribe v3 转写（`.env` 里的 `ELEVENLABS` key，可配最多 3 把、从前往后用、付费的放最后；约 0.20 美元 / 音频小时）。key 开了 User: Read 权限时，本机上传前查余额，剩的不够就换下一把、用完的记到刷新时间，开工前那行说明用哪把 key、免费档还剩多少。日语节目上字准与 MAI2 分不出、专名漏写更少，多人节目上说话人比 MAI2、35t 分得好（不如 MOSS Pro）；电话这类音质差的录音明显不如 MAI2。本机在它给的字上重新分句（与 35t 共用约 1.1 GB 的分句模型）、行首提前 0.17 秒，并修掉它回答里的几处毛病（标点的时间把一个词拉过停顿、「听不清」的括号占位）。它偶尔把一段话的时间挤坏，或把一大段话（见过 16 分钟的）粘成一个词交回来：粘住的一段本机先按它自带的逐字时间拆开分行；`--asr-repair on`（默认）时这两种都只把那一段再转一次，粘住的一段由此拿回说话人，`off` 或重转失败时那一段的说话人全记成同一个人，并打一条告警。见 [`docs/manual/guide/asr-backends.md`](docs/manual/guide/asr-backends.md)。
 
 ### MAI2 可以经 Vercel AI Gateway 转写
 
 `--asr mai2` 多了第三条路：`.env` 里配 `FINESUB_KEY_VERCEL_STT`（Vercel AI Gateway 的 key）就走 Vercel，与 OpenRouter、Azure 同价，词级时间与说话人照旧。Vercel 每 30 天送 5 美元免费额度（按 2026 年的优惠价约 50 音频小时），要绑付款方式，而且买过一次 Credits 就不再送。
 几条路都配时按 Vercel、OpenRouter、Azure 的顺序用第一条，所以同时配了 OpenRouter 的，加上这把 key 之后改走 Vercel；换路线时已缓存的回答照样读回、不重新计费（窗长见下一条）。
-注册与建 key 的步骤见 [`docs/manual/asr-backend-choice.md`「用 Vercel 的每月免费额度转 MAI2」](docs/manual/asr-backend-choice.md#用-vercel-的每月免费额度转-mai2)。
+注册与建 key 的步骤见 [`docs/manual/guide/asr-backends.md`「微软 MAI2（推荐走 Vercel 免费额度）」](docs/manual/guide/asr-backends.md#微软-mai2推荐走-vercel-免费额度)。
 
 ### MAI2 三条路一窗都是 119 分钟
 
@@ -185,7 +266,7 @@ agy 的 Pro 订阅上 Gemini 4 Argon 原来单独一份额度，现在并进了 
 
 ### MAI2 可以按声纹合并说话人标签
 
-新选项 `--asr-speaker-merge auto|on|off`（`config.toml` 的 `[asr] speaker_merge`）：`on` 时把 MAI2 里同一个人被拆开的说话人标签按声纹合并，门槛比 MOSS 严。默认 `auto` 不合并。MOSS 两家照旧总是合并。见 [`docs/manual/asr-backend-choice.md`](docs/manual/asr-backend-choice.md)「说话人」。
+新选项 `--asr-speaker-merge auto|on|off`（`config.toml` 的 `[asr] speaker_merge`）：`on` 时把 MAI2 里同一个人被拆开的说话人标签按声纹合并，门槛比 MOSS 严。默认 `auto` 不合并。MOSS 两家照旧总是合并。见 [`docs/manual/reference/asr-and-diarization.md`](docs/manual/reference/asr-and-diarization.md)「进阶组合：`moss-diarization-aligner`」。
 
 ### 一体转写的中文行不再偏长
 
@@ -195,7 +276,7 @@ agy 的 Pro 订阅上 Gemini 4 Argon 原来单独一份额度，现在并进了 
 
 ### 本地 MOSS 默认用强制对齐给长段对时间
 
-`--asr-aligner` 从开关改成 `auto | on | off`，默认 `auto`：`--asr moss-local` 的超长段改用本机的强制对齐模型（Qwen3-ForcedAligner）对时间，以前要写 `--asr-aligner`。`moss-pro` 与 `gemini-35t` 照旧默认用 Silero，要对齐写 `--asr-aligner on`。长段里切行处的时间更准；落在长段里的切点约一成换了位置。见 [`docs/manual/asr-backend-choice.md`](docs/manual/asr-backend-choice.md)「重的本地计算」。
+`--asr-aligner` 从开关改成 `auto | on | off`，默认 `auto`：`--asr moss-local` 的超长段改用本机的强制对齐模型（Qwen3-ForcedAligner）对时间，以前要写 `--asr-aligner`。`moss-pro` 与 `gemini-35t` 照旧默认用 Silero，要对齐写 `--asr-aligner on`。长段里切行处的时间更准；落在长段里的切点约一成换了位置。见 [`docs/manual/reference/asr-and-diarization.md`](docs/manual/reference/asr-and-diarization.md)「补漏转、强制对齐与换后端续跑」。
 
 - 对齐模型的输出改用「有序」解码：每个词至少 80 ms、边界不倒退。以前的解码留下许多零长的词，靠两条规则把整段退回 Silero，而这两条在英语上常把对齐得好的段退了回去；现在不再退回，段内时间在每份量过的材料上持平或更准。
 - 对齐模型（约 1.8 GB，第一次用时下载）现在钉版本、按地区走镜像或官方源、下完校验。下不了或加载失败时这一份退回 Silero 定时并打 `Warning:`，任务不再失败。
@@ -218,11 +299,11 @@ agy 的 Pro 订阅上 Gemini 4 Argon 原来单独一份额度，现在并进了 
 
 ### `finesub quota`：查看、提前放回因额度被搁置的 key
 
-被搁置的 key 都由 `finesub quota` 列出来，`finesub quota thaw <名字>`（或 `--all`）提前放回，用在充值、换档、额度恢复了或者确认是误判之后：Gemini 某个模型当天用完的 key、停用 2 小时的本机 agent 额度、停用 24 小时的搜索 key、冻结到刷新时间的 ElevenLabs key、35t 与 MOSS Pro 当天记成用完的 key。放回在别的正在运行的 FineSub 里也立即生效（以前 Gemini 与 agent 的停用记在进程里，别处清掉了也会被写回去）。MOSS Pro 当天记下的用量不清。升级后，此前已经记下的 Gemini 当天用完、agent 停用与搜索 key 停用不再算数，要再碰上一次才重新停用。见 [`docs/manual/env.md`](docs/manual/env.md)「额度与解冻」。
+被搁置的 key 都由 `finesub quota` 列出来，`finesub quota thaw <名字>`（或 `--all`）提前放回，用在充值、换档、额度恢复了或者确认是误判之后：Gemini 某个模型当天用完的 key、停用 2 小时的本机 agent 额度、停用 24 小时的搜索 key、冻结到刷新时间的 ElevenLabs key、35t 与 MOSS Pro 当天记成用完的 key。放回在别的正在运行的 FineSub 里也立即生效（以前 Gemini 与 agent 的停用记在进程里，别处清掉了也会被写回去）。MOSS Pro 当天记下的用量不清。升级后，此前已经记下的 Gemini 当天用完、agent 停用与搜索 key 停用不再算数，要再碰上一次才重新停用。见 [`docs/manual/guide/env.md`](docs/manual/guide/env.md)「额度冷却与手动解冻」。
 
 ### 耳语、ASMR 素材提示换后端
 
-默认的本机 Whisper 路线上，人声分离会把耳语当噪声去掉，字幕几乎是空的、却不报错。现在分离器去掉了大段轻声人声时，识别阶段打一行 `Note:`，建议换成直接读原始混音的 `--asr moss-local`（或云端的 `gemini-35t` / `moss-pro`）重跑；字幕照常产出，什么也不改。判定很严：要整份里大部分 30 秒窗都被清空、原始混音本身很轻，再由第二模型（`--qwen-verify`）确认原始混音里有话，普通素材上不多花时间；关掉 `--qwen-verify` 时不判定。见 [`docs/manual/asr-backend-choice.md`](docs/manual/asr-backend-choice.md)「怎么选、怎么接」。
+默认的本机 Whisper 路线上，人声分离会把耳语当噪声去掉，字幕几乎是空的、却不报错。现在分离器去掉了大段轻声人声时，识别阶段打一行 `Note:`，建议换成直接读原始混音的 `--asr moss-local`（或云端的 `gemini-35t` / `moss-pro`）重跑；字幕照常产出，什么也不改。判定很严：要整份里大部分 30 秒窗都被清空、原始混音本身很轻，再由第二模型（`--qwen-verify`）确认原始混音里有话，普通素材上不多花时间；关掉 `--qwen-verify` 时不判定。见 [`docs/manual/guide/asr-backends.md`](docs/manual/guide/asr-backends.md)「一张表帮你选」。
 
 - 运行日志与终端多了一种 `Note:` 行：没出错、但可能值得换个做法的建议。`--log-level quiet` 不显示它。
 
@@ -236,7 +317,7 @@ Whisper 的句首词常把前面没转出来的填充词或短应答吞进自己
 Qwen 裁判上卡；识别留在 CPU（CTranslate2 没有 Intel GPU 后端，告警会说明原因），`--qwen-verify` 的尾段二次校验随识别
 留在 CPU（「CPU-float32 对 GPU-bf16」这一对还没量过，见 `docs/asr-align.md`「待标定」），`--diarize` 与
 `--asr-aligner` 的强制对齐也在 CPU 上跑并各自告警。分离器在 Intel 卡上不用编译加速。`--device` 多了 `xpu`，
-装法见[仓库安装](docs/manual/repo-install.md)「Intel 显卡」。`[asr-win-xpu]` 与 `[asr]` 同一条 torch 线（2.11.0），
+装法见[仓库安装](docs/manual/guide/source-install.md)「其他平台：Linux、AMD、Intel、macOS」。`[asr-win-xpu]` 与 `[asr]` 同一条 torch 线（2.11.0），
 只差 `+xpu` 后缀与去掉 Windows 的 `triton-windows`；用 `[asr]` 装会把 XPU 轮子换成 PyPI 的 CUDA 版，卡就用不上了。
 ⚠ 这个组合要 **Python 3.12**，因为补丁版 CTranslate2 只有 cp312 的 Windows 轮子（XPU 的 torch 轮子本身另有
 cp313/cp314）；`auto` 档位在 Intel 上封顶 `standard`（显式 `--gpu-tier` 不受限）。还没有任何验收记录，等级是实验。
@@ -262,7 +343,7 @@ cp313/cp314）；`auto` 档位在 Intel 上封顶 `standard`（显式 `--gpu-tie
 
 ### `intermediate` 开说话人裁判时只走一步纠错
 
-`--llm-difficulty intermediate` 加 `--diarize judge-text` 或 `judge-audio` 不再走三个 pass：每个纠错窗口在同一次调用里纠错翻译、顺带判每行是谁说的，不另跑裁判，结果照旧写进 `-speaker-judge.json`、`spk` 列与分轨导出，成品出来后不另校对（见[一步纠错兼认人](docs/manual/diarization.md#一步纠错兼认人)）。量过的样本（纯文本输入）上挂对的行比声学层多、与三个 pass 持平，连同下一条默认开着的窗内校对，花费比 `quality`（含成品后的校对）低约两成（在 Claude Opus 上量的，窗内校对读到前缀缓存时）。认人听不听音频跟 `--llm-media` 走：`judge-audio` 配 `--llm-media text` 时按纯文本认人，提示一行；`intermediate` 的 `judge-audio` 不再拆行、补字、插行（这些留在 `quality`）。中文素材（只纠错）也一样，同一次调用里纠错、润色兼认人；量过的中文素材上认人不如三个 pass，开跑时提示一行，要更稳用 `--llm-difficulty quality`。每个窗口的回答先列出哪条轨是谁，改到别的轨的行在 note 里写一句凭据，`-speaker-judge.json` 里也就有了 `names` 与理由（`why`），按顺序跑时下一个窗口能看到上一个窗口认出的名字。`quality` 档与一体转写的任务照旧三个 pass。
+`--llm-difficulty intermediate` 加 `--diarize judge-text` 或 `judge-audio` 不再走三个 pass：每个纠错窗口在同一次调用里纠错翻译、顺带判每行是谁说的，不另跑裁判，结果照旧写进 `-speaker-judge.json`、`spk` 列与分轨导出，成品出来后不另校对（见[一步纠错兼认人](docs/manual/reference/asr-and-diarization.md#三个-pass)）。量过的样本（纯文本输入）上挂对的行比声学层多、与三个 pass 持平，连同下一条默认开着的窗内校对，花费比 `quality`（含成品后的校对）低约两成（在 Claude Opus 上量的，窗内校对读到前缀缓存时）。认人听不听音频跟 `--llm-media` 走：`judge-audio` 配 `--llm-media text` 时按纯文本认人，提示一行；`intermediate` 的 `judge-audio` 不再拆行、补字、插行（这些留在 `quality`）。中文素材（只纠错）也一样，同一次调用里纠错、润色兼认人；量过的中文素材上认人不如三个 pass，开跑时提示一行，要更稳用 `--llm-difficulty quality`。每个窗口的回答先列出哪条轨是谁，改到别的轨的行在 note 里写一句凭据，`-speaker-judge.json` 里也就有了 `names` 与理由（`why`），按顺序跑时下一个窗口能看到上一个窗口认出的名字。`quality` 档与一体转写的任务照旧三个 pass。
 
 - 某一窗的说话人重答用完仍不对时，这一窗的字幕照收，没答对的行保留原有的标签，提示一行；任务跑完后不再单独补判。
 - 任务报告（`task-report.md`）的「Speaker Judge」一节照旧有，开头注明是纠错窗口认的人，另列弃权的行数与说话人没答对就收下的窗数。
@@ -271,22 +352,22 @@ cp313/cp314）；`auto` 档位在 Intel 上封顶 `standard`（显式 `--gpu-tie
 
 ### 窗内校对：`--llm-proofread-inline`
 
-新开关：每个纠错窗口交卷之前，让同一个模型在同一段对话里把这一窗当成品再校对一遍，只改文字（以补丁交；改不成、或改完译文像是错开了一行，就保留原来那份，不会让窗口失败）。`auto` 在 `intermediate` 做（这一档默认的运行因此多一轮校对），`quality` 不做（它的 `auto` 已有成品后的校对），要用写 `on`；只用于一步纠错（出厂的 `quality` / `intermediate` 单元格，含上一条的一步纠错兼认人），三个 pass、中文只纠错的任务与 `efficiency` 不做，提示一行。与成品出来后另开一次的 `--llm-proofread` 互不影响，可以同开。单独跑纠错模块时是 `--proofread-inline`。见[调参「LLM 这一侧」](docs/manual/tuning.md#llm-这一侧)。
+新开关：每个纠错窗口交卷之前，让同一个模型在同一段对话里把这一窗当成品再校对一遍，只改文字（以补丁交；改不成、或改完译文像是错开了一行，就保留原来那份，不会让窗口失败）。`auto` 在 `intermediate` 做（这一档默认的运行因此多一轮校对），`quality` 不做（它的 `auto` 已有成品后的校对），要用写 `on`；只用于一步纠错（出厂的 `quality` / `intermediate` 单元格，含上一条的一步纠错兼认人），三个 pass、中文只纠错的任务与 `efficiency` 不做，提示一行。与成品出来后另开一次的 `--llm-proofread` 互不影响，可以同开。单独跑纠错模块时是 `--proofread-inline`。见[命令行选项与配置全表「LLM 侧常用选项」](docs/manual/reference/cli-options.md#llm-侧常用选项)。
 
 ### 说话人裁判默认改成纯文本
 
 `--llm-difficulty quality` 跑到 LLM 阶段、没写 `--diarize` 时，说话人裁判默认用 `judge-text`，不再跟着 `--llm-media` 用 `judge-audio`：
 带音频的裁判在量过的素材上不比纯文本好，有时更差。纠错照旧听音频。手动开 `judge-audio` 时提示一行。
 `--llm-difficulty intermediate` 开了说话人裁判、纠错又带音频时，这一步纠错兼认人是边听边认的，也提示一行；要纠错带音频、认人用纯文本，改用 `quality` 加 `--diarize judge-text`。
-已经开始的任务续跑照它当时定下的档走。见 [`docs/manual/diarization.md`](docs/manual/diarization.md)「怎么开」。
+已经开始的任务续跑照它当时定下的档走。见 [`docs/manual/guide/diarization.md`](docs/manual/guide/diarization.md)「怎么开」。
 
 ### LLM 纠错查出两三行的小错位
 
-纠错的整窗错位校验改成：连着跑偏的行里有两行挪开同样的距离就送回修复，原来要连续 5 行。真实回答里多抓到的都是两三行错一行、原来漏过去的（例如一份中文讲座里约 7 行整体错一行）。几处错位各送回各的那段，中间对的行不再一起重做。同一段话在窗里说了两次、模型照另一次改对的行不算错位。续跑时，已提交的窗口里若有这种小错位会重做这一窗。见 `docs/llm_harness_behavior.md`「重试与拼接」。
+纠错的整窗错位校验改成：连着跑偏的行里有两行挪开同样的距离就送回修复，原来要连续 5 行。真实回答里多抓到的都是两三行错一行、原来漏过去的（例如一份中文讲座里约 7 行整体错一行）。几处错位各送回各的那段，中间对的行不再一起重做。同一段话在窗里说了两次、模型照另一次改对的行不算错位。续跑时，已提交的窗口里若有这种小错位会重做这一窗。见 `docs/llm_harness_behavior/validation-retry-and-merge.md`「内容错位与占位答案检测」。
 
 ### LLM 纠错对译文错开的一段告警
 
-纠错回答里纠错原文每行都对、译文却整体错开一两行（译文翻的是相邻行的话）时，现在告警 `correction-translation-shift`，写出是哪一段源；这一窗照收，不送回重做。中文只纠错没有译文，不查。见 `docs/llm_harness_behavior.md`「重试与拼接」。
+纠错回答里纠错原文每行都对、译文却整体错开一两行（译文翻的是相邻行的话）时，现在告警 `correction-translation-shift`，写出是哪一段源；这一窗照收，不送回重做。中文只纠错没有译文，不查。见 `docs/llm_harness_behavior/validation-retry-and-merge.md`「内容错位与占位答案检测」。
 
 ### Gemini 4 Hydrogen 进出厂模型组（免费 API），agy 上也能点名
 
@@ -319,7 +400,7 @@ FineSub 只能在开场请模型把它们放在一边。现在 agy 与 CodeBuddy
 
 Codex 用 ChatGPT 账号时，运行一次 `finesub agent-codex-login`（从源码运行的，在仓库根运行 `python -m finesub.llm.agent.codex_login`），给 FineSub 单独登录：这份登录存在 FineSub 自己的目录里（从源码运行是仓库根下的 `.agent-codex-home`，安装版在 `user-data` 下），
 和你自己 `~/.codex` 的登录互不影响；`--status` 查看、`--logout` 退出。不登录也照常能跑，只是调用仍从你自己的 Codex 目录发出、带着你的个人规则，每次运行提醒一次。
-`finesub agent-ping` 的 Codex 行会写明这次用的是哪个目录。见 [`docs/manual/agent.md`](docs/manual/agent.md)「Codex 用 ChatGPT 账号时，给 FineSub 单独登录一次」。
+`finesub agent-ping` 的 Codex 行会写明这次用的是哪个目录。见 [`docs/manual/guide/agent.md`](docs/manual/guide/agent.md)「Codex 单独登录」。
 
 连带的变化：
 
@@ -341,7 +422,7 @@ Codex CLI 0.164.0 起默认开的 `incremental_tools` 让不带任何工具的�
 
 出厂的 CodeBuddy 行换成 `hy4flash-free`（混元 4 Flash 的限时免费线，活动到 2026-12-01）与它的付费版 `hy4flash`（积分 x0.03），
 加上原有的 `deepseek-v4.1-flash`。`hy3` 行删掉：厂商已把 `hy3` 改成 `hy4flash-free` 的别名。`glm-5.3-flash` 行删掉；经 CodeBuddy 的 `deepseek-v4-pro` 行也删掉（全面不如 Flash；经 dsh 的那行不变）。
-免费线当天的额度用完，照旧由 CLI 切到付费的 `hy4flash` 跑完这次会话、提示一次（关法同前，见 [`docs/manual/agent.md`](docs/manual/agent.md)「4.2 CodeBuddy：模型清单跟着账号走」）。
+免费线当天的额度用完，照旧由 CLI 切到付费的 `hy4flash` 跑完这次会话、提示一次（关法同前，见 [`docs/manual/guide/agent.md`](docs/manual/guide/agent.md)「3. 使用 CodeBuddy」）。
 `codebuddy-basic` 组改成 `hy4flash-free` → `hy4flash` → `deepseek-v4.1-flash`，`codebuddy-capable` 组只剩 `deepseek-v4.1-flash`
 （混元 4 Flash 能力判为「低」，不进 capable）。手册推荐绑的那一行改成 `deepseek-v4.1-flash`。
 自己的 `model_catalog.toml` 或预设里写着 `local-codebuddy-hy3`、`local-codebuddy-glm-5_3-flash`、`local-codebuddy-deepseek-v4-pro` 的，改成新名字。
@@ -356,7 +437,7 @@ dsh 0.2.2 起 FineSub 用的 `headless` 配置不再读 dsh 网页界面存的 k
 思考档改由 FineSub 写在 dsh 的模型选择上：你在 dsh 配置里给 `llm-deepseek` 设的端点或 key 名不再被 FineSub 的思考档冲掉。
 FineSub 也关掉了 dsh 每次调用另发一次、只为给会话起标题的模型请求。
 第一次运行时，正在进行的任务里还没提交的 dsh 调用会重跑一次（调用关掉的插件变了）；已提交的窗口照用。
-见 [`docs/manual/agent.md`](docs/manual/agent.md)「4.1 dsh(DeepSeek Harness)：只能按窗口跑」。
+见 [`docs/manual/guide/agent.md`](docs/manual/guide/agent.md)「哪些工具能用，各有什么特点」。
 
 ### 接在 dsh 上的自己的网关也按模型目录发思考档；全局思考档不再盖过 `thinking = false`
 
@@ -365,11 +446,11 @@ dsh 只收模型声明过的档（`reasoningEfforts`）；没声明时这次调�
 想一直用 dsh 里的设置，把那一行写成 `thinking = false`。
 另外修了一处：`[llm].local_agent_reasoning_effort` 设了值时，本机 agent 会把它发给写了 `thinking = false` 的模型，
 与文档相反；现在这些模型不再收到。
-见 [`docs/manual/agent.md`](docs/manual/agent.md)「4.1 dsh(DeepSeek Harness)：只能按窗口跑」。
+见 [`docs/manual/guide/agent.md`](docs/manual/guide/agent.md)「哪些工具能用，各有什么特点」。
 
 ### agy 上的 Gemini 换成 Gemini 4 Hydrogen
 
-出厂的 agy 模型组（`agy-hybrid`、`agy`、`agy-fast` 三个预设用的那几组）里，agy 的 Gemini 3.8 Flash 换成 agy 的 Gemini 4 Hydrogen（`local-agy-gemini-4-hydrogen`），Gemini 4 Argon 照旧排在它后面当替补；`agy`、`agy-fast` 两个预设跑测试时钉的 target 也换成它。两者定位、价格相同；在 agy 上做同样的纠错，Hydrogen 的思考约是 3.8 的四分之一到一半、跑得快 2–6 倍，读者判质量分不出高低。想继续用 3.8 Flash 就点名 `--llm-model local-agy-gemini-3_8-flash`。见 [`docs/manual/model-routing.md`「agent 的两个出厂预设：`agy-hybrid` 与 `agy`」](docs/manual/model-routing.md#agent-的两个出厂预设agy-hybrid-与-agy)。
+出厂的 agy 模型组（`agy-hybrid`、`agy`、`agy-fast` 三个预设用的那几组）里，agy 的 Gemini 3.8 Flash 换成 agy 的 Gemini 4 Hydrogen（`local-agy-gemini-4-hydrogen`），Gemini 4 Argon 照旧排在它后面当替补；`agy`、`agy-fast` 两个预设跑测试时钉的 target 也换成它。两者定位、价格相同；在 agy 上做同样的纠错，Hydrogen 的思考约是 3.8 的四分之一到一半、跑得快 2–6 倍，读者判质量分不出高低。想继续用 3.8 Flash 就点名 `--llm-model local-agy-gemini-3_8-flash`。见 [`docs/manual/guide/model-routing.md`「出厂五个预设怎么选」](docs/manual/guide/model-routing.md#出厂五个预设怎么选)。
 
 ### agy 1.5.7 下带媒体与读文件的调用恢复
 
@@ -377,7 +458,7 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 
 ### 游戏专名列表
 
-讲游戏的日语录音，最难的是角色、地名的官方译名和被听偏的名字。现在可以下载一款游戏的官方日 / 中 / 英专名表：`finesub knowledge glossary fetch <游戏>`。`--extra-info` 写到游戏名、或准备任务从内容认出这款游戏时选中它，每个纠错窗口会附上近两年的核心名字里模型多半不认得的那些、这一集反复出现的名字，以及本窗原样写出或读音相近的名字；不选中时 prompt 与以前逐字相同。读音相近只对日语素材，要装 `kb-phonetic` extra。名单只读，知识更新、`rendered/` 与共享都碰不到它。见 [`docs/manual/knowledge.md`](docs/manual/knowledge.md)「游戏专名列表」。
+讲游戏的日语录音，最难的是角色、地名的官方译名和被听偏的名字。现在可以下载一款游戏的官方日 / 中 / 英专名表：`finesub knowledge glossary fetch <游戏>`。`--extra-info` 写到游戏名、或准备任务从内容认出这款游戏时选中它，每个纠错窗口会附上近两年的核心名字里模型多半不认得的那些、这一集反复出现的名字，以及本窗原样写出或读音相近的名字；不选中时 prompt 与以前逐字相同。读音相近只对日语素材，要装 `kb-phonetic` extra。名单只读，知识更新、`rendered/` 与共享都碰不到它。见 [`docs/manual/guide/knowledge.md`](docs/manual/guide/knowledge.md)「游戏专名列表」。
 
 ### 知识更新的原文与成品放进同一行
 
@@ -389,11 +470,11 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 
 ### 稳定化阶段不再因 Qwen 报 `No available kernel` 整个退出
 
-人声分离开了多个实例、又没有用上 AOTI 编译包时（例如显存够、又没有能编 AOTI 的 C++ 工具链的 NVIDIA 机器，素材 5 分钟以上），分离器的注意力每次调用都改进程级的开关，几个线程交错进出后，进程留在只开一个 backend 的状态；之后同一进程里 Qwen 校验的注意力找不到能用的 kernel，报 `RuntimeError: No available kernel`，任务在 stable 这一步退出。现在分离器的注意力直接调 backend 的算子，不再碰进程级开关。走 JIT 加速时分离结果逐位不变；不加速（eager）的 NVIDIA / AMD 机器上注意力的 backend 换成了 JIT 用的那一组，人声有噪音级的差异（SI-SDR 约 74 dB）。另外，补坍缩行、补空档与行内补漏在 Qwen 加载之后推理时运行出错（缺 kernel、显存不足）时，`auto` 与加载失败一样跳过这一步补救、打一行 `Warning:`，任务继续；`on` 仍然报错。见 [`docs/manual/tuning.md`](docs/manual/tuning.md) 识别侧旋钮表的 `--squeeze-repair`。感谢 [@tuzibuqiahuluobo](https://github.com/tuzibuqiahuluobo) 报告（[#19](https://github.com/caca2331/finesub/issues/19)）。
+人声分离开了多个实例、又没有用上 AOTI 编译包时（例如显存够、又没有能编 AOTI 的 C++ 工具链的 NVIDIA 机器，素材 5 分钟以上），分离器的注意力每次调用都改进程级的开关，几个线程交错进出后，进程留在只开一个 backend 的状态；之后同一进程里 Qwen 校验的注意力找不到能用的 kernel，报 `RuntimeError: No available kernel`，任务在 stable 这一步退出。现在分离器的注意力直接调 backend 的算子，不再碰进程级开关。走 JIT 加速时分离结果逐位不变；不加速（eager）的 NVIDIA / AMD 机器上注意力的 backend 换成了 JIT 用的那一组，人声有噪音级的差异（SI-SDR 约 74 dB）。另外，补坍缩行、补空档与行内补漏在 Qwen 加载之后推理时运行出错（缺 kernel、显存不足）时，`auto` 与加载失败一样跳过这一步补救、打一行 `Warning:`，任务继续；`on` 仍然报错。见 [`docs/manual/guide/tuning.md`](docs/manual/guide/tuning.md) 识别侧旋钮表的 `--squeeze-repair`。感谢 [@tuzibuqiahuluobo](https://github.com/tuzibuqiahuluobo) 报告（[#19](https://github.com/caca2331/finesub/issues/19)）。
 
 ### 链接任务保留视频时，纯文本与音频的纠错不再报 `--llm-video only applies…`
 
-输入是链接、默认一并下载视频时，`--llm-media text` 或 `audio` 的任务一进 LLM 阶段就报 `ValueError: --llm-video only applies when a media switch is video`（单个任务与批处理都会）。下载的视频现在只是这个任务的源文件：`--llm-media video` 时照旧给模型看画面，`text` / `audio` 时不给，与本地视频输入一样。`--no-download-video` 加 `--llm-media video` 又不给 `--llm-video` 时，单个任务仍按原样报错（见 [`docs/manual/tuning.md`](docs/manual/tuning.md)「输入与下载」）。感谢 [@tuzibuqiahuluobo](https://github.com/tuzibuqiahuluobo) 报告（[#18](https://github.com/caca2331/finesub/issues/18)）。
+输入是链接、默认一并下载视频时，`--llm-media text` 或 `audio` 的任务一进 LLM 阶段就报 `ValueError: --llm-video only applies when a media switch is video`（单个任务与批处理都会）。下载的视频现在只是这个任务的源文件：`--llm-media video` 时照旧给模型看画面，`text` / `audio` 时不给，与本地视频输入一样。`--no-download-video` 加 `--llm-media video` 又不给 `--llm-video` 时，单个任务仍按原样报错（见 [`docs/manual/guide/tuning.md`](docs/manual/guide/tuning.md)「输入下载与运行环境」）。感谢 [@tuzibuqiahuluobo](https://github.com/tuzibuqiahuluobo) 报告（[#18](https://github.com/caca2331/finesub/issues/18)）。
 
 ### 带 BOM 的 SRT 能读了
 
@@ -407,7 +488,7 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 
 ### 文档
 
-- 一体转写的手册改名为[转写后端](docs/manual/asr-backend-choice.md)（原 `docs/manual/joint-asr.md`）；对照表加了本机参考耗时（60 分钟音频），`gemini-35t` 的免费额度改成每把 key 每天 25 次、按两成请求白费估约 2.7 音频小时。
+- 一体转写的手册改名为[转写后端](docs/manual/guide/asr-backends.md)（原 `docs/manual/joint-asr.md`）；对照表加了本机参考耗时（60 分钟音频），`gemini-35t` 的免费额度改成每把 key 每天 25 次、按两成请求白费估约 2.7 音频小时。
 
 ## [0.7.0] - 2026-11-09
 
@@ -448,7 +529,7 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 ### 一体转写：`--asr mai2 | moss-pro | gemini-35t | moss-local`
 
 转写可以交给一个「一体」模型：它直接转写原始混音，一次给出带时间与说话人的整份转写，不跑人声分离、Whisper、第二模型与声学说话人分离；
-之后的说话人、纠错与导出照常。**默认关**：不写 `--asr` 时照旧是本机的 Whisper 那一串。见 [一体转写](docs/manual/asr-backend-choice.md)。
+之后的说话人、纠错与导出照常。**默认关**：不写 `--asr` 时照旧是本机的 Whisper 那一串。见 [一体转写](docs/manual/guide/asr-backends.md)。
 
 - **云端三家**：Microsoft MAI-Transcribe-2（`mai2`，经 OpenRouter 或你自己的 Azure Speech 资源，付费）、MOSI 的 MOSS Pro（`moss-pro`，每把 key
   每天约 1.25 音频小时免费）、Gemini 3.5 Transcribe（`gemini-35t`，用 Gemini 免费 key）。本机只做 Silero、分句与时间轴整理。
@@ -469,8 +550,8 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 - **`mai2` 的时间偏紧**（字幕晚出、早收）：每行开始提前、结束推后各 0.1 秒，只占相邻行之间的空隙。
 - **`--asr-aligner`**：MOSS 的超长段、Live 补回的文字改用本机的强制对齐模型对时间（用 GPU）。
 - **MOSS Pro 超出免费额度可以付费**：一次调用放不进前面几把剩下的免费额度时，池里最后一把 key 照常调用，超出部分扣它的预付余额（2026-11 价目页 2.00 元人民币 / 小时）；
-  `config.toml` 写 `[asr] moss_pro_paid = false` 时免费额度用完就停。见 [一体转写「额度与费用」](docs/manual/asr-backend-choice.md#额度与费用)。
-- **怎么选**：手册开头有一张五个选择的对照表（字准、时间戳、说话人、分句、费用、要什么），见 [一体转写](docs/manual/asr-backend-choice.md#怎么选怎么接)。
+  `config.toml` 写 `[asr] moss_pro_paid = false` 时免费额度用完就停。见 [一体转写「各家 Key 怎么配」](docs/manual/guide/asr-backends.md#各家-key-怎么配含防扣费提醒)。
+- **怎么选**：手册开头有一张五个选择的对照表（字准、时间戳、说话人、分句、费用、要什么），见 [一体转写](docs/manual/guide/asr-backends.md#一张表帮你选)。
 - **其余**：MOSS Pro 的 key 没在 `[pools] moss_pro` 里点名时只用 `.env` 里的前 3 把（同一台设备上 key 多了有被风控的风险）；一批任务里云端任务另走一条
   可以同时跑两个的道。`config.toml` 新增 `[asr] backend`、`[asr] aligner`、`[asr] repair`、`[asr] moss_pro_paid`；源码安装多一组依赖 `[cloud]`，命令行的运行环境已经带着它。
   云端转写的请求也走 `[api] proxy`。
@@ -480,7 +561,7 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 中文素材跑到 LLM 阶段（`--stage translated-srt` / `final-srt`）时不翻译，每行写两版：`-corrected.srt` 是忠实转写，只改听错的字词与标点，
 垫词与口吃照录，说对了的字照原话写（不顺语法、不补字删字、不改量词与语序、不换同义词）；成品字幕是在它上面的基础润色，删掉垫词与口吃重复、
 把明显不通的口语顺成通顺的口语，不换说法、不改成书面语，整行只有垫词的行不进成品。两版里夹在中文里的外语都照原样写，语气词与台湾腔、方言的说法
-也照说话人的写法。见 [中文素材](docs/manual/chinese.md)。
+也照说话人的写法。见 [中文素材](docs/manual/guide/chinese.md)。
 
 - 不加选项，按素材的语言自动决定：请在转写时给 `--language zh`；判不出语言时按翻译处理并打一行 `Warning:`。粤语照旧翻译。
 - 风格只用档案节写了 `[任务] 中文纠错` 的那几套（`--style auto` 也只在它们里挑；这一行只由你写，知识更新不会改它）；别的风格只在 `--style` 点名时读它的
@@ -514,13 +595,13 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
   把精修字幕收进知识库的 `finesub.workflows.reference_ingest` 跟着默认档位走，它的纠错那一半不再校对。
 - `--prompt-dir` 写出的纠错 prompt 改用真跑时发给格子第一个模型的那份（以前按能力档的默认渲染）。
 
-见 [模型路由](docs/manual/model-routing.md#difficulty-是定位)。
+见 [模型路由](docs/manual/guide/model-routing.md#核心开关一览)。
 
 ### 三个 pass 与校对
 
 开了 LLM 说话人裁判的任务（`quality` 档跑到 LLM 阶段时默认就开）纠错分三步：先定字幕的形状（哪几行是同一个人接着说、该合成一条，哪几行可以合，
 哪几行是语气填充或幻听可以丢），这一步由说话人裁判顺带回答；再纠错翻译，只在标了可以合的地方合并；成品出来后另开一次校对（pass 3），只改文字
-（读不完的、漏译、译重），不动分行和时间。见 [三个 pass](docs/manual/diarization.md#三个-pass)。
+（读不完的、漏译、译重），不动分行和时间。见 [三个 pass](docs/manual/reference/asr-and-diarization.md#三个-pass)。
 
 - 边听边判的裁判（`judge-audio`）还会在换人处把一行切成两行、补上识别漏掉的半句或一句：`-annotated.csv` 里后半行记原号加 `b`，补出的一句记前一行的行号加 `i`。
 - 新选项 `--llm-proofread auto|on|off` 管校对（`auto` 看档位，见上一节）；开着校对时多出四件 `-pass2-*`（校对之前的版本，可删）。
@@ -534,13 +615,13 @@ agy 1.5.7 把模型读文件的工具从 `view_file` 改名为 `read_file`（参
 
 - **两个人挤在一行的字幕拆开**：日语素材上，开了 `--diarize` 后，声学上听得清这一行在哪换人的，在换人处切成两行、各挂各的轨，不用 LLM。
   `-raw.srt` 与 LLM 阶段都用拆过的版本；`--no-diarize-split` 恢复以前的行为。在两份共 11.3 小时的日语真值上，121 行两人挤一行的里改善 37 行，
-  切错到读起来不通的约每小时 0.8 处；其他语言暂不拆。已有任务的产物照常复用，要换成拆过的版本删掉重跑。见 [拆开两个人的行](docs/manual/diarization.md#拆开两个人的行)。
+  切错到读起来不通的约每小时 0.8 处；其他语言暂不拆。已有任务的产物照常复用，要换成拆过的版本删掉重跑。见 [拆开两个人的行](docs/manual/guide/diarization.md#开启后字幕会发生哪些变化)。
 - **标签写进 `-diar-rows.json`**：`-stable.json` 写成之后不再被改，每行的 `speaker`（含置信标）、拆行的切点、用不用拆过的版本都在新文件里，
-  它和 `-diar.json` 一样别删。已经挂过标签的旧任务不用重跑：开着 `--diarize` 再跑一次时，旧标签与置信标原样搬进去。格式见 [产出了什么](docs/manual/diarization.md#产出了什么)。
+  它和 `-diar.json` 一样别删。已经挂过标签的旧任务不用重跑：开着 `--diarize` 再跑一次时，旧标签与置信标原样搬进去。格式见 [产出了什么](docs/manual/guide/diarization.md#按说话人导出分轨--speaker-tracks)。
 - **纠错不把两个人并成一行**：相邻两行的主轨不同时，纠错输入里这一行标着「换人」，不许与上一行合并（跑了裁判时按裁判改过的轨算）。代价是声学层把一个人误判成两条轨时，
-  这两行也不会被并。见 [纠错不把两个人并成一行](docs/manual/diarization.md#纠错不把两个人并成一行)。
+  这两行也不会被并。见 [纠错不把两个人并成一行](docs/manual/guide/diarization.md#开启后字幕会发生哪些变化)。
 - **`spk` 列**：「两条轨几乎一样多」改写作 `~`（如 `s1~+s0`），`?` 只表示低把握；另附一个不依赖 finesub 的参考解析脚本 [`examples/spk_cell.py`](examples/spk_cell.py)，
-  读法见 [读 `spk` 列](docs/manual/diarization.md#读-spk-列)。人写的名字含这一格的保留字符时显示成全角；`--speaker-tracks` 的文件名与 ASS 样式名里放不下的字符
+  读法见 [读 `spk` 列](docs/manual/guide/diarization.md#读懂-spk-列)。人写的名字含这一格的保留字符时显示成全角；`--speaker-tracks` 的文件名与 ASS 样式名里放不下的字符
   也换成全角，只差大小写的两个名字各得一份。
 - **边听边判的裁判不把很短的行挪给格子外的人**：不到 1.5 秒的行，裁判要把它挪到这一行 `spk` 格子里没有的已有轨时不收，`-speaker-judge.json` 的 `gated` 记下被挡的改动。
   以前这类挪动多半是错的；挡掉之后，维护者的验收素材上净改对的行数与纯文本裁判打平。
@@ -570,7 +651,7 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
   单独跑 LLM 层的 `python -m finesub.llm.correction_translation` 也有这个选项。
 - 风格可以写自己的长短：档案节一行 `[字幕长度] 偏短 / 标准 / 偏长`（0.8 / 1.0 / 1.25），压过 `config.toml`、压不过命令行；它只管 LLM 合并，偏短的风格只能少并、
   切不得比识别更碎。风格里用约定写的长短要求不再放宽合并上限，要的话改写成这一行。档位只按你的话改：用 AI 维护风格时说要长句或短句，或任务后的知识更新在 `--task-summary` 里写明。
-- 一个任务的比例在开始纠错时定下，续跑沿用。见 [调参「字幕太长 / 太短」](docs/manual/tuning.md#字幕太长--太短) 与 [知识库「字幕长度档位」](docs/manual/knowledge.md#字幕长度档位)。
+- 一个任务的比例在开始纠错时定下，续跑沿用。见 [调参「字幕太长 / 太短」](docs/manual/guide/tuning.md#调整字幕长短) 与 [知识库「风格条目（--style）：记住一套翻译习惯」](docs/manual/guide/knowledge.md#风格条目--style记住一套翻译习惯)。
 
 ### 出厂默认风格，以及给已有风格补上它
 
@@ -664,14 +745,14 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
 - `tokcount` 改成词表内嵌、完全离线（以前第一次运行要从 GitHub 下载词表，连不上就卡几十秒后失败）；计数与旧版逐位相同，下载包从 9.3 MB 降到 3.8 MB。发布版 CLI 装的是新版 `0.7.0-gemma3-0`。
 - 发布版 CLI 下载 `tokcount` 失败时，提示里多一句「可能需要代理」。
 - 不再支持 SOCKS 代理（以前文档写着能用，其实缺依赖，每次调用都报错；装上依赖后代理不回话又会无限等待）。`[api] proxy` 写 `socks5://` 时直接报错，提示改填代理软件的 HTTP 端口；Windows 系统代理只设了 SOCKS 时，下载改为直连。
-- 见 [模型路由「走代理：`[api] proxy`」](docs/manual/model-routing.md#走代理api-proxy)。
+- 见 [模型路由「走代理：`[api] proxy`」](docs/manual/guide/model-routing.md#网络代理api-proxy)。
 
 ### 出厂模型的变化
 
 - **agy 的 Gemini 只留 3.8 Flash**：3.7 Flash 与 3.6 Flash 已从 agy 下线，三个 agy 预设里原来用 3.7 Flash 的位置改成 3.8 Flash；后面接上 Gemini 4 Argon 当替补
   （额度单独记作 `AGY_ARGON`，思考档封在 medium，也可以 `--llm-model local-agy-gemini-4-argon` 点名）。
 - **AI Studio 去掉 3.5 Flash 与 3.7 Flash**：这两个已弃用、请求记在别的模型的配额上。出厂模型组里由 3.8 顶上：纠错是免费 3.8 → 免费 3.6 → 付费 3.8，准备任务与知识库更新是
-  免费 3.6 → 免费 3.8 → 付费 3.8。3.8 把 `high` 思考压成 `medium`，所以准备任务、知识库更新在这些调用上少想一档。见 [出厂预设](docs/manual/model-routing.md#4-出厂预设长什么样)。
+  免费 3.6 → 免费 3.8 → 付费 3.8。3.8 把 `high` 思考压成 `medium`，所以准备任务、知识库更新在这些调用上少想一档。见 [出厂预设](docs/manual/guide/model-routing.md#出厂五个预设怎么选)。
 - **Codex 的 GPT-6.1 Terra 可以点名**（`local-codex-gpt-6_1-terra`），不在任何出厂模型组里；能力档「中」是在 Luna 与 Sol 之间估的，没有实测。
 - **Claude Code 的 Haiku 跟上 Haiku 5.5**：窗口 1M 输入、128K 输出，思考映射提一档成 `xhigh / high / medium`（与 GPT-6 Luna 相同）。
 
@@ -687,7 +768,7 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
 - **能力从 0–100 分改成四档**：`quality_score` 改名 `capability`，填 `very-low` / `low` / `medium` / `high`，和以前一样只用来告警、不影响选哪个模型。
   任务组的下限随之改成纠错与知识更新要「中」、准备任务的检索要「低」。也可以写 0–100 的分数，50 起是低、70 起是中、90 起是高。
   出厂各行重新定过档：Claude Code 的 Sonnet 升到「高」；GPT-6 Luna 与 Haiku 是「中」的下界，不推荐用于知识更新（绑进去时出 `avoid` 告警）。
-  见 [模型路由](docs/manual/model-routing.md) 的 catalog 一节。
+  见 [模型路由](docs/manual/guide/model-routing.md) 的 catalog 一节。
 - **三个质量上限可以按模型设**：`prepare_chunk_tokens`（准备任务分块，默认 50000）、`window_subtitle_tokens`（纠错窗口字幕，默认 10000）、`knowledge_csv_tokens`（知识更新一块的 CSV，默认 100000）。
   一个组按组内最小值规划，没写的成员按默认算，所以想调大要给组里每个成员都写；组里写得不一样时开跑会告警；`config.toml` 的 `[chunking]` 写了就压过它们。
   dry-run 预览的窗口现在按纠错组的包络切，与正式运行一致。
@@ -700,7 +781,7 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
 ### 批量运行、续跑与中断
 
 - `batches.json` 满 50 条时先丢已完成的批次，没跑完的老批次不再被挤掉；显式 `--batch-id` 撞上没完成的批次时先打一行 `Warning:`；日志目录只留最新 100 份、每次运行开始时清理一次
-  （以前超过一百项的批次会删掉本批前面那些项的日志）。见 [续跑未完成的批次](docs/manual/batch.md#续跑未完成的批次无需记录批次-id)。
+  （以前超过一百项的批次会删掉本批前面那些项的日志）。见 [续跑未完成的批次](docs/manual/reference/rerun-and-batch.md#失败中断与---resume-batch-精确规则)。
 - 几处卡死与丢数据：写不了 `batch-status.jsonl` 时不再整批卡住；重试前的等待里按了 Ctrl-C 不再接着重试；同一个视频的两种 URL 写法不再同时往一个目录下载；
   两个终端同时跑同一素材不再互删对方写到一半的产物；`url-map.json`、`url-info.json` 原子写，读到坏文件时改名成 `.bad` 留着；Windows 上有人开着 `queue.jsonl` 看时稍等重试。
 - 记录里带 U+2028、U+2029 或 U+0085 时续跑不再把一行当成两行（以前已付费的窗口要重付、`--resume-batch` 整批续不了）；崩溃留下的半行不再和下一条粘在一起；
@@ -709,7 +790,7 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
 
 ### 字幕输出
 
-- 没有文字的行默认不再以 `""` 写进只跑到 `raw-srt` 的 `-raw.srt` 与分轨 SRT；要它们加 `--empty-cues` 或写 `[postprocess] empty_cues = true`。见 [调参](docs/manual/tuning.md)。
+- 没有文字的行默认不再以 `""` 写进只跑到 `raw-srt` 的 `-raw.srt` 与分轨 SRT；要它们加 `--empty-cues` 或写 `[postprocess] empty_cues = true`。见 [调参](docs/manual/guide/tuning.md)。
 - 多行字幕里有一行只剩标点时，SRT 不再被拆坏读不回来；时间不是有限数的行不写出；不到 1 毫秒的字幕至少留 1 毫秒。
 - 两条 cue 同一时刻开始、较晚那条被后移时，起点落在它跳过的那段里的第三条 cue 不再被丢掉；校对回答的一行里多出半角 `|` 时整份退回修复，不再把错位的译文写进成品。
 
@@ -734,7 +815,7 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
   模型只能整份重写（一个窗口曾被拒 5 次）。现在按 UTF-8 读。改动会让每个 agy 项目自动重新注册一次。
   见 [`docs/llm_local_agent_agy.md`「4 准入硬门：`read_file` 的读取边界」](docs/llm_local_agent_agy.md#4-准入硬门read_file-的读取边界)。
 - **纠错答案是占位词时退回重写**：一个窗口交来的答案逐行格式都对、却整窗每行同一句（5 行以上），或过半的行是 `text`、`test` 这类占位词时，
-  以前会原样成为字幕；现在退回、整窗重写。续跑时缓存里这样的窗也会重做。见 [`docs/llm_harness_behavior.md`「重试与拼接」](docs/llm_harness_behavior.md#重试与拼接)的「占位答案」一条。
+  以前会原样成为字幕；现在退回、整窗重写。续跑时缓存里这样的窗也会重做。见 [`docs/llm_harness_behavior/validation-retry-and-merge.md`「内容错位与占位答案检测」](docs/llm_harness_behavior/validation-retry-and-merge.md#内容错位与占位答案检测)的「占位答案」一条。
 - **`--no-separate` 遇上 mp3 不再越跑越慢**：以前人声阶段生成 `-vocal.ogg` 时每 20 秒（48 kHz 素材每 0.125 秒）重新打开源文件再定位，
   mp3 每次定位都要从头解码，71 分钟的 48 kHz mp3 要跑一两个小时、期间没有日志。现在只从头读一遍（95 秒的 48 kHz mp3 从 6.4 秒降到 0.2 秒）。
   送进编码器的 16 kHz 采样在 44.1 kHz 素材上与以前逐字节相同，48 kHz 的只差浮点末位。
@@ -755,7 +836,7 @@ stable 这一步（ASR 之后、写 `-raw.srt` 之前）新做几件事。所有
 补丁版 CTranslate2 现在由 CI 构建，发在 Release `ct2-4.8.1+finesub0.6.0`，一共五个：Windows CUDA（替换此前手工编的
 `finesub0.4.0`，新增 encoder 的 flash attention，见下一条）、Linux CUDA、Linux ROCm、Windows ROCm、macOS CPU。
 ⚠ **托管安装升级到这一版时会重建一次运行环境**（锁里的 CTranslate2 换了），第一次运行会多等一会儿，之后照常。
-Linux、macOS 与 AMD 显卡的识别从此有对应的 wheel 可装，装法见 [仓库安装](docs/manual/repo-install.md)「其他平台」；
+Linux、macOS 与 AMD 显卡的识别从此有对应的 wheel 可装，装法见 [仓库安装](docs/manual/guide/source-install.md)「其他平台」；
 两个 ROCm 版没有在任何一张 A 卡上跑过，用上了请反馈。
 
 ### CodeBuddy 本地 agent 改用独立 CLI
@@ -764,7 +845,7 @@ Linux、macOS 与 AMD 显卡的识别从此有对应的 wheel 可装，装法见
 provider 改为 `LOCAL_CODEBUDDY`，target / group / profile 中的 `workbuddy` 改为 `codebuddy`，
 旧的自定义绑定须同步改名。中国站和国际站使用同一 driver，沿用 CLI 登录与站点配置；出厂模型行属于中国站。
 登录失效时明确提示在 CLI 中重新登录，不再把 `Authentication required` 当作临时故障重试。
-安装与配置见[本地 agent 手册](docs/manual/agent.md#42-codebuddy模型清单跟着账号走)。
+安装与配置见[本地 agent 手册](docs/manual/guide/agent.md#3-使用-codebuddy)。
 
 ### ASR 在 RTX 30 及更新的 N 卡上用 flash attention
 
@@ -776,7 +857,7 @@ kernel，还没有在实卡上跑过。在这两代卡上识别结果异常时�
 
 ### 说话人分离（`--diarize`，默认关）
 
-新功能：给每条字幕标上是哪条说话人轨说的，说明集中在[说话人分离](docs/manual/diarization.md)。**默认关；开了也不改最终 SRT**：
+新功能：给每条字幕标上是哪条说话人轨说的，说明集中在[说话人分离](docs/manual/guide/diarization.md)。**默认关；开了也不改最终 SRT**：
 单轨字幕与不开时逐字节相同，标签只写进中间产物，另可按需导出分轨字幕。模型或依赖缺失只损失标签：打一行 `Warning:`，字幕照常产出。
 
 - **四档**：`off`（默认）、`acoustics`（声学标签与逐行置信标）、`judge-text` / `judge-audio`（再加 LLM 说话人裁判，见下一条）。
@@ -793,7 +874,7 @@ kernel，还没有在实卡上跑过。在这两代卡上识别结果异常时�
   `-diar-evidence.npz` 是聚类算出来的声学证据（置信标那部分每小时约 5–6 MB），可删，但删了以后重新挂标签就没有置信标（已写进 `-stable.json` 的不受影响），要连 `-diar.json` 一起删才会重算。
 - **一条字幕可以有两个说话人**：合并的行、VAD 没切开的轮换、真正的抢话都会同时标上。判断阈值用 VoxConverse 与 AliMeeting 两份
   公开真值标定。有意不藏第二个人：删掉重复是一次点击，缺一行要重新定位并搬运。
-- **逐行置信标**（默认后端）告诉校对的人先看哪些行，见[逐行置信标](docs/manual/diarization.md#逐行置信标)：`spk` 列里 `s3?` 表示
+- **逐行置信标**（默认后端）告诉校对的人先看哪些行，见[逐行置信标](docs/manual/guide/diarization.md#读懂-spk-列)：`spk` 列里 `s3?` 表示
   没把握、先看，`s3?(s5)` 另附一条备选轨，`s4*` 表示这一行原本漏检、补上了 s4；`-stable.json` 每段 `speaker` 里对应 `mark` 字段。
   日语素材上约四分之一的行被标为没把握（附和不打标）。⚠ 只在日语素材上拟合过，其他语言效果难以保证。研究用的两个后端不出标，
   `?` 在那里表示两条轨占这一行几乎一样多（`s1?+s0`）。
@@ -808,7 +889,7 @@ kernel，还没有在实卡上跑过。在这两代卡上识别结果异常时�
 
 ### LLM 说话人裁判（`--diarize judge-text` / `judge-audio`，默认关，仍在开发中）
 
-在 LLM 纠错阶段里、纠错窗口之前，让模型按纠错窗口（一个纠错窗口一次调用）逐行复核声学层的说话人标签，读字幕判或边读边听，说明见 [LLM 说话人裁判](docs/manual/diarization.md#llm-说话人裁判)：
+在 LLM 纠错阶段里、纠错窗口之前，让模型按纠错窗口（一个纠错窗口一次调用）逐行复核声学层的说话人标签，读字幕判或边读边听，说明见 [LLM 说话人裁判](docs/manual/reference/asr-and-diarization.md#三个-pass)：
 
 - 裁判的模态由 `--diarize` 这一档定（`judge-text` 读字幕判，`judge-audio` 边读边听），与纠错是不是纯文本无关。
   只跑到 `raw-srt` 时开了裁判档会提示一行（裁判在 LLM 阶段）。
@@ -1003,13 +1084,13 @@ approve / approve_tentative / reject 里），现在只算这一项失败：打�
 
 给免费用户的 `--llm-retrieval native` 出路（打包的 `gemini-native-search` 组，即 2.5 Flash）以前每次调用都被 Gemini 以 HTTP 400
 拒绝：FineSub 按输出上限的比例算出的思考预算（26214）超过了 2.5 Flash 的上限（24576）。现在模型事实表里给它写明了三档预算
-（24576 / 16384 / 8192），自己接的 2.5 系模型也可以这样写，见[模型路由](docs/manual/model-routing.md)的「`thinking`」。
+（24576 / 16384 / 8192），自己接的 2.5 系模型也可以这样写，见[模型路由与自定义端点参考](docs/manual/reference/routing-and-custom-models.md)的「常用配置键速查」。
 
 ### 预设可以带纠错开关的默认值
 
 `[llm.presets.<名>.defaults]` 可以写 `media` / `retrieval` / `difficulty` / `continuity` / `knowledge` 的默认值，例如给只绑纯文本模型的
 预设写 `media = "text"`，就不用每次在命令行补 `--llm-media text`。命令行上写了的值优先；预设给的值与手写同一个值效果相同，
-作废已完成进度的范围也相同。写法见[模型路由](docs/manual/model-routing.md)「预设带开关默认值」。
+作废已完成进度的范围也相同。写法见[模型路由](docs/manual/guide/model-routing.md)「核心开关一览」。
 
 - **只写 `--llm-difficulty efficiency` 不再报错**：以前必须连写 `--llm-media text --llm-retrieval none`，现在没写的媒体与检索
   自动取 efficiency 钉死的值；写了冲突的值仍然报错。
@@ -1030,7 +1111,7 @@ approve / approve_tentative / reject 里），现在只算这一项失败：打�
 ### 快速粗纠预设与命令行选预设
 
 - 新增两个出厂预设，给很长的输入做一遍简单纠错、方便找亮点：`agy-fast`（只用 agy，额度用完就停，不转到 API）与 `fast`（只用 API）。
-  两者默认 efficiency、4 个窗口并行；写法与模型见[模型路由](docs/manual/model-routing.md)「快速粗纠」。
+  两者默认 efficiency、4 个窗口并行；写法与模型见[模型路由](docs/manual/guide/model-routing.md)「出厂五个预设怎么选」。
 - 新增 `--llm-preset <名>`，这次运行换一个预设，不用改 `config.toml`。
 - `--llm-difficulty efficiency` 现在默认读知识库、注入风格（以前两者都不用）；`--knowledge update`、`--style-mode update`
   在该档报错，`config.toml` 里的 `style_mode = "update"` 在该档按 `read` 处理。不想用就写 `--knowledge none` / `--style-mode none`。
@@ -1045,7 +1126,7 @@ approve / approve_tentative / reject 里），现在只算这一项失败：打�
 ### LLM 纠错的两档重试可以写进配置文件
 
 `--max-retries-per-window`（一条会话内的修复次数，默认 5）与 `--max-replacements-per-window`（换全新会话的次数，
-默认 1）现在也能写在 `config.toml` 的 `[llm]` 里，命令行指定值优先。写法见[调参](docs/manual/tuning.md)「LLM 这一侧」。
+默认 1）现在也能写在 `config.toml` 的 `[llm]` 里，命令行指定值优先。写法见[命令行选项与配置全表](docs/manual/reference/cli-options.md)「LLM 侧常用选项」。
 
 ### 运行环境自动核对与重建
 
@@ -1059,7 +1140,7 @@ approve / approve_tentative / reject 里），现在只算这一项失败：打�
 - 以前装了原版 CTranslate2 会被自动换回补丁版，现在也一样；`auto_repair = false` 时则只提示、不启动任务。
 - 新增 `finesub setup --repair`（按锁重建并逐个文件核对内容）与 `finesub doctor --verify-hashes`。
 - 重建时若发现缓存里的那份也坏了，会清掉它重新下载。
-- 说明见[资源与大文件](docs/manual/resources.md)「运行环境的核对与重建」。
+- 说明见[本机 Agent、运行环境与 Key 池参考](docs/manual/reference/agent-and-runtime.md)「运行环境核对、重建与新版本提醒」。
 
 ### 装在中文路径下时，模型文件报「不存在」
 
@@ -1114,7 +1195,7 @@ Luna 或 Sol——旧名字已经不存在了。
 
 **自建库的维护者**：先 `share keygen --out <文件>` 生成一次钥匙（私钥留在本机），之后 `share relay` 发布快照
 要带 `--signing-key-file <文件>`——不带就报错不发（`--no-publish` 只搬投稿）。步骤见
-[自建共享库](docs/manual/share-server.md) 的「签名密钥」。新增依赖 `cryptography`（在 `[harness]` 里）。
+[自建共享库](docs/manual/guide/share-server.md) 的「签名密钥」。新增依赖 `cryptography`（在 `[harness]` 里）。
 ⚠ 因此这一版的依赖锁变了：用命令行壳装的**托管运行时会在更新后重建一次**（几分钟的重新解包，通常不用
 重新下载——包都从本地下载缓存里硬链接出来，只有锁里变了的那些要下），之后照旧。
 
@@ -1176,8 +1257,8 @@ GPU 支持的构建、驱动缺失或过旧、显卡被环境变量藏了），�
 和「这台机器没有显卡」一样安静，区别只体现在慢上好几倍。
 
 这些平台都只支持源码安装，等级是「实验」：跑在未经验收的平台与显卡上时，运行会提示一次，告诉你结果若有异常
-加 `--device cpu` 对照、去哪反馈。提示不改变任何行为。平台对应的 patched CTranslate2 由 CI 构建（见本版第一条）。详见 `docs/manual/resources.md`「平台与支持等级」与
-`docs/manual/repo-install.md`「其他平台」。
+加 `--device cpu` 对照、去哪反馈。提示不改变任何行为。平台对应的 patched CTranslate2 由 CI 构建（见本版第一条）。详见 `docs/manual/guide/resources.md`「平台与显卡支持」与
+`docs/manual/guide/source-install.md`「其他平台」。
 
 Windows + NVIDIA 的输出与之前逐字节相同。
 
@@ -1249,7 +1330,7 @@ dsh 的最低验证版本提到 0.1.5-rc.1。还在用更旧版本的照常能�
 
 Pro 仍在 catalog 里（dsh / WorkBuddy 各一行），组内排在 Flash（以及 WorkBuddy 的 glm）后面：目前全面不如
 Flash，留着是免得以后升级又能用了再付一遍「加回来」的维护成本。`workbuddy-capable` 组由
-`glm-5.3-flash` 领头、其后才是 `deepseek-v4.1-flash`，与 [`agent.md`](docs/manual/agent.md) 推荐绑的那一行一致。WorkBuddy 剩下四行：`hy3`（仍有每日免费额度，
+`glm-5.3-flash` 领头、其后才是 `deepseek-v4.1-flash`，与 [`agent.md`](docs/manual/guide/agent.md) 推荐绑的那一行一致。WorkBuddy 剩下四行：`hy3`（仍有每日免费额度，
 用光切 `hy3-x`）、`glm-5.3-flash`、`deepseek-v4.1-flash`、`deepseek-v4-pro`。额度仍是两份（hy3 自己的每日免费 + 其余共用积分）。
 
 打包的 dsh / WorkBuddy 行不再手写 `[targets.*]`：catalog 一行自动长出不带搜索 / 带搜索一对 target。用户自己加的行仍是一行一个 target。
@@ -1266,7 +1347,7 @@ flash_gap_seconds = 0.3
 ```
 
 延长照旧不会越过下一条字幕的开始和音频末尾。要让已有的字幕用上新值：删 `-raw.srt`，或只删成品
-`.srt`（从 `-translated.srt` 重新生成，译文保留）。见 [调参](docs/manual/tuning.md)。
+`.srt`（从 `-translated.srt` 重新生成，译文保留）。见 [调参](docs/manual/guide/tuning.md)。
 
 ### 长回答的 API 调用不再被 15 分钟超时切断
 
@@ -1306,7 +1387,7 @@ manifest 行里的值以前会被强行换算：开关写成字符串 `{"separat
 `[postprocess]`、`[segmentation]`、`[vad]`、`[separator]`、`[stabilize]`、`[chunking]`、`[share]`、`[llm]` 这几节
 里写了程序不认识的键或子表（例如把 `end_extend_seconds` 拼成 `end_extend_second`），以前静默无效；现在会
 提示一行，并列出这一节认得的键。只提示、不报错，运行照常继续。`[llm]` 里最常见的是照旧示例写的 `[llm.bindings]`：
-它从来没有生效过，绑定要写在某个预设下面（`[llm.presets.<名字>.bindings]`，见 [模型路由](docs/manual/model-routing.md)）。
+它从来没有生效过，绑定要写在某个预设下面（`[llm.presets.<名字>.bindings]`，见 [模型路由](docs/manual/guide/model-routing.md)）。
 
 ### 没有更新的 `share pull` 现在几乎不花钱
 
@@ -1332,7 +1413,7 @@ remote = "https://你的地址"
 ### 想自己开一个共享库的话，现在有一份说明
 
 服务端的代码本来就在仓库里，任何人都可以开自己的共享库——但此前只有开发者向的部署说明。
-新增 [自建共享库](docs/manual/share-server.md)：两种搭法怎么选（对投稿者没有区别）、
+新增 [自建共享库](docs/manual/guide/share-server.md)：两种搭法怎么选（对投稿者没有区别）、
 从零开起来要几步、日常怎么收发与审核、搬家与备份要认哪个文件、别人怎么接。
 
 ⚠ 那份文档开头就写清楚了这件事的性质：**审核是人工的**，没有"设好就不用管"这条路。
@@ -1492,7 +1573,7 @@ LLM 纠错前的背景准备不再是两轮异构 prompt，而是一个完整任
 
 `docs/manual/` 下新增 [`index.md`](docs/manual/index.md)：按任务分组（第一次上手 / 跑起来之后 /
 模型、额度与硬件 / 出问题了 / 交给 agent 做）指向手册里的每一份，而不是按文件名排一列。
-`README.md` 的「文档」一节改为指向它——那一节此前手抄了十三份里的八份，剩下五份要么只在正文
+`README.md` 的「完整功能一览」一节改为指向它——那一节此前手抄了十三份里的八份，剩下五份要么只在正文
 某一句里顺带出现（仓库安装、批量、知识库），要么整个 `README.md` 里一次都没有（CT2 wheel、
 agent 任务）。
 
@@ -1563,7 +1644,7 @@ token 以内——那是 harness 自己定的数，不是任何模型的规格�
 ### 装了 WorkBuddy 就能拿它跑纠错与调查
 
 第五个本地 agent 后端：WorkBuddy 桌面端自带的 CodeBuddy Code CLI。**不需要另外登录**，
-FineSub 直接复用桌面端那份；出厂预设没有绑定它，按 `docs/manual/agent.md` 4.2 写两行绑定
+FineSub 直接复用桌面端那份；出厂预设没有绑定它，按 `docs/manual/guide/agent.md` 4.2 写两行绑定
 即可，纠错、翻译、调查、联网搜索都能交给它。五行里**目前推荐 GLM-5.3 Flash**：它的档位已经
 调到不会陷进思考，积分倍率也是同批最低的一档，代价是单次输出上限比别人小一半、一窗能塞的
 字幕少一些。
@@ -1815,7 +1896,7 @@ Xet 服务器，随附的令牌那台服务器不认。
   `edit` / `new` / `retire` / `ingest` …）
 - `finesub knowledge-share <子命令>`——和别人共用一个知识库（`mark` / `push` / `pull` …）
 - `finesub knowledge-update <最终 SRT> --refined-srt <你改好的>`——**把精修好的字幕回喂**，
-  不重跑管线。这一条手册以前根本没讲，现在补上了（`docs/manual/knowledge.md`）
+  不重跑管线。这一条手册以前根本没讲，现在补上了（`docs/manual/guide/knowledge.md`）
 
 ### 纠错时整窗字幕被丢光的输出会被打回重做
 
@@ -2056,7 +2137,7 @@ CPU（慢十倍），现在它会用显卡。
 
 ### 新增《模型选择》一章
 
-[`docs/manual/models.md`](docs/manual/models.md)：ASR 三个可选模型各自什么时候用（默认的
+[`docs/manual/guide/models.md`](docs/manual/guide/models.md)：ASR 三个可选模型各自什么时候用（默认的
 `large-v3-turbo`、只作开发对照的 `large-v3`、未实测的日语微调）、不可更换的人声分离与
 第二模型是什么，以及各家 LLM 后端的使用印象。
 
@@ -2178,7 +2259,7 @@ finesub 视频.mp4 --style 某字幕组
 `agent-tasks/`，任何能读文件的 AI agent 都能自己找到、自己读——不再绑定某一个工具，也不需要
 安装或配置。你只要说「审一下这次 run」「把这份笔记加进知识库」这类话就行。
 
-清单与用法见 [`docs/manual/agent-tasks.md`](docs/manual/agent-tasks.md)。
+清单与用法见 [`docs/manual/guide/use-with-agent.md`](docs/manual/guide/use-with-agent.md)。
 
 
 ### 升级不再因为「格式不合」打不开知识库
@@ -2268,7 +2349,7 @@ VAD，但解码器转不出任何东西——三个档位实测 segments 全为 
 ### 修复：Python 3.10 会静默忽略配置文件里的联网 opt-out
 
 上一轮把 `tomllib` 改成惰性导入时，`except ImportError: return False` 等于「读不到配置就当
-没禁用」——于是 3.10 用户即使照 `docs/manual/resources.md` 写了 `[cli] update_check = false`，
+没禁用」——于是 3.10 用户即使照 `docs/manual/guide/resources.md` 写了 `[cli] update_check = false`，
 CLI 仍然会去访问 PyPI。一个文档明确承诺过的开关被静默忽略，而且恰好是在联网这条轴上。
 
 两处改动：wheel 为 3.10 声明 `tomli` backport，让这个设置在所有支持的版本上都真的生效；
@@ -2471,7 +2552,7 @@ CPU。** 三种情况都落到 `entry`，但后果不同：
 
 同步改了：`--help` 的档位说明（顺带把开头一句从「这是哪一级的卡」改成「让这台机器同时干
 多少活」——档位在 CPU 运行上一样起作用，它决定分离 worker 数）、桌面端下拉的中英文案、
-README 的档位那一条与「环境要求」一节，以及 `docs/manual/resources.md` 新增的
+README 的档位那一条与「环境要求」一节，以及 `docs/manual/guide/resources.md` 新增的
 「显卡档位与 CPU 回退」一节（README 的文档索引指了过去）。`repo-install.md` 原来写
 「需要 NVIDIA GPU」，也改成「没有也能跑，只是会回退 CPU 并慢很多」。
 
@@ -2885,7 +2966,7 @@ manifest 和 `control.jsonl` 里的行仍然是行覆盖命令行。
 
 ### 新增使用者文档：一次跑多个输入
 
-`docs/manual/batch.md`——manifest 行能写什么（任何管线选项 + `group`/`priority`）、**跑着的时候
+`docs/manual/guide/batch.md`——manifest 行能写什么（任何管线选项 + `group`/`priority`）、**跑着的时候
 怎么往里加任务**、为什么两项不能共用产物位置、失败/中断/重跑的语义、事件流与逐项日志在哪。
 
 ### 知识库并发冲突会回喂给模型重判（B'）
@@ -3154,7 +3235,7 @@ provider adapter 都能配 base URL、唯独直连 Gemini 不能，这是不对�
 `config.toml` 里写 `[llm.preferred_targets]` + `default = "<target>"`（或按任务组给一行），
 该 target 会被**放到**选中预设那格模型组的**最前面**，而不是替换它。保留原候选是有意的：
 自定义 OpenAI-compat / Anthropic target 是纯文本的，替换会让音频/视频任务无处可去。
-改这张表会作废 checkpoint（与其它路由改动同口径）。用法见 `docs/manual/model-routing.md`。
+改这张表会作废 checkpoint（与其它路由改动同口径）。用法见 `docs/manual/guide/model-routing.md`。
 
 ### 新增：VAD 成为独立阶段，产物 `<stem>-vad.json`
 
@@ -3236,7 +3317,7 @@ settings 不动。`finesub agent-clean --all-domains` 与 `finesub uninstall --p
 交完一个 task 就向 harness 要下一个；带音视频的调用仍各自走 capsule。只有 CLI 能接 per-invocation
 MCP server 时才可用，否则启动即报错。usage 按**会话**记账（CLI 一次调用只报一次总账），所以任务
 报告 Provider Token Totals 里 agent 那行的 token 来自会话总账、调用次数仍按窗口算。四个档位现在写
-在 `docs/manual/model-routing.md`「会话档位」一节。
+在 `docs/manual/reference/routing-and-custom-models.md`「一次调用是怎么选出模型的」一节。
 
 把某个任务组绑到 `conversational-agent` 模型组，这一组的文本调用就会排队等**你自己正在用的 agent**来做：
 运行时会提示一条 `finesub agent-join <目录>`，在你的 agent 里执行它、把打印出的说明交给 agent 即可；
@@ -3275,7 +3356,7 @@ root」告警——那是把「审计包写失败要留证据」这条规则用�
 
 `npm install -g @deepseek-ai/dsh`（要 Node ≥ 22.19），key 放 `~/.dsh/.credentials.yaml`，
 在 FineSub 里绑 `dsh-capable` / `dsh-basic` 两个模型组之一。出厂**不绑**任何格子。
-自己的 OpenAI 兼容网关写一行 override catalog 就能接，见 `docs/manual/model-routing.md`。
+自己的 OpenAI 兼容网关写一行 override catalog 就能接，见 `docs/manual/guide/model-routing.md`。
 
 它比另外三家窄，而且是硬性的：dsh 只从命令行接任务，一整窗字幕塞不进去，所以**只支持按窗口
 的工具会话**——绑到 `api` 或 `resume` 档位会直接报错说明原因，不会静默降级；不收音视频；
@@ -3291,7 +3372,7 @@ root」告警——那是把「审计包写失败要留证据」这条规则用�
 （缺省 ref 名 `DEEPSEEK_API_KEY`），和跑模型的 key 是分开的——可以拿别家 key 跑模型、只拿
 DeepSeek 的 key 用来搜索。思考档位则只有 DeepSeek 自带路由由 FineSub 设（`medium` / `xhigh`
 会自动译成它认的词）；自带网关的那一档留在你自己的 `settings.yaml` 里，FineSub 不碰——它的
-配置覆盖是整键替换，替你写会把 baseURL 和 key 一起冲掉。细节见 `docs/manual/agent.md` 4.1。
+配置覆盖是整键替换，替你写会把 baseURL 和 key 一起冲掉。细节见 `docs/manual/guide/agent.md` 4.1。
 
 ### 本机 agent 的超时收敛成一个键（破坏性）
 
@@ -3552,7 +3633,7 @@ ASR 实际使用的 8 kHz 以下；时间轴逐帧不变，文件大约 4%。
   `asr-align`、`asr-stabilize`、`vad-energy`、`to-srt`、`llm-correct-translate`、
   `llm-knowledge-update`、`llm-reference-ingest`、`llm-token-compare`、
   `finesub-agent-clean/ping/task` 全部删除，改用 `python -m finesub.<模块>`
-  （写法见 `docs/manual/repo-install.md` 与 `README_DEV.md`）。对外命令只剩一个
+  （写法见 `docs/manual/guide/source-install.md` 与 `README_DEV.md`）。对外命令只剩一个
   `finesub`，来自 CLI wheel——它会准备托管运行环境，而根包的那些不会，两者同时出现在
   PATH 上只会让人踩坑。
 - `python -m finesub.speech.recognition.cli.align` 与 `...cli.vad_asr` **此前没有

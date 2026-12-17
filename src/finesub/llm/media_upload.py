@@ -304,7 +304,7 @@ def _upload_failure_label(exc: BaseException) -> str:
 def _base_url_note() -> str:
     """Said on a failed upload when a generation mirror is set: someone who set it because Google did not
     answer would otherwise read the failure as the mirror's. The upload never goes through it
-    (docs/manual/env.md)."""
+    (docs/manual/reference/agent-and-runtime.md)."""
 
     from . import llm_runtime
 

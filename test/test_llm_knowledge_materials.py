@@ -367,6 +367,21 @@ def test_build_final_rows_overlays_srt_timing_and_translation() -> None:
     assert rows[1].is_insert and rows[1].source_ids == ()
 
 
+def test_build_final_rows_keeps_a_hidden_media_row_timed_from_its_sources() -> None:
+    """A style that hides the background media's lines left them out of the SRT, not out of annotated.csv:
+    the knowledge update still sees them (`media`), timed from the stable lines they cover."""
+    annotated = _annotated_text().replace("sub|4|1.0|0.0|Bye|再见", "media|4|1.0|0.0|Bye|再见")
+    srt = render_srt([SrtSegment(index=1, start=10.0, end=13.5, text="你好啊！"),
+                      SrtSegment(index=2, start=30.0, end=32.5, text="漏掉的一句")])
+    rows = build_final_rows(annotated, srt, [SubtitleSegment("4", 40.0, 41.0, "Bye")])
+    assert [row.kind for row in rows] == ["sub", "insert", "media"]
+    assert (rows[2].start, rows[2].end, rows[2].translation) == (40.0, 41.0, "再见")
+    group = WindowGroup("0001", final_rows=rows, raw_segments=[SubtitleSegment("4", 40.0, 41.0, "Bye")])
+    assert render_window_csv(window_rows(group)).strip().splitlines()[-1].startswith("media|4|40.0|41.0|Bye|")
+    shown = build_final_rows(annotated, _final_srt_text())
+    assert shown[2].kind == "media" and shown[2].translation == "再见"
+
+
 def test_build_final_rows_rejects_count_mismatch() -> None:
     srt = render_srt([SrtSegment(index=1, start=0.0, end=1.0, text="只有一行")])
     with pytest.raises(ValueError, match="row count"):

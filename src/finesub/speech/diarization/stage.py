@@ -26,18 +26,17 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import diarizen_backend, marks, nemotron3_backend, row_split, sortformer_backend
+from . import marks, nemotron3_backend, row_split
 from .annotate import entries, entry, speaker_metadata
 from .assign import AssignmentParameters, assign_all
 from ...reporting import current_reporter
 from .backend import Backend, DiarizationUnavailable
 from .evidence import evidence_path, read_if_present, timeline_key
 from .labels import SegmentSpeaker
-from ...subtitles.line_groups import SPEAKER_MARGIN
+from ...subtitles.line_groups import SPEAKER_MARGIN, SPEAKER_VOICE
 from ...subtitles.stable_rows import (
     SPLIT_KEY, halves, legacy_overlay, overlay_for, overlay_path, stored_overlay, unreadable, write_overlay,
 )
-from .sortformer_backend import MODEL_NAME
 from .segments import (
     FRAME_SECONDS,
     SmoothingParameters,
@@ -57,7 +56,8 @@ from .segments import (
 #: 姐姐咚咚 +34.1 [+20.1, +49.1]), better past eight people, about 3.5 times faster, and usable
 #: commercially. The owner accepted its one measured loss, far-field meeting detection (findings
 #: 2.6). ⚠ Those readings came from 34 files that were also used to design vbx, so they show it
-#: works there, not that it generalises. DiariZen and Sortformer stay, named explicitly, for research.
+#: works there, not that it generalises. The research backends, DiariZen's own segmentation and
+#: Sortformer, were removed 2026-12-13 (tag `archive/diarizen-sortformer/last`).
 DEFAULT_BACKEND = "nemotron3"
 
 #: Its `GPU_STAGE_GATE` family: the timeline is computed alone on the card (owner 2026-11-20).
@@ -68,12 +68,17 @@ GATE_FAMILY = "diarization"
 LEGACY_BACKEND = "sortformer"
 
 
+#: Backends that were removed, and the model each one ran: what a resumed timeline of theirs records.
+RETIRED_MODELS: dict[str, str] = {
+    "diarizen": "BUT-FIT/diarizen-wavlm-large-s80-md-v2",
+    "sortformer": "nvidia/diar_streaming_sortformer_4spk-v2.1",
+}
+
+
 #: Every backend this build knows about. ⚠ The only place the adapter modules are named: another
 #: backend is a new module plus one line here, and nothing else in the package changes.
 BACKENDS: dict[str, Backend] = {
     nemotron3_backend.BACKEND.name: nemotron3_backend.BACKEND,
-    diarizen_backend.BACKEND.name: diarizen_backend.BACKEND,
-    sortformer_backend.BACKEND.name: sortformer_backend.BACKEND,
 }
 
 
@@ -83,11 +88,14 @@ def model_for(backend: str) -> str:
     ⚠ One function because there are two writers: `-diar.json` and `-diar-rows.json`. They had
     drifted -- the timeline named the real backend while the label writer hardcoded Sortformer's
     checkpoint, so every DiariZen run recorded the wrong model beside the labels, in a RECORD
-    artifact that is never cleaned up. A name from a timeline written before backends
-    existed resolves to the historical default rather than raising.
+    artifact that is never cleaned up. A timeline from a backend this build no longer has still
+    resumes (`README_DEV.md`, reuse follows the task's identity), so its name resolves through
+    `RETIRED_MODELS` to the model it really ran.
     """
-    backend = BACKENDS.get(backend)
-    return backend.model if backend is not None else MODEL_NAME
+    known = BACKENDS.get(backend)
+    if known is not None:
+        return known.model
+    return RETIRED_MODELS.get(backend, "unknown")
 
 
 def resolve_backend(name: str | None) -> Backend:
@@ -150,9 +158,6 @@ class DiarizationResult:
     #: How many embeddings the number above was summed over -- its divisor, and the only thing
     #: that makes readings from different files belong on one axis.
     log_bayes_embeddings: "int | None" = None
-    #: One clean span per track, `[{"track", "start", "end", "closeness"}]`: where that track
-    #: sounds alone and most like itself. What a person listens to in order to name it.
-    samples: "tuple[dict, ...]" = ()
     #: Which backend produced this. Written into `-diar.json` and read back so a
     #: later run can say "the cache came from X" instead of quietly serving it
     #: as if it were Y. Defaults to the historical value so a timeline written
@@ -187,8 +192,6 @@ class DiarizationResult:
             if self.log_bayes_embeddings:
                 facts["single_speaker_log_bayes_per_embedding"] = round(
                     published / self.log_bayes_embeddings, 3)
-        if self.samples:
-            facts["samples"] = [dict(sample) for sample in self.samples]
         return facts
 
     def to_payload(self, *, artifacts_revision: str, parameters: dict[str, Any]) -> dict[str, Any]:
@@ -224,8 +227,8 @@ class DiarizationResult:
         ⚠ The evidence fields are restored here and not left to the sidecar, because the product
         path reads a timeline back on every run: `run_diarization` writes `-diar.json`, then
         `write_rows` reads it again. While this only restored tracks, the single-speaker
-        evidence and the per-track samples were dropped on the FIRST run, not merely on resume --
-        and `docs/manual/outputs.md` promises the same block reaches `-diar-rows.json`.
+        evidence was dropped on the FIRST run, not merely on resume --
+        and `docs/manual/guide/outputs.md` promises the same block reaches `-diar-rows.json`.
         """
         tracks = tuple(
             TrackSegment(track=int(row["track"]), start=float(row["start"]), end=float(row["end"]))
@@ -244,7 +247,6 @@ class DiarizationResult:
             single_speaker_log_bayes=None if evidence is None else float(evidence),
             log_bayes_embeddings=(int(metadata["log_bayes_embeddings"])
                                   if metadata.get("log_bayes_embeddings") else None),
-            samples=tuple(dict(sample) for sample in hints.get("samples", ())),
         )
 
 
@@ -282,7 +284,8 @@ def run_diarization(
     from ..runtime.device import device_type
     from ..runtime.gpu_stage_gate import GPU_STAGE_GATE, clear_frames
 
-    # On the card, never together with the separator, the local Whisper ASR or the joint backends' Whisper re-timing:
+    # On the card, never together with the separator, the local Whisper ASR, the joint backends' Whisper re-timing or
+    # Gemini's forced alignment:
     # a batch's network task re-times on the GPU while this runs (`docs/batch-scheduler.md`). What this left on the
     # card is freed before the gate lets another family on: the activity comes off it, and a failure's frames, which
     # hold the model, are cleared.
@@ -331,7 +334,6 @@ def run_diarization(
         backend=chosen.name,
         single_speaker_log_bayes=getattr(evidence, "single_speaker_log_bayes", None),
         log_bayes_embeddings=getattr(evidence, "log_bayes_embeddings", None),
-        samples=tuple(getattr(evidence, "samples", ()) or ()),
     )
 
 
@@ -451,25 +453,34 @@ def write_joint_rows(stable_path: str | Path, *, backend: str, model: str) -> Pa
     """A joint-ASR task's `-diar-rows.json` (`docs/joint-asr.md`): each line's `line_speaker` from its own
     transcription, as tracks numbered in order of first appearance. No `-diar.json` is read or written -- the
     acoustic timeline is a product of this audio, the joint labels are a product of the transcription -- so
-    there are no confidence marks and no row splitting. `moss-diarization-aligner`'s margin of each line goes into
-    its extras (`speaker_margin`; recorded only). Written again, like the acoustic rows, only when gone or made for
-    other lines."""
+    there are no acoustic confidence marks and no row splitting. `moss-diarization-aligner`'s margin of each line goes
+    into its extras (`speaker_margin`; recorded only), and its voice mark (`speaker_voice`) as `voice` -- `{tier,
+    alternative}`, the alternative label as its track, left out when no line has that label -- for the speaker judge.
+    Written again, like the acoustic rows, only when gone or made for other lines."""
     stable = Path(stable_path)
     payload = json.loads(stable.read_text(encoding="utf-8"))
     lines = payload.get("segments") if isinstance(payload, dict) else None
     if not isinstance(lines, list):
         raise TypeError(f"{stable.name} has no 'segments' list")
     tracks: dict[str, int] = {}
+    for line in lines:
+        key = line.get("line_speaker") if isinstance(line, dict) else None
+        if key is not None:
+            tracks.setdefault(str(key), len(tracks))
     rows = []
     for line in lines:
         key = line.get("line_speaker") if isinstance(line, dict) else None
         if key is None:
             rows.append({})
             continue
-        track = tracks.setdefault(str(key), len(tracks))
+        track = tracks[str(key)]
         extras = {"tracks": [track], "joint_speaker": str(key)}
         if line.get(SPEAKER_MARGIN) is not None:
             extras[SPEAKER_MARGIN] = line[SPEAKER_MARGIN]
+        voice = line.get(SPEAKER_VOICE)
+        if isinstance(voice, dict):
+            alternative = tracks.get(str(voice.get("alternative")))
+            extras["voice"] = {"tier": voice["tier"], **({"alternative": alternative} if alternative is not None else {})}
         rows.append(entry(SegmentSpeaker(track=track, extras=extras)))
     record = speaker_metadata(model=model, artifacts_revision="", track_count=len(tracks), parameters={}) | {
         "backend": JOINT_BACKEND_PREFIX + backend, "hints": {}, "marks": None, "reproducible": True}

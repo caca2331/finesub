@@ -1,6 +1,6 @@
 """Three passes in a correction task: which way a task runs, and the lines pass 1 hands pass 2.
 
-A task runs one of three ways (`docs/llm_harness_behavior.md`「三个 pass」):
+A task runs one of three ways (`docs/llm_harness_behavior/passes-and-proofread.md`「三个 pass 选择与流转」):
 
 - `single`: the correction windows on the ASR lines as they are (capableC's single pass sorts out who is
   speaking and the shape of the lines itself, reading the acoustic 换人 in the `turn` column where there are labels);
@@ -22,7 +22,7 @@ for every model the cell may answer with (only capableC has one: `prompt_variant
 on without them is refused (`refuse_judge`; owner 2026-10-30: there is no "judge + one pass" run as two steps).
 Pass 3 follows `--llm-proofread`: `auto` runs it at quality (`PROOFREAD_DIFFICULTIES`, D2) whichever way the task
 runs, `on` at every difficulty, `off` never. The owner's decisions cited as D1–D4 and their reasons:
-`docs/llm_design_notes.md`「三个 pass 的决策记录」.
+`docs/ledgers/llm_design_notes.md`「三个 pass 的决策记录」.
 
 The choice is written once into `correction-mode.json` in the task's artifact directory, with the speaker judge
 the task ran with (the pipeline's `stages.task_diarize` reads it back when `--diarize` is unset), and a resumed task
@@ -33,7 +33,7 @@ window gets the single pass prompt (`grouping.pass2_windows`); so does every win
 passes and resumed with the judge off, where there is no pass 1 to run (`pass1_shape`).
 
 The same record holds the task's mode: a Chinese source only corrects (`task_correct_only`, decided first of all
-and kept on resume; docs/llm_harness_behavior.md「只纠错」), and pass 3 then runs only when asked.
+and kept on resume; docs/llm_harness_behavior/correct-only.md「语言判定与模式记录」), and pass 3 then runs only when asked.
 """
 
 from __future__ import annotations
@@ -49,6 +49,7 @@ from ...subtitles import line_groups
 from ..chunking import load_product_segments
 from ..grouping import Grouping, line_acts, pass2_windows
 from ..prompt_constants import Thresholds
+from ..side_tracks import tracks as side_tracks
 from ..correction_mode import (  # noqa: F401 - the task's record, re-exported for its readers here
     MODE_FILENAME, MODE_VERSION, ONE_PASS_JUDGE_DIFFICULTIES, PROOFREAD_DIFFICULTIES, SINGLE, SINGLE_JUDGED,
     THREE_PASS, THREE_PASS_DIFFICULTIES, PassChoice, record_choice, recorded_choice, started,
@@ -245,7 +246,8 @@ def task_choice(request: Any, artifact_dir: str | Path | None, rows: Sequence[Ma
     if wanted and not choice.inline_proofread and request.inline_proofread == "on":
         warn("三个 pass 不做窗内校对（--llm-proofread-inline on 只用于单 pass）；要校对用 --llm-proofread on")
     _say_single_judged(choice, request.speaker_judge, request.profile, warn)
-    return replace(choice, correct_only=request.profile.correct_only, source_language=source_language)
+    return replace(choice, correct_only=request.profile.correct_only, source_language=source_language,
+                   side_tracks=side_tracks.usable(request.profile))
 
 
 def _say_single_judged(choice: PassChoice, speaker_judge: str | None, profile: Any, warn: Callable[[str], None]) -> None:
@@ -253,7 +255,7 @@ def _say_single_judged(choice: PassChoice, speaker_judge: str | None, profile: A
     read text only (`--llm-media text`, which decides; owner 2026-11-11); a judge, text or audio, folded into windows
     that hear (it judges hearing too, no better than reading; owner 2026-11-15); and, for a correct-only task, that
     its tracked set trailed three passes on the Chinese acceptance -- the route is kept so that intermediate means one
-    pass in either mode, with quality the way to three passes (owner 2026-11-12; docs/llm_design_notes.md
+    pass in either mode, with quality the way to three passes (owner 2026-11-12; docs/ledgers/llm_design_notes.md
     「intermediate 单 pass 兼认人与窗内校对的决策记录」)."""
     if choice.mode != SINGLE_JUDGED:
         return
@@ -321,11 +323,13 @@ def pass1_groups(shape: str | None, rows: Sequence[Mapping[str, Any]]) -> bool:
     return shape is not None and sidecar.judgeable(rows)
 
 
-def _different(layer: Any, segments: Sequence[Any]) -> Callable[[str, str], bool]:
+def _different(layer: Any, segments: Sequence[Any], *, media: bool = False) -> Callable[[str, str], bool]:
     """Whether two product lines are two people, as the correction's 换人 reads it: the judged speakers where the
     judge's verdicts hold, else the acoustic ones -- and two lines of different group keys that overlap in time
     (a cloud task's two people talking at once, or a local moved row on the overlap lane over the row it covers),
-    whatever the labels say."""
+    whatever the labels say. With ``media`` (the judge marked the media's own lines, L) a line it marked and one it
+    did not are two people too, whatever their tracks: an acoustic track often holds the streamer and the media
+    alike, and a join there would hide the media line in the streamer's words."""
     speakers = layer.speakers() or {}
     by_id = {segment.id: segment for segment in segments}
     position = {id_: i for i, id_ in enumerate(by_id)}
@@ -334,8 +338,9 @@ def _different(layer: Any, segments: Sequence[Any]) -> Callable[[str, str], bool
     def apart(a: str, b: str) -> bool:
         return a in position and b in position and at_once(position[a], position[b])
 
+    marked = {segment.id for segment in segments if segment.media} if media else set()
     return lambda a, b: (a in speakers and b in speakers and different_speakers(speakers[a], speakers[b])) \
-        or apart(a, b)
+        or apart(a, b) or ((a in marked) != (b in marked))
 
 
 def pass2_plan(windows: Sequence[Any], stable_json: str | Path, shape: str | None, *,
@@ -354,7 +359,8 @@ def pass2_plan(windows: Sequence[Any], stable_json: str | Path, shape: str | Non
     stay grouped, every other window gets the single pass prompt (no grouped prompt could be built for it),
     with one warning."""
     segments, layer = load_product_segments(stable_json, warn=warn)
-    different = _different(layer, segments)
+    different = _different(layer, segments,
+                           media=any(window.side_tracks is not None and window.side_tracks.media_heard for window in windows))
     try:
         shaped = sidecar.read_acts(stable_json, layer.source_rows, shape=shape, warn=warn) if shape else None
         acts, missing = line_acts(shaped, layer)

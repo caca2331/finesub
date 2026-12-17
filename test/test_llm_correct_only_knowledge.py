@@ -367,6 +367,21 @@ def test_the_section_listing_of_an_oversized_entry_is_sized_on_the_projection(tm
     assert "角色 (" in sizes[True] and str(len(NOTE)) not in sizes[True] and projected
 
 
+def test_kb_read_serves_no_game_glossary_to_a_correct_only_task(tmp_path, monkeypatch) -> None:
+    """A correct-only task gets no game glossary (owner 2026-12-07), not even by naming it."""
+
+    from finesub.llm import glossary_store
+
+    _seed(tmp_path)
+    glossary_store.install(tmp_path, json.dumps({
+        "format": 2, "game": {"name": "原神", "aliases": ["Genshin"], "intro": "原神的官方日中专名对照"},
+        "built": "2026-11-12", "terms": [{"ja": "テイワット", "zh": "提瓦特", "core": True}],
+    }, ensure_ascii=False).encode("utf-8"))
+    assert "提瓦特" in _payload(_server(monkeypatch, tmp_path, correct_only=False), "kb_read", entry="glossary/原神")["text"]
+    is_error, text = _call(_server(monkeypatch, tmp_path, correct_only=True), "kb_read", entry="glossary/原神")
+    assert is_error is True and "unknown entry" in text
+
+
 def test_kb_search_finds_canonical_names_and_no_free_sentence(tmp_path, monkeypatch) -> None:
     _seed(tmp_path)
     plain = _server(monkeypatch, tmp_path, correct_only=False)

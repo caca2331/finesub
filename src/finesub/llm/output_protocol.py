@@ -10,15 +10,23 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import re
-from typing import Callable, List, Mapping, Optional, Sequence
+from typing import Any, Callable, List, Mapping, Optional, Sequence
 
-from .chunking import Seam, SubtitleSegment, SubtitleWindow, WindowIdMap
+from .chunking import (
+    Seam,
+    SubtitleSegment,
+    SubtitleWindow,
+    WindowIdMap,
+    has_seams,
+    judges_media,
+)
 from .exchange_metadata import extract_top_level_tagged_blocks
 from .output_tags import last_complete_answer
 from .prompt_constants import Thresholds
 from .prompt_variants import CorrectionVariant, grouped_variant
 from .serial_shift import find_shifts
 from .translation_shift import TranslationShift, find_translation_shift
+from .validation_codes import coded
 from .text_cells import decode_text_cell, encode_text_cell
 from finesub.subtitles import line_groups
 from finesub.text import looks_escaped
@@ -38,6 +46,11 @@ KIND_SUB = "sub"
 KIND_INSERT = "insert"
 KIND_PLAN = "plan"
 KIND_DISCARD = "discard"
+#: A line the background media itself speaks (a side track's sound is in the recording; `side_tracks`): a
+#: subtitle row like `sub` in every column and product, which the user's style may hide from the final subtitle.
+KIND_MEDIA = "media"
+#: The row types that are subtitles (one cue each).
+SUBTITLE_KINDS = (KIND_SUB, KIND_MEDIA)
 CONFIDENCE_LEVELS = frozenset({"high", "median", "low"})
 
 # A reply may discard sources, but a window that keeps almost none of itself is
@@ -53,13 +66,13 @@ CONFIDENCE_LEVELS = frozenset({"high", "median", "low"})
 # It replaced a plain 50% discard ratio, which had no small-sample guard (a
 # one-minute clip that is mostly song correctly discards most of six lines)
 # and could not be applied to a split leaf at all (the worst correct half in
-# the archive discards 43.8%, `bench-baselines.md` 二十五). An absolute floor
+# the archive discards 43.8%, `docs/experiments/bench-baselines.md` 二十五). An absolute floor
 # has neither problem, so it applies to every window, leaves included.
 #
 # ⚠ Still a **declared gap**: a reply that never saw the body but keeps more
 # than the floor passes. Closing it needs a *different* signal (did the model
 # receive the window text at all), not a different number -- filed in
-# `llm_followups.md`「「模型有没有真的收到窗口正文」缺一个独立信号」.
+# `docs/ledgers/llm_followups.md`「「模型有没有真的收到窗口正文」缺一个独立信号」.
 KEPT_FLOOR = 10
 
 # End-of-line marker (v12) letting the model retract a row it already wrote
@@ -74,17 +87,19 @@ def _uncovered_sources_error(
 ) -> str | None:
     """Every window source must appear in a row or be explicitly discarded.
 
-    Silent omission is no longer allowed (v52)."""
+    Silent omission is no longer allowed (v52). `covered` includes the sources of rows that failed: their own
+    error sends them back, and listing them here too reads as if the row were missing."""
 
     uncovered = [sid for sid in expected_ids if sid not in covered]
     if not uncovered:
         return None
     preview = ", ".join(uncovered[:12])
-    return (
+    return coded(
+        "uncovered_sources",
         f"Translated missing source id(s): {preview}"
         + ("…" if len(uncovered) > 12 else "")
         + ". Every source must be covered by a sub row or "
-        "explicitly discarded with 'discard|<id>'."
+        "explicitly discarded with 'discard|<id>'.",
     )
 
 
@@ -97,11 +112,12 @@ def _too_few_kept_error(discarded_ids: set[str], expected_ids: Sequence[str]) ->
     floor = min(KEPT_FLOOR, total * 0.5 - KEPT_FLOOR)
     if kept > floor:
         return None
-    return (
+    return coded(
+        "too_few_kept",
         f"Translated keeps {kept} of {total} sources and discards the rest, "
         f"at or under the floor of {floor:g} kept. Discard is for individual "
         "sources that carry no speech; a window where almost every source is "
-        "dropped means the window text was not read."
+        "dropped means the window text was not read.",
     )
 
 
@@ -164,6 +180,17 @@ class RowVerdict:
         return not self.errors
 
 
+def row_ids(row: str) -> tuple[str, ...]:
+    """The source ids in a row's position column (the second one for both `sub` and `discard`), as written --
+    read the same way whether or not the row parsed, so a row that failed before its ids were checked still
+    names them (`CsvValidationResult.failed_sources`)."""
+
+    parts = row.split("|")
+    if len(parts) < 2:
+        return ()
+    return tuple(part.strip() for part in parts[1].split(",") if part.strip())
+
+
 def row_kind(row: str) -> str:
     """The verdict kind of a row, in the order the validator tells them apart."""
 
@@ -219,6 +246,10 @@ class CsvValidationResult:
     # patch repair (`correction_patch`) keeps of a rejected answer and which
     # sources it sends back. Empty when the block itself is missing.
     rows: tuple[RowVerdict, ...] = ()
+    # The window's sources named (`row_ids`) by a `sub` or `discard` row that failed, model-local before
+    # remapping, source ids after. Their row's error already sends them back, so the coverage check does not
+    # report them missing again; a patch repair (`correction_patch.repair_base`) counts the errors from the same set.
+    failed_sources: tuple[str, ...] = ()
 
     def repair_messages(self, *, guidance: bool = True) -> tuple[str, ...]:
         """Everything a repair round shows the model about this answer, in order: the errors, the turn notes
@@ -226,7 +257,7 @@ class CsvValidationResult:
         renders all of it into its instruction and lists the rest beside it (``guidance=False``): transports that
         show both would otherwise give the guidance twice."""
 
-        tail = (self.split_guidance,) if guidance and self.split_guidance else ()
+        tail = (coded("long_merge_guidance", self.split_guidance),) if guidance and self.split_guidance else ()
         return (*self.errors, *self.turn_notes, *tail)
 
 
@@ -300,7 +331,7 @@ def _window_errors(
     """
 
     empty = (
-        "Translated CSV contains no valid rows."
+        coded("no_rows", "Translated CSV contains no valid rows.")
         if not segments and not any(e.startswith("Translated CSV") for e in errors)
         else ""
     )
@@ -374,16 +405,17 @@ class SpkCheck:
         value = cell.strip()
         tracks = self.allowed(source_ids) if self.allowed is not None else None
         if not value:
-            return [f"Row {row_number} has an empty spk cell; write {self.legal(tracks)}."]
+            return [coded("spk_empty", f"Row {row_number} has an empty spk cell; write {self.legal(tracks)}.")]
         match = _SPK_TRACK.fullmatch(value)
         if match is not None:
             if tracks is None or int(match.group(1)) in tracks:
                 return []
-            return [f"Row {row_number} has spk `{value}`, a track neither the profiles list nor its `track` cells "
-                    f"show; write {self.legal(tracks)}."]
+            return [coded("spk_unknown_track",
+                          f"Row {row_number} has spk `{value}`, a track neither the profiles list nor its `track` "
+                          f"cells show; write {self.legal(tracks)}.")]
         if value == SPK_ABSTAIN or (value.startswith(SPK_NEW_PREFIX) and value[1:].strip()):
             return []
-        return [f"Row {row_number} has spk `{value}`, which is no speaker; write {self.legal(tracks)}."]
+        return [coded("spk_invalid", f"Row {row_number} has spk `{value}`, which is no speaker; write {self.legal(tracks)}.")]
 
 
 #: The *product* artifact's columns -- `<stem>-annotated.csv`, not what the model
@@ -483,7 +515,7 @@ def _carries_start_and_guide_columns(parts: Sequence[str]) -> bool:
 
     return (
         len(parts) >= 10
-        and parts[0].strip().lower() in {"", KIND_SUB, KIND_INSERT}
+        and parts[0].strip().lower() in {"", *SUBTITLE_KINDS, KIND_INSERT}
         and _is_numeric_cell(parts[2])
         and _is_numeric_cell(parts[3])
         and _is_gap_cell(parts[4])
@@ -499,7 +531,7 @@ def _carries_duration_after_start(parts: Sequence[str], cells: int) -> bool:
 
     return (
         len(parts) == cells + 1
-        and parts[0].strip().lower() in {"", KIND_SUB, KIND_INSERT}
+        and parts[0].strip().lower() in {"", *SUBTITLE_KINDS, KIND_INSERT}
         and _is_numeric_cell(parts[2])
         and _is_numeric_cell(parts[3])
         and parts[cells - 1].strip().lower() in CONFIDENCE_LEVELS
@@ -517,7 +549,7 @@ def _carries_guide_columns(parts: Sequence[str]) -> bool:
 
     return (
         len(parts) >= 9
-        and parts[0].strip().lower() in {"", KIND_SUB}
+        and parts[0].strip().lower() in {"", *SUBTITLE_KINDS}
         and _is_numeric_cell(parts[2])
         and _is_gap_cell(parts[3])
         and parts[6].strip().lower() in CONFIDENCE_LEVELS
@@ -530,20 +562,23 @@ LONG_MERGE_SPLIT_FRAGMENT = "fragment_repair_long_merge_split_v1.md"
 
 
 def _long_merge_errors(
-    row_number: int, start: float, end: float, translation: str, limits: Thresholds
+    source_ids: Sequence[str], start: float, end: float, translation: str, limits: Thresholds
 ) -> List[str]:
     """A merged row past the absolute threshold: its span from ``start`` to ``end`` -- the cue it becomes, at
-    the 0.1 s the window shows -- or its translation's weighted characters, the same bounds the prompt states."""
+    the 0.1 s the window shows -- or its translation's weighted characters, the same bounds the prompt states.
+    The error names the row by its `position` (``source_ids``, as written), not by its row number: a model
+    read "Row N" as source N and spent its retries on the wrong row (2026-11-17)."""
 
     span = round(end - start, 1)
     chars = weighted_char_count(translation)
     if span <= limits.absolute_seconds and chars <= limits.absolute_chars:
         return []
-    return [
-        f"Row {row_number} merges sources into {span:.1f}s and {format_weighted_char_count(chars)} weighted chars, "
+    return [coded(
+        "long_merge",
+        f"The row with position {','.join(source_ids)} merges sources into {span:.1f}s and {format_weighted_char_count(chars)} weighted chars, "
         f"past the absolute limit for a merged row ({limits.absolute_seconds}s / {limits.absolute_chars} chars); "
-        "split it into rows within the limit."
-    ]
+        "split it into rows within the limit.",
+    )]
 
 
 def looks_truncated_translated(text: str) -> bool:
@@ -587,12 +622,13 @@ def _refused_reply(
     return CsvValidationResult(
         ok=False,
         segments=[],
-        errors=[
+        errors=[coded(
+            "escaped_reply",
             "The reply is pure ASCII but carries literal escapes decoding to "
             f"non-ASCII text ({len(text)} chars, {text.count(chr(92))} "
             "backslashes). That is a transport fault rather than a content "
-            "one: the CLI escaped its own tool arguments."
-        ],
+            "one: the CLI escaped its own tool arguments.",
+        )],
         warnings=[],
     )
 
@@ -610,32 +646,33 @@ def _discard_row(
 
     parts = [p.strip() for p in row.split("|")]
     if len(parts) < 2 or not parts[1]:
-        return (), [], [f"Row {row_number}: discard row needs at least 'discard|<source_ids>'."]
+        return (), [], [coded("discard_malformed", f"Row {row_number}: discard row needs at least 'discard|<source_ids>'.")]
     disc_ids = tuple(sid.strip() for sid in parts[1].split(",") if sid.strip())
     if not disc_ids:
-        return (), [], [f"Row {row_number}: discard row has no source ids."]
+        return (), [], [coded("no_ids", f"Row {row_number}: discard row has no source ids.")]
     row_errors: List[str] = []
     positions: List[int] = []
     local_seen: set[str] = set()
     for disc_id in disc_ids:
         if disc_id in local_seen:
-            row_errors.append(f"Row {row_number}: discard repeats source id {disc_id}.")
+            row_errors.append(coded("repeat_id", f"Row {row_number}: discard repeats source id {disc_id}."))
             continue
         local_seen.add(disc_id)
         if disc_id not in source_by_id:
-            row_errors.append(f"Row {row_number}: discard references unknown source id {disc_id}.")
+            row_errors.append(coded("unknown_id", f"Row {row_number}: discard references unknown source id {disc_id}."))
         elif disc_id in seen_source_ids:
-            row_errors.append(f"Row {row_number}: source id {disc_id} already covered by a sub row; cannot discard.")
+            row_errors.append(coded("discard_conflict",
+                                    f"Row {row_number}: source id {disc_id} already covered by a sub row; cannot discard."))
         elif disc_id in discarded_ids:
-            row_errors.append(f"Row {row_number}: source id {disc_id} discarded more than once.")
+            row_errors.append(coded("duplicate_id", f"Row {row_number}: source id {disc_id} discarded more than once."))
         else:
             positions.append(source_index[disc_id])
     if positions and positions != sorted(positions):
-        row_errors.append(f"Row {row_number}: discard source ids must be in source order.")
+        row_errors.append(coded("source_order", f"Row {row_number}: discard source ids must be in source order."))
     if len(positions) > 1 and any(b - a != 1 for a, b in zip(positions, positions[1:])):
-        row_errors.append(f"Row {row_number}: discard source ids must be consecutive.")
+        row_errors.append(coded("non_consecutive", f"Row {row_number}: discard source ids must be consecutive."))
     if positions and positions[0] <= previous_last_position:
-        row_errors.append(f"Row {row_number} appears before an earlier output row.")
+        row_errors.append(coded("row_order", f"Row {row_number} appears before an earlier output row."))
     return disc_ids, positions, row_errors
 
 
@@ -650,9 +687,13 @@ def validate_translated_csv_text(
     polished: bool = False,
     max_merged_sources: int = TRANSLATED_MAX_MERGED_SOURCES,
     long_merge_limits: Thresholds | None = None,
+    accept_media: bool = False,
     spk: SpkCheck | None = None,
 ) -> CsvValidationResult:
     """Validate and parse the `<translated>` block into typed segments.
+
+    ``accept_media``: a side track's sound is in the recording, so a row may be `media` (`KIND_MEDIA`); without
+    it `media` is an unknown type like any other, kept as `sub` with a warning.
 
     Uses **top-level** `<translated>` extraction (sibling blocks only): mid-prose
     tag name-drops inside `<reasoning>` do not count.
@@ -709,7 +750,7 @@ def validate_translated_csv_text(
     source_index: dict[str, int] = {}
     for idx, segment in enumerate(source_segments):
         if segment.id in source_by_id:
-            errors.append(f"Source id {segment.id} appears more than once in the window.")
+            errors.append(coded("window_duplicate_source", f"Source id {segment.id} appears more than once in the window."))
             continue
         source_by_id[segment.id] = segment
         source_index[segment.id] = idx
@@ -721,10 +762,9 @@ def validate_translated_csv_text(
     text_cells = f"corrected_text, {POLISHED_COLUMN if polished else 'translation'} or note"
     translated_blocks = extract_top_level_tagged_blocks(text or "", "translated")
     if len(translated_blocks) != 1:
-        errors.append(
-            "Output must contain exactly one top-level "
-            "<translated>...</translated> block."
-        )
+        errors.append(coded(
+            "answer_block_count", "Output must contain exactly one top-level <translated>...</translated> block."
+        ))
         return CsvValidationResult(ok=False, segments=[], errors=errors, warnings=warnings)
 
     translated_segments: List[TranslatedCsvSegment] = []
@@ -738,10 +778,9 @@ def validate_translated_csv_text(
     if rows and rows[0] == expected_header:
         rows = rows[1:]
     elif require_headers:
-        errors.append(
-            "<translated> first non-empty line must be the exact CSV header: "
-            f"{expected_header}"
-        )
+        errors.append(coded(
+            "csv_header", f"<translated> first non-empty line must be the exact CSV header: {expected_header}"
+        ))
     if not rows and not expected_ids:
         # Nothing to cover, nothing to report. Only this case short-circuits:
         # a window that *has* sources must fall through so the v52 coverage
@@ -790,39 +829,21 @@ def validate_translated_csv_text(
             continue
         fields = _split_row_fields(row, has_start_column=require_start_column, has_spk_column=spk is not None)
         if fields is None:
-            parts = row.split("|")
-            if spk is not None and len(parts) == expected_header.count("|"):
-                what = f"no spk cell (after position, write {spk.legal()})"
-            elif forbid_start_column and _carries_start_and_guide_columns(parts):
-                what = "unexpected start, duration, gap and char_count columns"
-            elif require_start_column and _carries_start_and_guide_columns(parts):
-                what = "unexpected duration, gap and char_count columns"
-            elif not require_start_column and _carries_guide_columns(parts):
-                what = "unexpected duration, gap and char_count columns"
-            elif require_start_column and _carries_duration_after_start(parts, expected_header.count("|") + 1):
-                what = (f"an extra cell after start (`{parts[3].strip()}`, the input's duration copied over; "
-                        "write start only)")
-            else:
-                what = ""
-            errors.append(
-                f"Row {row_number} has {what}; expected {expected_header}."
-                if what
-                else f"Row {row_number} has {len(parts)} cells; every row has exactly "
-                f"{expected_header.count('|') + 1} ({expected_header}). A `|` inside {text_cells} "
-                "must be the full-width `｜`."
-            )
+            errors.append(_cell_count_error(row_number, row.split("|"), expected_header, text_cells, spk=spk,
+                                            require_start_column=require_start_column,
+                                            forbid_start_column=forbid_start_column))
             continue
 
         if require_start_column and not _is_numeric_cell(fields.start):
-            errors.append(
-                f"Row {row_number} must carry numeric start seconds as column 3."
-            )
+            errors.append(coded(
+                "start_column", f"Row {row_number} must carry numeric start seconds as column 3."
+            ))
             continue
 
         kind = fields.kind.strip().lower() or KIND_SUB
         if kind == KIND_PLAN:
             continue
-        if kind not in (KIND_SUB, KIND_INSERT):
+        if kind not in (KIND_SUB, KIND_INSERT) and not (accept_media and kind == KIND_MEDIA):
             warnings.append(
                 f"Row {row_number} has unknown type '{fields.kind.strip()}'; treated as sub."
             )
@@ -842,10 +863,9 @@ def validate_translated_csv_text(
             # allow_insert=False, so the emit/dedup/merge machinery behind this
             # branch was unreachable. `KIND_INSERT` itself stays -- knowledge
             # materials still read the type back out of older annotated.csv.
-            errors.append(
-                f"Row {row_number} uses type=insert, which is no longer part "
-                "of the output contract."
-            )
+            errors.append(coded(
+                "insert_row", f"Row {row_number} uses type=insert, which is no longer part of the output contract."
+            ))
             continue
 
         row_errors: List[str] = []
@@ -853,7 +873,7 @@ def validate_translated_csv_text(
             part.strip() for part in fields.position.split(",") if part.strip()
         )
         if not source_ids:
-            row_errors.append(f"Row {row_number} has no source ids.")
+            row_errors.append(coded("no_ids", f"Row {row_number} has no source ids."))
         # EXPERIMENT (relaxed 2026-07-20): the merged-source cap no longer
         # rejects. Over-cap merges are recorded as warnings only, so the models'
         # natural merge behavior can be observed without validation-forced
@@ -868,47 +888,45 @@ def validate_translated_csv_text(
         positions: List[int] = []
         for source_id in source_ids:
             if source_id in local_seen:
-                row_errors.append(f"Row {row_number} repeats source id {source_id}.")
+                row_errors.append(coded("repeat_id", f"Row {row_number} repeats source id {source_id}."))
                 continue
             local_seen.add(source_id)
             if source_id not in source_by_id:
-                row_errors.append(
-                    f"Row {row_number} references unknown source id {source_id}."
-                )
+                row_errors.append(coded(
+                    "unknown_id", f"Row {row_number} references unknown source id {source_id}."
+                ))
                 continue
             if source_id in seen_source_ids:
-                row_errors.append(
-                    f"Source id {source_id} appears in more than one output row."
-                )
+                row_errors.append(coded(
+                    "duplicate_id", f"Source id {source_id} appears in more than one output row."
+                ))
                 continue
             if source_id in discarded_ids:
-                row_errors.append(
-                    f"Source id {source_id} was already discarded; it cannot also "
-                    "appear in a sub row."
-                )
+                row_errors.append(coded(
+                    "discard_conflict", f"Source id {source_id} was already discarded; it cannot also appear in a sub row."
+                ))
                 continue
             positions.append(source_index[source_id])
 
         if positions and positions != sorted(positions):
-            row_errors.append(f"Row {row_number} source ids must be in source order.")
+            row_errors.append(coded("source_order", f"Row {row_number} source ids must be in source order."))
         if len(positions) > 1 and any(
             b - a != 1 for a, b in zip(positions, positions[1:])
         ):
-            row_errors.append(
-                f"Row {row_number} merges non-consecutive source ids; merged "
-                "sources must be adjacent."
-            )
+            row_errors.append(coded(
+                "non_consecutive", f"Row {row_number} merges non-consecutive source ids; merged sources must be adjacent."
+            ))
         if positions and positions[0] <= previous_last_position:
-            row_errors.append(f"Row {row_number} appears before an earlier output row.")
+            row_errors.append(coded("row_order", f"Row {row_number} appears before an earlier output row."))
         if spk is not None:
             row_errors.extend(spk.errors(row_number, fields.spk, source_ids))
 
         corrected_text = decode_text_cell(fields.corrected)
         if not corrected_text.strip():
-            row_errors.append(f"Row {row_number} has empty corrected text.")
+            row_errors.append(coded("empty_text", f"Row {row_number} has empty corrected text."))
         translation = decode_text_cell(fields.translation)
         if not polished and not translation.strip():
-            row_errors.append(f"Row {row_number} has empty translation text.")
+            row_errors.append(coded("empty_translation", f"Row {row_number} has empty translation text."))
         # what the row's length is measured by: an empty polished cell leaves the corrected text
         shown_text = translation if translation.strip() else corrected_text
 
@@ -921,7 +939,7 @@ def validate_translated_csv_text(
         # the last source's end, or later where a source of another speaker ends later
         end = line_groups.run_end(source_segments[positions[0]:positions[-1] + 1])
         if long_merge_limits is not None and len(positions) > 1:
-            long_merge = _long_merge_errors(row_number, first.start, end, shown_text, long_merge_limits)
+            long_merge = _long_merge_errors(source_ids, first.start, end, shown_text, long_merge_limits)
             if long_merge:
                 errors.extend(long_merge)
                 long_merges += 1
@@ -934,7 +952,7 @@ def validate_translated_csv_text(
                 end=end,
                 corrected_text=corrected_text,
                 translation=translation,
-                kind=KIND_SUB,
+                kind=kind,
                 conf=conf,
                 note=note,
                 spk=fields.spk.strip(),
@@ -948,15 +966,9 @@ def validate_translated_csv_text(
         RowVerdict(number, row, row_kind(row), tuple(errors[start:end]))
         for number, (row, start, end) in enumerate(zip(rows, row_starts, ends), start=1)
     )
-    errors.extend(
-        _window_errors(
-            errors,
-            translated_segments,
-            expected_ids,
-            seen_source_ids | discarded_ids,
-            discarded_ids,
-        )
-    )
+    failed_sources = _failed_sources(verdicts, source_index)
+    errors.extend(_window_errors(errors, translated_segments, expected_ids,
+                                 seen_source_ids | discarded_ids | set(failed_sources), discarded_ids))
 
     return CsvValidationResult(
         ok=not errors,
@@ -967,6 +979,47 @@ def validate_translated_csv_text(
         discarded_ids=tuple(sorted(discarded_ids, key=lambda s: source_index.get(s, 0))),
         long_merges=long_merges,
         rows=verdicts,
+        failed_sources=failed_sources,
+    )
+
+
+def _failed_sources(verdicts: Sequence[RowVerdict], source_index: Mapping[str, int]) -> tuple[str, ...]:
+    """The window's sources (`row_ids`) of the `sub` and `discard` rows that failed, in window order
+    (`CsvValidationResult.failed_sources`)."""
+
+    failed = {
+        source_id
+        for verdict in verdicts if not verdict.ok and verdict.kind in (KIND_SUB, KIND_DISCARD)
+        for source_id in row_ids(verdict.raw) if source_id in source_index
+    }
+    return tuple(sorted(failed, key=source_index.__getitem__))
+
+
+def _cell_count_error(row_number: int, parts: Sequence[str], expected_header: str, text_cells: str, *,
+                      spk: SpkCheck | None, require_start_column: bool, forbid_start_column: bool) -> str:
+    """The error for a row whose cells do not split as ``expected_header``'s: what it carries instead where that
+    reads unambiguously (a missing `spk`, the input's guide columns copied over), else its cell count."""
+
+    if spk is not None and len(parts) == expected_header.count("|"):
+        what = f"no spk cell (after position, write {spk.legal()})"
+    elif forbid_start_column and _carries_start_and_guide_columns(parts):
+        what = "unexpected start, duration, gap and char_count columns"
+    elif require_start_column and _carries_start_and_guide_columns(parts):
+        what = "unexpected duration, gap and char_count columns"
+    elif not require_start_column and _carries_guide_columns(parts):
+        what = "unexpected duration, gap and char_count columns"
+    elif require_start_column and _carries_duration_after_start(parts, expected_header.count("|") + 1):
+        what = (f"an extra cell after start (`{parts[3].strip()}`, the input's duration copied over; "
+                "write start only)")
+    else:
+        what = ""
+    return coded(
+        "cell_count",
+        f"Row {row_number} has {what}; expected {expected_header}."
+        if what
+        else f"Row {row_number} has {len(parts)} cells; every row has exactly "
+        f"{expected_header.count('|') + 1} ({expected_header}). A `|` inside {text_cells} "
+        "must be the full-width `｜`.",
     )
 
 
@@ -974,9 +1027,10 @@ def validate_translated_csv_text(
 #: `result.response` starts with this literal (docs/llm_local_agent_agy.md §7,
 #: about 4 in 26 calls on 2026-09-02).
 LEAKED_THOUGHT_PREFIX = "thought\n"
-LEAKED_THOUGHT_ERROR = (
+LEAKED_THOUGHT_ERROR = coded(
+    "leaked_thought",
     "The previous reply was your reasoning, not the answer. Return only the "
-    "answer, in the required blocks."
+    "answer, in the required blocks.",
 )
 
 
@@ -999,6 +1053,23 @@ def strip_leaked_thought(text: str, required: Sequence[str]) -> str | None:
 CORRECTION_ANSWER_TAGS: tuple[str, ...] = ("translated",)
 
 
+def _unmarked_media_as_sub(result: CsvValidationResult, source_segments: Sequence[SubtitleSegment]) -> CsvValidationResult:
+    """The speaker judge marked the media's own lines (`chunking.judges_media`): a `media` row is one only when every
+    source it stands for is marked (`SubtitleSegment.media`); any other is kept as `sub` with a warning."""
+
+    marked = {segment.id for segment in source_segments if segment.media}
+    demoted = [index for index, row in enumerate(result.segments)
+               if row.kind == KIND_MEDIA and not all(source in marked for source in row.source_ids)]
+    if not demoted:
+        return result
+    segments = list(result.segments)
+    for index in demoted:
+        segments[index] = replace(segments[index], kind=KIND_SUB)
+    return replace(result, segments=segments, warnings=[
+        *result.warnings, *(f"Row for sources {','.join(segments[index].source_ids)} is media but not every source is "
+                            "marked 媒体; treated as sub." for index in demoted)])
+
+
 def validate_correction_output_text(
     text: str,
     source_segments: Sequence[SubtitleSegment],
@@ -1007,10 +1078,12 @@ def validate_correction_output_text(
     thresholds: Thresholds,
     clip_start: float = 0.0,
     grouped: bool = False,
+    accept_media: bool = False,
     spk_allowed: Callable[[Sequence[str]], frozenset[int]] | None = None,
     spk_unchecked: bool = False,
 ) -> CsvValidationResult:
-    """Validate one correction reply against the exact served prompt variant.
+    """Validate one correction reply against the exact served prompt variant. ``accept_media``: a row may be `media`
+    where every source it stands for is marked (`_unmarked_media_as_sub`).
     ``grouped``: three passes' pass 2 (`SubtitleWindow.grouped`), where only a 可并 seam may be merged over,
     and the set served is the variant's grouped one (`prompt_variants.grouped_variant`), whatever name the
     caller holds. ``thresholds``: the window's (`SubtitleWindow.length_scale`); a set that does not follow the
@@ -1038,8 +1111,11 @@ def validate_correction_output_text(
         polished=variant.correct_only,
         max_merged_sources=variant.max_merged_sources or TRANSLATED_MAX_MERGED_SOURCES,
         long_merge_limits=thresholds if variant.rejects_long_merges else None,
+        accept_media=accept_media,
         spk=SpkCheck(spk_allowed, spk_unchecked) if variant.tracked else None,
     )
+    if accept_media:
+        result = _unmarked_media_as_sub(result, source_segments)
     # A leaked reasoning reply fails on structure anyway; saying *why* first
     # points the repair round at the cause instead of at missing blocks. A
     # reply that passes keeps passing: reasoning outside the blocks is not
@@ -1074,11 +1150,11 @@ def validate_correction_output_text(
         ).strip() if result.long_merges and not variant.correct_only else "",
         turn_violation_rows=rows,
         turn_notes=tuple(
-            load_prompt_template(
+            coded("turn_merge", load_prompt_template(
                 note, ids=",".join(ids), source=source(ids),
                 # which value the turn column shows there: 换人, 同时 or 换回 (one pass)
                 seam=(seam.get(source(ids)) or Seam.CHANGE).value,
-            ).strip()
+            ).strip())
             for ids in rows
         ),
     )
@@ -1105,25 +1181,27 @@ def _with_placeholder(result: CsvValidationResult, source_segments: Sequence[Sub
 
     sources_differ = len({segment.text.strip() for segment in source_segments}) > 1
     if len(cells) >= UNIFORM_ROWS_MIN and len(set(cells)) == 1 and sources_differ:
-        error = load_prompt_template(
+        error = coded("uniform_rows", load_prompt_template(
             "fragment_uniform_rows_error_v1.md", strict=True, rows=len(cells), sample=" | ".join(cells[0]),
-        ).strip()
+        ).strip())
         return replace(result, ok=False, errors=[*result.errors, error])
     placeholders = sum(
         1 for corrected, translation in cells
         if corrected.casefold() in PLACEHOLDER_CELLS or translation.casefold() in PLACEHOLDER_CELLS
     )
     if placeholders * 2 > len(cells):
-        error = load_prompt_template(
+        error = coded("placeholder_rows", load_prompt_template(
             "fragment_placeholder_rows_error_v1.md", strict=True, rows=len(cells), count=placeholders,
-        ).strip()
+        ).strip())
         return replace(result, ok=False, errors=[*result.errors, error])
     return result
 
 
 def _with_shift(result: CsvValidationResult, source_segments: Sequence[SubtitleSegment]) -> CsvValidationResult:
     """Send back an answer whose rows slid off their sources (`serial_shift`), naming where each slide starts
-    and what its start source itself says. One error for all of them; each slide's rows go back on their own."""
+    and what its start source itself says. One error for all of them; each slide's rows go back on their own.
+    `media` rows stay out, as in `_with_placeholder`: their text follows a side track, so it may well read far
+    from its source."""
 
     text = {segment.id: segment.text for segment in source_segments}
     shifts = find_shifts(
@@ -1134,13 +1212,13 @@ def _with_shift(result: CsvValidationResult, source_segments: Sequence[SubtitleS
         return result
     from .prompt_compose import load_prompt_template
 
-    error = "\n".join(
+    error = coded("serial_shift", "\n".join(
         load_prompt_template(
             "fragment_serial_shift_error_v1.md", strict=True, start=shift.start, rows=shift.rows, match=shift.match,
             sample=shift.sample, end=shift.sources[-1], own=text[shift.start],
         ).strip()
         for shift in shifts
-    )
+    ))
     shifted = tuple(source_id for shift in shifts for source_id in shift.sources)
     return replace(result, ok=False, errors=[*result.errors, error], shifted_sources=shifted)
 
@@ -1202,6 +1280,7 @@ def remap_validation_source_ids(
             for ids in result.turn_violation_rows
         ),
         shifted_sources=tuple(id_map.source_id_for_local(source_id) for source_id in result.shifted_sources),
+        failed_sources=tuple(id_map.source_id_for_local(source_id) for source_id in result.failed_sources),
         translation_shift=result.translation_shift and replace(
             result.translation_shift,
             start=id_map.source_id_for_local(result.translation_shift.start),
@@ -1250,6 +1329,7 @@ def _validate_window(text: str, window: SubtitleWindow, variant: CorrectionVaria
                      spk_unchecked: bool = False, spk_any_track: bool = False) -> CsvValidationResult:
     thresholds = Thresholds.at(window.length_scale)
     id_map = WindowIdMap.from_window(window)
+    media = judges_media(window.grouped or has_seams(window.segments), window.side_tracks)
     result = validate_correction_output_text(
         text,
         id_map.localize_segments(window.segments),
@@ -1257,6 +1337,7 @@ def _validate_window(text: str, window: SubtitleWindow, variant: CorrectionVaria
         thresholds=thresholds,
         clip_start=window.clip_start,
         grouped=window.grouped,
+        accept_media=media,
         spk_allowed=None if spk_any_track else _spk_allowed(window, id_map),
         spk_unchecked=spk_unchecked,
     )
@@ -1324,6 +1405,29 @@ def score_translated_segments(
         "pass_ratio": pass_ratio,
         "passed": normalized <= pass_ratio,
     }
+
+
+def subtitle_rows(rows: Sequence[Any], *, hide_media: bool = False) -> List[Any]:
+    """The rows that are cues of a subtitle file, of rendered rows or `-annotated.csv` rows alike: a row with a
+    translation -- a correct-only task's filler line, its `polished` cell left empty, is none -- that is not a
+    `media` row the user's style hides (``hide_media``, `side_tracks.tracks.media_lines_hidden`). An unreadable
+    annotated row (None) stays, for the caller to name."""
+
+    return [row for row in rows if row is None or (
+        row.translation.strip() and not (hide_media and str(row.kind).strip().lower() == KIND_MEDIA))]
+
+
+def subtitle_rows_on_disk(rows: Sequence[Any], cues: int) -> List[Any] | None:
+    """`-annotated.csv`'s rows that are the cues of a subtitle file written from it, ``cues`` long; None when
+    neither reading fits. Read off the files rather than the style, which may have changed since they were
+    written: whether `media` rows were hidden is whichever count matches (the two differ only when there are
+    `media` rows, and then at most one matches)."""
+
+    for hide in (False, True):
+        shown = subtitle_rows(rows, hide_media=hide)
+        if len(shown) == cues:
+            return shown
+    return None
 
 
 def _row_position(segment: TranslatedCsvSegment) -> str:

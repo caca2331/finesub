@@ -182,6 +182,7 @@ def test_a_session_that_ends_with_the_turn_owed_leaves_its_passing_answer(tmp_pa
     record = _record(runtime)
     left = _proofread_left(record["proofread"], record["last_candidate"])
     assert record["last_candidate"] == DRAFT and left["status"] == inline_proofread.FALLBACK
+    assert left["error_codes"] == ["session_ended"]  # usage telemetry's fallback reason
     assert _proofread_left({}, record["last_candidate"]) is None
 
 

@@ -139,9 +139,10 @@ def main(arguments: list[str] | None = None) -> int:
         return 1
 
     if args.all_domains:
-        # agy registered a project per domain (and per tool slot) and has no
-        # unregister command; with the domains gone its records would point
-        # at nothing. Directory-owned, so re-registration leftovers go too.
+        # FineSub up to 0.7.3 registered an agy project per domain (and per
+        # tool slot), and agy has no unregister command; with the domains gone
+        # those records would point at nothing. Directory-owned, so every
+        # re-registration leftover goes too.
         for record in remove_project_records_under(targets):
             print(f"removed agy project record {record}")
 

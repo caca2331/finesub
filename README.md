@@ -1,167 +1,168 @@
-# finesub
+<div align="center">
 
-把长音频变成精修级中文字幕。
+<img src="docs/manual/assets/hero-banner.svg" alt="FineSub — 把长音频与直播录像转成时间轴对齐的中文字幕" width="100%" />
 
-```text
-音频/视频 → 人声分离 → 语音检测（VAD）+ 语音识别（ASR）→ 稳定化 → 大模型（LLM）纠错翻译 → 成品 SRT
-```
+<p>
+  <a href="https://pypi.org/project/finesub/"><img src="https://img.shields.io/pypi/v/finesub?color=38bdf8&label=PyPI&style=flat-square" alt="PyPI Version" /></a>
+  <a href="https://github.com/caca2331/finesub/releases"><img src="https://img.shields.io/github/v/release/caca2331/finesub?color=818cf8&label=Release&style=flat-square" alt="Latest Release" /></a>
+  <a href="https://github.com/caca2331/finesub/stargazers"><img src="https://img.shields.io/github/stars/caca2331/finesub?color=f59e0b&label=Stars&style=flat-square" alt="GitHub Stars" /></a>
+  <img src="https://img.shields.io/badge/Python-3.12%2B-34d399?style=flat-square" alt="Python 3.12+" />
+  <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux%20%7C%20macOS-64748b?style=flat-square" alt="Platform" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPLv3-blue?style=flat-square" alt="License GPLv3" /></a>
+</p>
 
-## 效果
+<p>
+  <strong>把直播录像、切片、播客与访谈，在自己电脑上转成时间轴对齐的中文字幕。</strong>
+</p>
 
-以主播游戏实况（日语）为例：
+<p>
+  <a href="docs/manual/quickstart/index.md"><strong>快速上手</strong></a> ·
+  <a href="docs/manual/index.md">完整功能手册</a> ·
+  <a href="examples/README.md">实战示例与对比</a> ·
+  <a href="CHANGELOG.md">更新日志</a> ·
+  <a href="https://github.com/caca2331/finesub/discussions">社区讨论</a>
+</p>
 
-**时间轴**——原生 Whisper（语音识别模型）输出 vs 稳定化后、还没纠错的原文字幕（下称 raw 轴）：
+</div>
 
-```
-# 原生 Whisper（幻觉 + 碎片 + 超长句）
-00:00:24.500 --> 00:00:27.800  ご視聴ありがとうござい          ← ASR 幻觉
-00:00:27.800 --> 00:00:29.100  あの、なんだっけ?              
-00:00:29.100 --> 00:00:30.200  メミじゃなくて、                ← 碎片
-00:00:30.200 --> 00:00:31.500  ユメじゃなくて                  ← 碎片
-00:00:34.800 --> 00:00:42.000  じゃあなんかがなんかして 最後の遺産が時が来てそれを得て  ← 超长句
+<details>
+<summary><strong>English Summary</strong></summary>
 
-# 稳定化后（幻觉丢弃、碎片合并、超长句拆分、时间精准）
-00:00:27.800 --> 00:00:29.000  あの、なんだっけ?             
-00:00:29.600 --> 00:00:31.200  メミじゃなくて、ユメじゃなくて
-00:00:34.800 --> 00:00:37.850  じゃあなんかがなんかして
-00:00:38.144 --> 00:00:42.067  最後の遺産が時が来てそれを得て
-```
+**FineSub** is a local CLI tool that turns long audio and video (livestreams, clips, podcasts, interviews) into time-aligned Chinese subtitles.
 
-**纠错翻译**——结合音频/画面语境：
+- **Clean speech recognition**: strips background music and sound effects first, filters out common silent-segment hallucinations, and breaks speech into natural subtitle lines. You can run Whisper or MOSS locally, or switch to cloud transcription services (MAI-Transcribe-2.5, Qwen-Audio 3.1, ElevenLabs Scribe, MOSS Pro, Gemini Transcribe 1).
+- **Optional AI correction & translation**: lets an LLM listen to the audio (or inspect video frames) to fix misheard names and slang and translate into Chinese, using either the Gemini API or local AI CLI subscriptions (Antigravity, Codex, Claude Code, etc.), backed by a local knowledge base for recurring names and translation style.
+- **Multi-speaker & watch-along support**: optional speaker separation (default route is commercially usable) and side-track support for background anime/movie subtitles and live chat.
 
-| raw ASR                 | 纠错翻译后             |
-| ----------------------- | ----------------- |
-| `ほんまに?新書に変わってる。あ、ほんとだ。` | 真的吗？换成新衣服了。啊，真的耶。 |
-| `ネジがやっぱ分かりやすいな`         | 发条果然很明显呢。         |
-| `ごめんごめん 怖どらないで`         | 抱歉抱歉，别害怕。         |
+Install on Windows x64 with `uv tool install finesub`; Linux and macOS install from source. Full documentation is in Chinese.
 
-核心特色：
-
-1. **精准时间轴**——BGM、静默段不出幽灵字幕，尽量不漏真实语音，时间边界贴着说话的起止。
-2. **越用越准的纠错翻译**——LLM 结合音频、画面纠错并译成自然中文；加 `--knowledge update` 时把主播术语、角色名写回本地知识库，之后的任务自动用上。
-
-如果觉得好用，欢迎点个 [Star](https://github.com/caca2331/finesub) ⭐
-
-## 快速开始
-
-### 命令行 CLI（推荐）
-
-用 [uv](https://docs.astral.sh/uv/) 安装：
-
-```powershell
-winget install astral-sh.uv  # 没有 uv 的话先安装 uv（装完需开新终端再跑下一条）
-```
-
-```powershell
-uv tool install finesub
-```
-
-⚠ 用 `uv tool install` 装的安装版**只支持 Windows x64**；Linux / macOS 请走[源码安装](docs/manual/repo-install.md)。
-
-安装的是一个轻量外壳：首次运行时自动装好隔离的 Python 运行环境（无需预装 Python）与 FFmpeg，模型按需下载，都放在 `%LOCALAPPDATA%\FineSub` 下；设置（`config.toml`）、API Key（`.env`）与知识库在其中的 `user-data` 里。C 盘放不下、要搬盘见[资源与大文件](docs/manual/resources.md)，其余子命令与卸载见 [cli/README.md](cli/README.md)。以后升级跑 `uv tool upgrade finesub`；升级前看一眼 [CHANGELOG](CHANGELOG.md) 里新版本开头的「升级前要看的」（要改的配置、会不会重建运行环境、要重新下载的东西）。
-
-### 源码安装
-
-想改代码或跑开发版的话，clone 仓库后按 [仓库安装](docs/manual/repo-install.md) 装好依赖（含 ASR 必需的补丁版 CTranslate2），入口是 `python -m finesub.pipeline`，参数与下文的 `finesub` 完全相同。
-
-### 一条命令出字幕
-
-要得到中文字幕（下面的 `--stage final-srt`），先配好一把 Gemini 免费 key，或配好本机 agent（见下面列表里的 agent 一条）。
-在 `%LOCALAPPDATA%\FineSub\user-data\.env` 里写（没有这个文件就新建；第一次运行任务之前连 `user-data` 目录也还没有，一起建上；第二行的 Exa key 可选，有它联网查资料更好）：
-
-```text
-GEMINI_FREE={"main":"AIza..."}
-EXA_KEYS={"exa1":"exa-..."}
-```
-
-两家 key 去哪申请、怎么确认配上了，见 [环境配置](docs/manual/env.md)。
-
-```powershell
-# 音频、视频输入都可
-finesub <输入名>.mp4 --language ja --extra-info "主播四月一日，原神直播切片" --stage final-srt --knowledge update
-
-# URL 也行
-finesub "https://www.bilibili.com/video/BVxxxx" --stage final-srt --name "四月一看PV"
-```
-
-其中：
-
-- 输入（文件或 URL）写在 `finesub` 后面第一个；写在选项后面时，产物落到当前目录的 `out\` 下、不进下文的任务目录；
-- 不传 `--language` 时本机 Whisper 自动检测语言；换用别的转写后端（`--asr`）或日语微调模型时请给上，见 [转写后端](docs/manual/asr-backend-choice.md)；
-- 纠错默认只给模型听音频；要它也看画面（名牌、对话框），加 `--llm-media video`（更费额度）。听音频、看画面都只有出厂的 Gemini API 与 agy 的 Gemini 做得到，别的模型只读文字，见[模型选择](docs/manual/models.md#各后端的使用体验)；
-- `--extra-info` 提供背景信息（主播名、游戏名、关键专名等），能显著提升纠错准确率，非必须。写进去的要求（某种写法、要放进字幕的歌词等）会被照做。只对这一次的翻译风格要求写进 `--extra-style`，如 `--extra-style "人名保留日文原文"`（例子与它和风格条目的关系见[知识库](docs/manual/knowledge.md#风格条目style记住一套翻译习惯)）。
-- 不传 `--stage` 则默认停在 raw SRT（ASR 结果；不用云端转写时不调 API）；加 `--stage final-srt` 跑 LLM 纠错翻译。`--stage` 依次是 `vocal` → `aligned` → `stable` → `raw-srt` → `translated-srt` → `final-srt`，各停在哪见 [运行产物](docs/manual/outputs.md#--stage指定停止的阶段)。这一步需要配置 API 或 agent，二选一或组合：
-  - API：需要配好 Gemini API key（写进上面 `user-data` 下的 `.env`）；推荐再配上 Exa API key；都是免费的，见 [环境配置](docs/manual/env.md)。免费额度一天大约够纠 3–4 小时素材（默认档，不含 `--knowledge update` 的知识更新，它也占同样的次数；估算的依据与别的档见[同一页](docs/manual/env.md#geminigoogle-ai-studio)），用完就停、第二天续跑。连不上 Google 的网络（如中国大陆）要先设代理，见[走代理](docs/manual/model-routing.md#走代理api-proxy)。
-  - agent：使用 **Antigravity（下称 agy，用它的命令行工具）/ Codex CLI / Claude Code** 已有的订阅额度运行。其中 agy 提供了现成预设，且是本机 agent 里唯一能听音频的（Gemini API 也能听）。配置与细节见 [本机 Agent 后端](docs/manual/agent.md)。
-- LLM 阶段默认是 `--llm-difficulty intermediate`：强模型一步纠错翻译，适合多数素材。多人对谈、要分清谁在说时加 `--llm-difficulty quality`（更贵，成品字幕不标人名，它多做的几步见 [说话人分离](docs/manual/diarization.md)）；免费额度用完或要大量便宜跑时用 `efficiency`。见 [模型路由](docs/manual/model-routing.md#difficulty-是定位)。
-- 知识库（主播术语、角色名等）**默认读取但不写入**（`--knowledge read`）：已有内容会自动注入，本次任务不改动它。传 `--knowledge update` 才在纠错后把本次的发现写回；传 `--knowledge none` 则完全不读也不写。
-- 传 `--name` 以指定和覆盖输入名。
-- `--style <名字>` 让译文沿用知识库里记好的一套翻译口味（某字幕组的用词与断句习惯）；不传时怎么挑、怎么建一套，见 [知识库](docs/manual/knowledge.md#风格条目style记住一套翻译习惯)。
-
-运行结束后，在任务目录里查看字幕：安装版跑单个输入时是 `%LOCALAPPDATA%\FineSub\tasks\<输入名>-<时间>-<后缀>\`（跑完会打印；用 `finesub relocate` 搬过盘的，看 `finesub doctor` 里 `tasks` 那一行），批量运行与源码运行是当前目录下的 `out/<输入名>/`。字幕文件：`<输入名>.srt`（成品）与 `<输入名>-raw.srt`（未经纠错的原文）。其余文件的含义与可删除范围，见 [运行产物](docs/manual/outputs.md)。
-
-中途停下（额度用完、出错、Ctrl+C）时，原样再跑同一条命令就接着上次做，已完成的部分不重做：安装版按输入文件（或 URL）认任务，能接着做时开头打印 `Continuing task <任务名>`。中途停下时不打印任务目录，它就是 `tasks` 下以 `<输入名>-` 开头、时间最近的那个。
-
-**第一次用，先拿一段几分钟的视频或音频照上面的命令试跑一次**，确认 key、网络都通了再处理长素材。成功的样子：任务目录里有 `<输入名>.srt`，打开是中文。
-finesub 没有只处理一段时间的选项；手头只有整场直播时，先用 ffmpeg 截出前 5 分钟（本机要装有 ffmpeg，如 `winget install Gyan.FFmpeg`；安装版自带的那份不在命令行能直接用的路径上）：
-
-```powershell
-ffmpeg -i 整场.mp4 -t 300 -c copy 试跑.mp4
-```
-
-没成功时：提示没有可用的 API key，看[环境配置](docs/manual/env.md)；连不上 Google，看[走代理](docs/manual/model-routing.md#走代理api-proxy)；别的现象按[故障排查](docs/manual/troubleshooting.md)的症状表找。
-
-### 批量运行
-
-同一条命令传入多个输入（或 `--manifest tasks.jsonl`：一个每行写一项任务的清单文件）即为批量处理：三段流水线并行推进，单项失败不影响其他任务，运行期间可增删任务、调整优先级，中断后 `finesub --resume-batch` 续跑——细节见 [一次跑多个输入](docs/manual/batch.md)。
-
-## 它做了什么
-
-1. **人声分离**——去掉 BGM 和音效，仅保留人声。
-2. **VAD + ASR 对齐**——VAD（语音检测）找出哪段有人说话，再跑 Whisper，输出带时间戳的逐句转写。
-3. **ASR 稳定化**——去噪、合并碎片、丢弃幻觉，输出干净且时间精准的 raw 轴。
-4. **LLM 纠错翻译**——结合音频/画面语境纠正误听、翻译成中文、进一步合并和丢弃，输出成品字幕。
-    - 多模态纠错：结合音频/画面纠正 ASR 误听（专名、同音词、口误）
-    - 翻译成自然中文（而非生硬的机翻风格）
-    - 合并碎片成完整句（严守时长/字数门槛）
-    - 丢弃复读幻觉、套话、无意义填充词
-    - 输出置信度标注，低置信行建议人工核对
-
-> LLM 怎么选模型、难度档与额度，见 [模型路由配置](docs/manual/model-routing.md)；知识库见 [知识库](docs/manual/knowledge.md)。
-
-## 环境要求
-
-| 阶段         | 需要                                 |
-| ---------- | ---------------------------------- |
-| 人声分离 + ASR | NVIDIA、AMD 或 Intel 显卡（Intel 为实验级，见下；没有也能跑，回退 CPU）、≥8GB 内存 |
-| LLM 纠错翻译   | 无需 GPU；≥4GB 内存；ffmpeg（安装版自动提供；源码运行要自己装） |
-
-N 卡须为 **RTX 20 系或更新**（GTX 1660 / 1650，和部分其他卡亦可）。显存 ≥4GB；≥8GB 更佳。驱动要 570 或更新（`nvidia-smi` 右上角的 CUDA Version 显示 12.8 或更高即可），不用另装 CUDA。WSL2 + N 卡是官方支持，A 卡、Intel 卡、原生 Linux 与 macOS 是实验支持，这几种都只走源码装法，各自支持到什么程度见 [平台与支持等级](docs/manual/resources.md)；完整型号表、各档位的显存要求与不支持时的处理方式也在那份。
-
-URL 输入用 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 下载，它支持的站点都能直接给链接（实测过 YouTube 与 B 站）；安装版第一次给 URL 时自动下载它。下载失败时的办法见 [故障排查](docs/manual/troubleshooting.md)。
-
-## 反馈问题
-
-结果不对、想发给开发者时，打一个反馈包：
-
-- **用 `uv tool install` 装的**：把这次任务的目录（跑完时打印的那个，见上文「一条命令出字幕」）和 `%LOCALAPPDATA%\FineSub\user-data\logs\` 一起压缩成 zip。
-- **源码安装的**：把这次的 `out/<输入名>/`（在你运行命令的那个目录下）和仓库根目录下的 `logs/` 一起压缩成 zip。手边有 Claude Code、Codex 这类编码 agent 的，也可以在仓库目录里对它说「把这次出问题的任务打个包」，它把字幕、参数、LLM 问答记录、运行日志与人声轨打成桌面上的一个 zip，只生成文件、不代为发送。包里有什么、怎么只贡献精修过的字幕而不带音频，见 [让 AI agent 替你做的几件事](docs/manual/agent-tasks.md#把出问题的那次打包好方便你发给开发者)。
-
-打好的包通过你和开发者平常的联系方式（社交软件等）发过去；没有别的联系方式，就在 [GitHub Issues](https://github.com/caca2331/finesub/issues) 新开一个、附上它。⚠ 包里有这次的人声音频和本机路径（含用户名），发到公开的 Issue 之前想清楚；附件太大传不上时，先在 Issue 里把问题写清楚。
-
-## 相关项目
-
-- [Nonoka Sub X](https://github.com/Ricori/nonoka-sub-x/)——第三方图形工作站，带 UI 界面和更多编辑功能。以 finesub 的算法引擎为转写与翻译内核，外加多轨时间轴、波形、ASS 实时渲染与视频压制。
-- [Yanami Sub](https://github.com/tuzibuqiahuluobo/yanami-sub)——第三方 Windows 桌面字幕工作台，基于 finesub，提供图形界面、批处理、资源管理、知识库与应用内更新。
-- [audio-overlap-removal](https://github.com/caca2331/audio-overlap-removal)——从混合音频里剔除一条**已知**的参考音轨，尤其是带人声的；参考轨和混合里的那份可以时间线不一致（暂停、跳转、变速、有损编码都处理）。可以使 ASR 由此不识别媒体音轨，而专注识别主要内容。
-- [flowocr](https://github.com/caca2331/FlowOCR)——读出视频画面上出现过的所有文字（字幕、对话框、名牌、标注），每条带精确到帧的起止时间、按位置自动分轨，产出 SRT 或原位叠加的 ASS；有原文剧本时可把字幕对上剧本。与 finesub 的语音字幕互补。
-
-## 文档
-
-面向使用者的文档都在 [使用手册](docs/manual/index.md)，那份索引按任务分组：安装与 API key、运行产物、调参、批量、知识库、模型与额度、显卡与搬盘、故障排查。另有 [知识库样板](examples/knowledge/)——迷你骨架条目。
-
-如需了解实现层：[开发者说明](README_DEV.md) 为入口，`docs/` 根下的其余文件面向开发者（约定见 [docs/README.md](docs/README.md)）。
+</details>
 
 ---
 
-代码 [GPL-3.0-or-later](LICENSE)（自 0.5.0 起；0.4.x 及更早的发行版仍按 MIT 授权，不受本次变更影响）；`src/finesub/llm/prompt_templates/` 下的 prompt 明文 [CC BY-SA 4.0](src/finesub/llm/prompt_templates/LICENSE.md)。
+## 为什么用 FineSub
+
+普通的语音转文字工具在处理长视频、带 BGM 的游戏直播或多人对谈时，常出现纯音乐里编台词、句子切得太碎、听错人名和生硬机翻。FineSub 把人声分离、语音识别、清理断句和 AI 纠错翻译串成了一条本地命令行流程：
+
+- **时间轴对齐与幻觉过滤**：先剥离 BGM 与音效，再做语音识别与第二模型二次核对，滤掉纯音乐或静音段里常编出的假台词，同时合并碎片短句、按自然停顿切分超长句。
+- **可选用 LLM 听音频纠错翻译**：大模型可直接结合音频（按需也可看画面）修正近音误听与专有名词，译成口语化中文，并附带逐行置信度表（`-annotated.csv`），方便优先抽查模型自评把握较低的行。
+- **可积累的本地知识库**：加 `--knowledge update` 或把人工精修稿回喂，符合写入条件的专名、口头禅与翻译约定可入库，后续任务命中该条目时可供模型参考。
+- **本地与云端自由搭配**：本地识别不按时长收费，可直接产出原文字幕；中文纠错翻译可配 Gemini API（含每日免费额度）或调用本机已登录的 Antigravity / Codex / Claude Code 等订阅工具；转写阶段也可按需切换本地 MOSS、微软 MAI2、阿里云 Qwen-Audio、ElevenLabs Scribe 等后端。
+
+## 效果一眼看懂
+
+以下图示与表格为脱敏后的效果示意（完整样板见 [实战示例](examples/README.md)）：
+
+![原生 Whisper 与 FineSub 效果对比示意](docs/manual/assets/before-after-timeline.svg)
+
+| 原始语音识别（raw ASR） | FineSub 多模态纠错翻译后 | 改了什么 |
+| --- | --- | --- |
+| `ほんまに?新書に変わってる。あ、ほんとだ。` | 真的吗？换成新衣服了。啊，真的耶。 | 结合听感把近音误听「新書」修正为「新衣装」 |
+| `ネジがやっぱ分かりやすいな` | 发条果然很明显呢。 | 结合上下文与游戏术语译出 |
+| `ごめんごめん 怖どらないで` | 抱歉抱歉，别害怕。 | 结合听感修正口语吞音误听并口语化翻译 |
+
+> 想看完整的前后对比、置信度筛选和陪看旁轨演示？直接打开 [实战示例](examples/README.md) 或浏览器打开 [交互式效果对比页](examples/showcase/index.html)。
+
+## 工作流程
+
+![FineSub 字幕生成管线总览](docs/manual/assets/pipeline-overview.svg)
+
+## 3 步快速开始
+
+> 这里是精简版命令；首次上手请以 [快速上手](docs/manual/quickstart/index.md) 为准（含完整避坑说明）。Linux / macOS 与 AMD / Intel 显卡请看 [从源码安装](docs/manual/guide/source-install.md)。
+
+### 1. 安装（Windows x64）
+
+```powershell
+# 没有 uv 先跑：winget install astral-sh.uv，装完重开一个新终端
+uv tool install finesub
+finesub doctor
+```
+
+首次运行任务时会自动在 `%LOCALAPPDATA%\FineSub` 下载隔离的 Python 运行环境、FFmpeg 与识别模型（建议预留至少 20 GB 空间），无需手动安装 Python 或 CUDA。`finesub doctor` 怎么看详见 [安装 FineSub](docs/manual/quickstart/install.md)。
+
+### 2. 配一把免费 AI Key（或用本机订阅）
+
+中国大陆用户需先开启可访问 Google 的代理，并在 `%LOCALAPPDATA%\FineSub\user-data\config.toml`（没有就新建）写好 `[api]` 下的 HTTP 代理端口（例如 `proxy = "http://127.0.0.1:7890"`）。
+
+在 [Google AI Studio](https://aistudio.google.com/apikey) 申请免费 Key，写进 `%LOCALAPPDATA%\FineSub\user-data\.env`（目录或文件不存在就新建）：
+
+```text
+GEMINI_FREE={"main":"AIza你的密钥"}
+```
+
+保存后在 PowerShell 运行 `finesub keys`，能看到打码后的 `GEMINI_FREE` 即表示文件配置正确。详细步骤、代理写法见 [接入 AI 纠错翻译](docs/manual/quickstart/setup-ai.md)；改用本机已登录的 AI 订阅见 [用本机 AI 订阅跑](docs/manual/guide/agent.md)。
+
+### 3. 跑出第一份中文字幕
+
+在 PowerShell 里先 `cd` 到视频所在文件夹（或把视频文件拖进窗口得到完整路径），拿一段 3–5 分钟的短视频试跑：
+
+```powershell
+finesub 试跑.mp4 --language ja --extra-info "主播某某，游戏实况切片" --stage final-srt
+```
+
+> 也支持直接传 B 站 / YouTube 链接（同样带上 `--language`，例如 `finesub "https://www.bilibili.com/video/BVxxxx" --language ja --stage final-srt --name "试跑切片"`，详见 [参数调优参考](docs/manual/guide/tuning.md#输入下载与运行环境)）。
+
+跑完后终端会打印任务目录，里面的 **`<输入名>.srt`** 就是成品中文字幕。如果中途断网或免费额度用尽，**原样再跑同一条命令**就会接着上次的进度继续。完整试跑与播放器加载说明见 [跑出第一份中文字幕](docs/manual/quickstart/first-subtitle.md)。
+
+## 完整功能一览
+
+跑通第一份字幕后，按你的场景在 [完整功能手册](docs/manual/index.md) 里按需查阅：
+
+| 功能 | 一句话说明 | 手册入口 |
+| --- | --- | --- |
+| **产物与抽查** | 用 `-annotated.csv` 优先抽查低置信行、精修回喂、单步重跑 | [运行产物与阶段控制](docs/manual/guide/outputs.md) |
+| **多引擎转写** | 自由切换本机 Whisper、本地 MOSS、MAI2、Qwen-Audio、Scribe、MOSS Pro、Gemini Transcribe 1 | [转写后端选择](docs/manual/guide/asr-backends.md) |
+| **说话人分离** | 多人对谈自动分轨防跨人合并，支持按人导出原文（默认 `nemotron3` 路线组件均可商用） | [说话人分离](docs/manual/guide/diarization.md) |
+| **中文只纠错** | 判定为中文的素材切为「只纠错、不翻译、统一简体」（一体转写须给 `--language zh`），输出忠实版与润色版 | [中文素材处理](docs/manual/guide/chinese.md) |
+| **陪看与弹幕旁轨** | 喂入作品字幕与直播弹幕，辅助区分作品台词、参考弹幕理解梗 | [背景媒体与直播弹幕](docs/manual/guide/side-tracks.md) |
+| **学习型知识库** | 沉淀主播专名、一键拉取游戏官方专名表、固定翻译风格、多人共享词库 | [知识库与翻译风格](docs/manual/guide/knowledge.md) |
+| **批量流水线** | 一次传多文件或任务清单（`tasks.jsonl`），支持运行中加任务、插队与断点续批 | [批量处理](docs/manual/guide/batch.md) |
+| **本机 AI 工具** | 支持调用本机 Antigravity / Codex / Claude Code / CodeBuddy（已有订阅或额度）及 dsh（DeepSeek Key）运行 LLM 层 | [用本机 AI 订阅跑](docs/manual/guide/agent.md) |
+| **用外部 Agent 驱动** | 通过自然语言 Prompt 让 Claude Code / Codex / Antigravity / Cursor 替你配置、跑任务、抽查与排错 | [让 AI Agent 替你调用与维护](docs/manual/guide/use-with-agent.md) |
+| **自定义模型** | 接入 DeepSeek、OpenRouter 或自建 OpenAI / Anthropic 兼容端点 | [接入自定义模型与端点](docs/manual/guide/custom-models.md) |
+
+## 环境要求
+
+| 阶段 | 要求 |
+| --- | --- |
+| **本地人声分离 + 语音识别** | 推荐 NVIDIA RTX 20 系及以上显卡（显存 ≥ 4 GB，推荐 ≥ 8 GB，驱动 ≥ 580）、内存 ≥ 8 GB；无显卡可自动回退 CPU 或改用云端转写 |
+| **LLM 纠错翻译** | 无需显卡，内存 ≥ 4 GB；安装版自带 FFmpeg，源码安装需自行安装含 `libx264` 的 FFmpeg |
+
+WSL2 + NVIDIA 为官方支持；原生 Linux、AMD / Intel 显卡与 macOS 为实验支持（走源码安装）。完整型号表、搬盘与卸载见 [硬件、磁盘与维护](docs/manual/guide/resources.md)。
+
+## 相关项目与生态
+
+- **[Nonoka Sub X](https://github.com/Ricori/nonoka-sub-x/)** —— 第三方图形字幕工作站，内置 FineSub 引擎，带多轨时间轴、波形、ASS 实时渲染与压制。
+- **[Yanami Sub](https://github.com/tuzibuqiahuluobo/yanami-sub)** —— 基于 FineSub 的第三方 Windows 桌面字幕工作台，提供图形界面、批处理与知识库管理。
+- **[audio-overlap-removal](https://github.com/caca2331/audio-overlap-removal)** —— 从混合录音里剔除已知参考音轨（如陪看动画原声），支持 `--subtitle` 的版本可同步输出对齐后的旁轨字幕。
+- **[FlowOCR](https://github.com/caca2331/FlowOCR)** —— 识别视频画面中的硬字幕、名牌与对话框等文字，与 FineSub 的语音字幕互补。
+
+## 反馈与开发
+
+- 遇到报错先看 [故障排查速查表](docs/manual/guide/troubleshooting.md)，或跑一次 `finesub doctor`。
+- 需要反馈问题或提建议，欢迎提交 [GitHub Issue](https://github.com/caca2331/finesub/issues)（附上 `finesub doctor` 输出与日志，**上传任务目录前请注意隐去个人路径与敏感音频**）。
+- FineSub 默认收集匿名用量数据（模型、开关、耗时、token 用量与错误类别，不含字幕、文件名、路径、网址与 Key）来改进项目；`finesub telemetry off` 关掉，收什么、怎么看见 [匿名用量数据](docs/manual/guide/telemetry.md)。
+- 想参与开发或查阅底层架构，请看 [开发者说明](README_DEV.md) 与 [docs/README.md](docs/README.md)。
+
+## 致谢
+
+- 感谢 B 站 UP 主 [因果交流電灯-](https://space.bilibili.com/389007) 对本项目的推广。
+- 感谢 B 站 UP 主 [希娜小姐应援会](https://space.bilibili.com/2096478794) 的字幕组精修字幕，为本项目的评测与调优提供了宝贵的参照。
+
+## Star History
+
+<a href="https://www.star-history.com/#caca2331/finesub&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=caca2331/finesub&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=caca2331/finesub&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=caca2331/finesub&type=Date" width="100%" />
+  </picture>
+</a>
+
+---
+
+## 开源许可
+
+- 代码基于 [GPL-3.0-or-later](LICENSE) 开源（自 0.5.0 起；0.4.x 及更早版本仍适用 MIT 许可）。
+- `src/finesub/llm/prompt_templates/` 下的提示词模板采用 [CC BY-SA 4.0](src/finesub/llm/prompt_templates/LICENSE.md) 许可。

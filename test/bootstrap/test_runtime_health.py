@@ -294,11 +294,11 @@ def test_the_repair_command_carries_a_custom_home(monkeypatch: pytest.MonkeyPatc
     [
         ("1.0", "1.0.0", True),
         ("2024.01", "2024.1", True),
-        ("2.11.0+cu128", "2.11+cu128", True),
+        ("2.11.0+cu130", "2.11+cu130", True),
         ("4.8.1+finesub0.4.0.cu128", "4.8.1+finesub0.4.0.cu128", True),
         ("2.4.0", "2.5.0", False),
         ("1.0rc1", "1.0", False),
-        ("2.11.0+cu128", "2.11.0", False),
+        ("2.11.0+cu130", "2.11.0", False),
     ],
 )
 def test_versions_compare_the_way_pep_440_does(installed: str, locked: str, same: bool) -> None:

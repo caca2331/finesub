@@ -211,6 +211,12 @@ class CorrectionRequest:
     #: The separated vocals the judge listens to; None = beside the stable by the pipeline's rule,
     #: else `audio_path` with a warning.
     vocal_audio: Path | None = None
+    #: A side-track file (`side_tracks`, `--side-track`): put beside the stable as the task's own when the task
+    #: runs, read as it is by a plan. None = whatever the task already has there.
+    side_track: Path | None = None
+    #: How the side tracks' chat is condensed before the windows are cut (`side_tracks.condense.MODES`). None =
+    #: `[llm] chat_condense`, then `auto`; a resumed task keeps the route its record says (`side_tracks.condense.run`).
+    chat_condense: str | None = None
     #: Pass 3, the proofreading of the finished subtitles (`stages/proofread`): `auto` runs it at the quality
     #: difficulty, `on` at every difficulty, `off` never -- whichever way the task runs (`stages/three_pass`).
     proofread: str = "auto"
@@ -265,6 +271,16 @@ def resolved_request(request: CorrectionRequest) -> CorrectionRequest:
     if request.inline_proofread not in PROOFREAD_MODES:
         raise CorrectionRequestError(
             f"unknown inline proofread mode {request.inline_proofread!r}; use {'|'.join(PROOFREAD_MODES)}"
+        )
+    from .side_tracks.condense import MODES as CHAT_CONDENSE_MODES
+
+    try:
+        chat_condense = settings.CHAT_CONDENSE.resolve(request.chat_condense)
+    except ValueError as exc:
+        raise CorrectionRequestError(str(exc)) from exc
+    if chat_condense not in CHAT_CONDENSE_MODES:
+        raise CorrectionRequestError(
+            f"unknown chat condensation {chat_condense!r}; use {'|'.join(CHAT_CONDENSE_MODES)}"
         )
     profile = request.profile
     knowledge = CODE_DEFAULTS["knowledge"] if request.knowledge is None else request.knowledge
@@ -325,4 +341,5 @@ def resolved_request(request: CorrectionRequest) -> CorrectionRequest:
         max_window_subtitle_tokens=window_cap,
         max_retries_per_window=retries,
         max_replacements_per_window=replacements,
+        chat_condense=chat_condense,
     )

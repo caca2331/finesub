@@ -1,105 +1,10 @@
-"""Chunk geometry for the Sortformer loop.
+"""Long-file featurizing geometry for Nemotron-3's front end (`chunking.py`).
 
-Two of these guard a defect that already happened: the loop bounded a step's
-predictions by the tensor width rather than the valid length, which let the
-embeddings outrun their predictions on the final short chunk. Nothing raised --
-the speaker cache was updated with misaligned pairs -- until a step contained a
-silence frame, which is why a five-minute file passed and a sixty-minute one
-crashed.
+The streaming Sortformer loop's window tests left with it (2026-12-13, tag
+`archive/diarizen-sortformer/last`).
 """
 
 from __future__ import annotations
-
-from finesub.speech.diarization.chunking import (
-    ChunkWindow,
-    SortformerGeometry,
-    chunk_prediction_span,
-    chunk_windows,
-    pre_encoded_length,
-)
-
-GEOMETRY = SortformerGeometry()
-
-#: ⚠ **The checkpoint's own geometry, pinned by value.** `SortformerGeometry`'s defaults are ours
-#: to move -- `chunk_right_context` went to 80 on 2026-09-20 -- and the parity test below asks a
-#: different question: does our windowing reproduce NeMo's loader *for the configuration NeMo was
-#: run with*. Letting it inherit the module default silently repointed it at a geometry NeMo never
-#: saw, and its widths went from [1512, 1520, 1448] to [2144, 2152, 1448] while still calling
-#: itself a parity test. Parity is about the algorithm; what we choose to feed it is a separate
-#: decision, and the two must not share a constant.
-NEMO_GEOMETRY = SortformerGeometry(chunk_right_context=1)
-
-
-def windows(total, valid=None, geometry=None):
-    geometry = geometry or GEOMETRY
-    return list(chunk_windows(total, valid if valid is not None else total, geometry))
-
-
-def test_first_window_has_no_left_context_and_the_rest_do():
-    got = windows(GEOMETRY.chunk_frames * 3)
-    assert got[0].left == 0, "nothing precedes the first chunk"
-    assert all(window.left == GEOMETRY.subsampling_factor for window in got[1:])
-
-
-def test_last_window_has_no_right_context():
-    got = windows(GEOMETRY.chunk_frames * 3)
-    assert got[-1].right == 0
-    # Read off the geometry, not written as `subsampling_factor`: those were the same number only
-    # while `chunk_right_context` was 1, so the literal was a coincidence rather than a contract.
-    lookahead = GEOMETRY.chunk_right_context * GEOMETRY.subsampling_factor
-    assert all(window.right == lookahead for window in got[:-1])
-
-
-def test_windows_tile_the_sequence_exactly():
-    total = GEOMETRY.chunk_frames * 4 + 137
-    got = windows(total)
-    assert got[0].start == 0
-    assert got[-1].end == total
-    for earlier, later in zip(got, got[1:]):
-        assert earlier.end == later.start, "chunks abut; only the context overlaps"
-
-
-def test_a_300_second_file_matches_nemos_own_loader():
-    # 300s -> 30001 frames, padded to 30016 by the front end's pad_to=16.
-    got = windows(30016, valid=30000, geometry=NEMO_GEOMETRY)
-    assert len(got) == 20
-    assert [got[0].width, got[1].width, got[-1].width] == [1512, 1520, 1448]
-    assert got[-1].valid_frames == 1432, "the tail of the window is feature padding"
-
-
-def test_valid_frames_stops_at_the_audio_not_the_padding():
-    got = windows(30016, valid=30000)
-    assert all(window.valid_frames == window.width for window in got[:-1])
-    assert got[-1].valid_frames < got[-1].width
-
-
-def test_pre_encoded_length_matches_three_stride_two_convolutions():
-    assert pre_encoded_length(1512, 8) == 189
-    assert pre_encoded_length(1520, 8) == 190
-    assert pre_encoded_length(1448, 8) == 181
-
-
-def test_prediction_span_is_bounded_by_the_valid_length_not_the_width():
-    # The final chunk of a 300s file: 181 frames wide, 179 of them audio.
-    window = ChunkWindow(index=19, start=28576, end=30016, left=8, right=0, valid_frames=1432)
-    left, right, length = chunk_prediction_span(window, 181, 179, GEOMETRY)
-    assert (left, right) == (1, 0)
-    assert length == 178, "width would give 180, and the two extra frames have no predictions"
-
-
-def test_prediction_span_of_a_full_chunk_is_the_whole_chunk():
-    window = ChunkWindow(index=1, start=1504, end=3008, left=8, right=8, valid_frames=1520)
-    left, right, length = chunk_prediction_span(window, 190, 190, GEOMETRY)
-    assert (left, right, length) == (1, 1, 188)
-    assert length == GEOMETRY.chunk_len
-
-
-def test_one_short_file_is_a_single_window():
-    got = windows(640, valid=600)
-    assert len(got) == 1
-    assert (got[0].start, got[0].end, got[0].left, got[0].right) == (0, 640, 0, 0)
-    assert got[0].valid_frames == 600
-
 
 # -- long-file featurizing ----------------------------------------------------------------------
 #
@@ -108,7 +13,7 @@ def test_one_short_file_is_a_single_window():
 # a segment whose frame grid sits a fraction of a hop off the whole file's still produces plausible
 # features, and every one of them is wrong.
 
-from finesub.speech.diarization.chunking import (  # noqa: E402
+from finesub.speech.diarization.chunking import (
     FEATURE_HOP_SAMPLES,
     FEATURE_PAD_TO,
     feature_frame_counts,

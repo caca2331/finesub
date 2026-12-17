@@ -21,15 +21,18 @@
   against the sha256 the lock files pin, which catches a re-upload of a different
   build under the same tag without downloading the file.
 
-  One manifest entry pins no digest on purpose: ffmpeg carries `digest_from`,
-  because BtbN replaces the bytes behind its `latest` tag on every build (see
-  docs/cli-bootstrap-logging-download-plan.md 5.6). A reachable URL proves
-  nothing there, so for those the resolution itself is exercised -- if the
-  release API stops reporting a digest, provisioning breaks at install time and
-  this is where that shows up.
+  One manifest entry pins neither a file nor a digest on purpose: ffmpeg
+  carries `release` + `name_pattern` + `digest_from`, because BtbN replaces the
+  bytes behind its `latest` tag on every build and renames the file when its
+  release line moves (docs/download-routes.md, the moving-upstream section).
+  For those the resolution itself is exercised: some asset under the tag must
+  match the pattern and carry a digest, and its download URL must answer. When
+  upstream drops the major line the pattern names, this is where it shows up.
 
 .PARAMETER SkipDigest
-  Skip the `gh`-based digest cross-check (URL reachability only).
+  Skip everything that asks the release API: the digest cross-check of our own
+  assets and the resolution of `digest_from` entries (ffmpeg), which have no
+  fixed URL to probe and so go unchecked.
 #>
 [CmdletBinding()]
 param(
@@ -78,7 +81,6 @@ foreach ($relative in $pinnedFiles) {
           Own       = $isOwn
           Source    = New-Object System.Collections.ArrayList
           Sha256    = $null
-          Resolvable = $false
         }
       }
       if ($targets[$url].Source -notcontains $relative) {
@@ -94,12 +96,6 @@ foreach ($relative in $pinnedFiles) {
           $sha = [regex]::Match($lines[$j], 'sha256"?\s*[:=]\s*"(?<h>[0-9a-f]{64})"')
           if ($sha.Success) { $targets[$url].Sha256 = $sha.Groups['h'].Value }
         }
-        # `digest_from` means the manifest deliberately pins no digest and asks
-        # the release API for it at install time. Reachability alone does not
-        # prove that entry works, so the resolution gets exercised below.
-        if ($lines[$j] -match '"digest_from"\s*:\s*"github-release-api"') {
-          $targets[$url].Resolvable = $true
-        }
       }
     }
   }
@@ -107,6 +103,17 @@ foreach ($relative in $pinnedFiles) {
 
 if ($targets.Count -eq 0) {
   throw 'no pinned URLs found -- the extraction pattern or the file list has drifted'
+}
+
+# Entries that name a release and a file-name pattern instead of a file. Read
+# from the parsed manifest: there is no URL line to find.
+$resolvable = @(
+  (Get-Content -Raw -LiteralPath (Join-Path $repoRoot 'src/finesub_bootstrap/runtime-manifest.json') |
+    ConvertFrom-Json).resources |
+    Where-Object { $_.asset.PSObject.Properties.Name -contains 'digest_from' }
+)
+if ($resolvable.Count -eq 0) {
+  throw 'no resolvable entry in runtime-manifest.json -- ffmpeg is expected to be one'
 }
 
 function Test-Url {
@@ -149,7 +156,6 @@ foreach ($target in $targets.Values | Sort-Object -Property @{Expression = { -no
   [void]$results.Add([pscustomobject]@{
       Status = if ($ok) { "ok $code" } else { "FAIL $code" }
       Scope  = if ($target.Own) { 'own-release' } else { 'third-party' }
-      Pin    = if ($target.Resolvable) { 'api-digest' } else { 'pinned' }
       Asset  = Split-Path -Leaf ($target.Url -replace '\?.*$', '')
     })
 }
@@ -160,11 +166,56 @@ $results | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
 # API call each, neither downloading a byte:
 #   * pinned own-release assets -- does the tag still hold the bytes the locks
 #     pin? (catches a re-upload of a different build under the same tag)
-#   * `digest_from` assets -- can the digest still be resolved at all? For those
-#     the manifest pins nothing, so a reachable URL proves nothing on its own;
-#     if the API stops reporting a digest, provisioning fails at install time.
-if (-not $SkipDigest) {
-  foreach ($target in $targets.Values | Where-Object { $_.Resolvable -or ($_.Own -and $_.Sha256) }) {
+#   * `digest_from` assets -- can the file and its digest still be resolved at
+#     all? For those the manifest pins nothing; if no asset matches the pattern
+#     any more, or the API stops reporting a digest, provisioning fails at
+#     install time.
+if ($SkipDigest) {
+  foreach ($resource in $resolvable) {
+    Write-Host "skipped      $($resource.id) (-SkipDigest: resolved through the release API only)"
+  }
+}
+else {
+  foreach ($resource in $resolvable) {
+    $release = [regex]::Match(
+      $resource.asset.release,
+      '^https://github\.com/([^/]+)/([^/]+)/releases/tag/([^/]+)$'
+    )
+    if (-not $release.Success) {
+      [void]$failures.Add("not a GitHub release page: $($resource.asset.release)")
+      continue
+    }
+    $owner = $release.Groups[1].Value
+    $repo = $release.Groups[2].Value
+    $tag = [uri]::UnescapeDataString($release.Groups[3].Value)
+    $payload = & gh release view $tag --repo "$owner/$repo" --json assets 2>$null | Out-String
+    $matching = @()
+    if ($payload.Trim()) {
+      $matching = @(
+        (ConvertFrom-Json $payload).assets |
+          Where-Object { $_.name -cmatch "^(?:$($resource.asset.name_pattern))$" -and $_.state -eq 'uploaded' -and $_.digest }
+      )
+    }
+    if ($matching.Count -eq 0) {
+      [void]$failures.Add(
+        "no asset with a digest matches $($resource.asset.name_pattern) under $owner/$repo tag $tag" +
+        ' -- if upstream dropped that major line, move the pattern and `version` to the current one'
+      )
+      continue
+    }
+    foreach ($asset in $matching) {
+      $url = "https://github.com/$owner/$repo/releases/download/$([uri]::EscapeDataString($tag))/$([uri]::EscapeDataString($asset.name))"
+      $code = Test-Url -Url $url
+      if ($code -notin @('200', '206')) {
+        [void]$failures.Add("$code  $url  [$($resource.id), resolved]")
+        continue
+      }
+      $digest = ($asset.digest -replace '^sha256:', '').Trim()
+      Write-Host "resolves ok  $($resource.id) -> $($asset.name) ($tag) -> $($digest.Substring(0, 12))..."
+    }
+  }
+
+  foreach ($target in $targets.Values | Where-Object { $_.Own -and $_.Sha256 }) {
     $reference = Get-ReleaseAssetRef -Url $target.Url
     if (-not $reference) {
       [void]$failures.Add("not a GitHub release asset URL: $($target.Url)")
@@ -187,11 +238,6 @@ if (-not $SkipDigest) {
       continue
     }
     $digest = ($asset.digest -replace '^sha256:', '').Trim()
-    if ($target.Resolvable) {
-      # Nothing to compare against by design -- being answerable is the check.
-      Write-Host "resolves ok  $($reference.Name) ($($reference.Tag)) -> $($digest.Substring(0, 12))..."
-      continue
-    }
     if ($digest -ne $target.Sha256) {
       [void]$failures.Add(
         "digest mismatch for $($reference.Name)`n    release: $digest`n    locked:  $($target.Sha256)"
@@ -217,6 +263,8 @@ if ($failures.Count -gt 0) {
   else {
     Write-Host 'Third-party pin: upstream deleted or retagged it. Pick a new version and'
     Write-Host 'update url + size + sha256 together (the manifest verifies the digest).'
+    Write-Host 'A `digest_from` entry (ffmpeg) has no url to update: move its name_pattern'
+    Write-Host 'and version to a line upstream still publishes.'
   }
   exit 1
 }

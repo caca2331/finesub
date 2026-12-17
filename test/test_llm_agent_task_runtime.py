@@ -483,6 +483,8 @@ def test_submit_repairs_then_accepts_and_piggybacks_dependent_task(tmp_path) -> 
         "status": "repairable",
         "control_generation": 3,
         "validation_errors": ["answer must be ok"],
+        # the test's validator codes nothing (`validation_codes`)
+        "validation_error_codes": ["uncoded"],
         # The durable repair/submit ledger (docs §7) rides every verdict.
         "max_repair_attempts": 5,
         "repair_attempts": 1,

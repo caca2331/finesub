@@ -20,7 +20,7 @@ need rows to stand on.
 A flag is a warning, never a rejection (owner 2026-11-11: the cases are few and only in an experimental
 arm). Every set with a translation column is checked, basicA included (owner 2026-11-11, after 3.5 Flash
 Lite's readout). Readings behind the numbers (2026-11-11, about 1700 clean recorded answers with a
-translation column, and 204 of Flash Lite's): `docs/llm_harness_behavior.md` 「重试与拼接」.
+translation column, and 204 of Flash Lite's): `docs/experiments/llm-harness-calibrations.md`「translation_shift 译文错位检测标定」.
 """
 
 from __future__ import annotations

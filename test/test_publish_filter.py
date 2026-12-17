@@ -220,7 +220,7 @@ def test_no_public_document_names_a_file_in_a_stripped_path() -> None:
     first cleanup found such mentions it had passed over. A relative spelling
     counts only when the file really exists, because short prefixes collide
     with other things -- `archive/seg-start-onset-2026-07` in
-    `docs/wt-parallelism.md` is a git tag, not `docs/archive/`.
+    `docs/experiments/wt-parallelism.md` is a git tag, not `docs/archive/`.
     """
 
     private = [path.strip("/") for path in _array("PrivatePaths")]

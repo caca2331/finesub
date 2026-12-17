@@ -130,12 +130,14 @@ class ResourceManager:
     ) -> ResourceStatus:
         spec = self._spec(resource_id)
         if self.status(resource_id).state == "ready":
+            self.prune_other_versions(resource_id)
             return self.status(resource_id)
 
         root = self._resource_root(spec)
         final = self._version_dir(spec, spec.version)
         if self._required_files_exist(final, spec):
             self._write_pointer(root / "current.json", spec.version)
+            self.prune_other_versions(spec.id)
             return ResourceStatus(
                 id=spec.id,
                 version=spec.version,
@@ -149,8 +151,8 @@ class ResourceManager:
         # A resolvable asset becomes an ordinary pinned one here, before anything
         # touches the network for the file itself: everything below -- resume
         # bounds, progress totals, the size and digest checks -- only ever sees a
-        # pinned asset. `resolve_asset` is a no-op for the four that are pinned in
-        # the manifest, and for the one that is not it is a single sub-second API
+        # pinned asset. `resolve_asset` is a no-op for the resources pinned in the
+        # manifest, and for the one that is not it is a single sub-second API
         # call, which is why it gets no stage of its own.
         asset = resolve_asset(spec.asset)
         if stage is not None:
@@ -173,7 +175,11 @@ class ResourceManager:
             if spec.archive_type == "zip":
                 if stage is not None:
                     stage("extracting", "正在解压资源")
-                safe_extract_zip(downloaded, staging)
+                safe_extract_zip(
+                    downloaded,
+                    staging,
+                    strip_top_directory=spec.strip_top_directory,
+                )
             else:
                 shutil.copy2(downloaded, staging / downloaded.name)
             missing = [
@@ -222,11 +228,71 @@ class ResourceManager:
                 pass
             raise
 
+        self.prune_other_versions(spec.id)
         return ResourceStatus(
             id=spec.id,
             version=spec.version,
             state="ready",
         )
+
+    def prune_other_versions(self, resource_id: str) -> None:
+        """Best effort: drop this resource's other versions and their downloads.
+
+        Each version bump otherwise leaves the old copy behind for good -- for
+        ffmpeg about 0.6 GB per upgrade, its unpacked tree plus the archive.
+        Does nothing unless the pointer names the manifest's version, so nothing
+        that reads the pointer can be sent into a directory being removed, and a
+        still-usable older copy is never taken before its replacement is in.
+        What cannot be removed is skipped: a copy still running refuses the
+        delete on Windows. Callers run this on every check that finds the tool
+        ready, so a skipped copy goes on a later run rather than at the next
+        version bump. The current version's archive and a staging directory of
+        the current version (another install of it may be under way) stay.
+
+        Two cases are left alone as rare and cheap. The download cache can sit
+        in a data root that several installations share, so another
+        installation's archive or paused partial download of a different
+        version goes too (a file being written cannot be deleted on Windows).
+        And no lease is checked: a run of an older FineSub still going in the
+        same installation loses its copy and fails at its next ffmpeg call --
+        which needs the upgrade to have succeeded while that run held the old
+        executable open.
+        """
+
+        spec = self._spec(resource_id)
+        if self.active_version(resource_id) != spec.version:
+            return
+        keep = {spec.version, f"{spec.version}.staging", "current.json"}
+        root = self._resource_root(spec)
+        for entry in list(root.iterdir()) if root.is_dir() else []:
+            if entry.name in keep or not entry.is_dir():
+                continue
+            try:
+                remove_tree(entry)
+            except OSError:
+                pass
+
+        downloads = self.paths.cache / "downloads"
+        current = self.cache_path(spec.id).name
+        # `<id>-<version>.<ext>` plus its `.part`, `.part.expect` and `.lock`.
+        # An id that extends this one (`yt` and `yt-dlp`) owns its own files.
+        longer = [
+            other for other in self.resources
+            if other != spec.id and other.startswith(f"{spec.id}-")
+        ]
+        for entry in list(downloads.iterdir()) if downloads.is_dir() else []:
+            name = entry.name
+            if (
+                not name.startswith(f"{spec.id}-")
+                or name.startswith(current)
+                or any(name.startswith(f"{other}-") for other in longer)
+                or not entry.is_file()
+            ):
+                continue
+            try:
+                entry.unlink()
+            except OSError:
+                pass
 
     def cache_path(self, resource_id: str) -> Path:
         spec = self._spec(resource_id)

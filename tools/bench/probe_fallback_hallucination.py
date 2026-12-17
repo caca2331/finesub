@@ -12,7 +12,7 @@ the whole file there makes production decode exactly what the fallback would,
 through the production path.
 
 ⚠ Two details are load-bearing, and getting either wrong silently turns this
-into a tautology (it did once, see `bench-baselines.md` 17.3):
+into a tautology (it did once, see `docs/experiments/bench-baselines.md` 17.3):
 
 * `raw_segments` **and** `segments` both have to be replaced -- the failover
   predicate reads the first, the decoder reads the second;

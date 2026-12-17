@@ -28,18 +28,6 @@ SEPARATOR_CHECKPOINT = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 
 QWEN_REFEREE_CACHE_DIR = "models--Qwen--Qwen3-ASR-0.6B-hf"
 
-#: The DiariZen checkpoint and the speaker-embedding model it clusters with, as published.
-#: ⚠ A run never fetches these two: production loads TorchScript, not the checkpoint. They exist
-#: so `tools/diarizen_export/` can fetch the checkpoint once to trace it.
-DIARIZEN_CACHE_DIR = "models--BUT-FIT--diarizen-wavlm-large-s80-md-v2"
-WESPEAKER_CACHE_DIR = "models--pyannote--wespeaker-voxceleb-resnet34-LM"
-#: What `--diarize` DOES fetch (owner 2026-09-21): the DiariZen checkpoint above, exported to
-#: TorchScript by `tools/diarizen_export/` and hosted by us. Two repositories because a traced
-#: graph keeps the device it was traced on -- the CUDA build does not run on CPU and the CPU build
-#: does not run on CUDA -- and `snapshot_download` fetches a whole repository. ⚠ CC-BY-NC 4.0;
-#: the model cards and `docs/manual/diarization.md` say so.
-DIARIZEN_TS_CUDA_CACHE_DIR = "models--spurtcarl--finesub-diarizen-cuda"
-DIARIZEN_TS_CPU_CACHE_DIR = "models--spurtcarl--finesub-diarizen-cpu"
 #: What the default diarization backend fetches: Nemotron-3 straight from NVIDIA (only the two files
 #: the port opens, `listedOnly` in the manifest), and the voiceprint model plus PLDA from ours --
 #: both device builds in one repository, since together they are 54 MB. OpenMDW-1.1 and CC BY 4.0.
@@ -53,44 +41,33 @@ WHISPER_REPO_ID = "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
 WHISPER_CACHE_DIR = f"models--{WHISPER_REPO_ID.replace('/', '--')}"
 WHISPER_MLX_REPO_ID = "mlx-community/whisper-large-v3-turbo"
 WHISPER_MLX_CACHE_DIR = f"models--{WHISPER_MLX_REPO_ID.replace('/', '--')}"
-#: Only a CLI run with an explicit --model reaches this one.
-LEGACY_WHISPER_CACHE_DIR = "models--Systran--faster-whisper-large-v3"
-#: The Japanese-specialised alternative, a large-v3 finetune converted to
-#: CTranslate2. Also only reachable through an explicit ``--model``: it is a
-#: listed alternative, not part of the default roster, so no default run
-#: downloads it (it is absent from `PIPELINE_MODEL_IDS` on purpose).
-WHISPER_JA_REPO_ID = "TransWithAI/whisper-ja-1.5B-ct2"
-WHISPER_JA_CACHE_DIR = f"models--{WHISPER_JA_REPO_ID.replace('/', '--')}"
-#: Open MOSS-Transcribe-Diarize for `--asr moss-local`: like the Japanese model, fetched only by a run that picks it
+#: Open MOSS-Transcribe-Diarize for `--asr moss-local`: fetched only by a run that picks it
 #: (absent from `PIPELINE_MODEL_IDS`). Apache-2.0.
 MOSS_LOCAL_CACHE_DIR = "models--OpenMOSS-Team--MOSS-Transcribe-Diarize"
-#: Qwen3-ForcedAligner for `--asr-aligner` (on by default for the MOSS backends and 35t's repairs): fetched only by a
-#: run that uses it.
+#: Qwen3-ForcedAligner for `--asr-aligner` (on by default for the segment backends -- MOSS and Qwen -- and every
+#: Gemini word): fetched only by a run that uses it.
 QWEN_ALIGNER_CACHE_DIR = "models--Qwen--Qwen3-ForcedAligner-0.6B-hf"
-#: The sentence-boundary model every joint backend (`--asr mai2`, `gemini-35t`, `scribe`, `moss-local`, `moss-pro`) builds
-#: lines with.
+#: The sentence-boundary model every joint backend (`--asr mai2`, `gemini-transcribe`, `scribe`, `moss-local`, `moss-pro`,
+#: `qwen-asr`) builds lines with.
 SBD_CACHE_DIR = "models--1-800-BAD-CODE--xlm-roberta_punctuation_fullstop_truecase"
+#: FireRedVAD's audio event detector, whose singing output the same backends' repairs read (`--song-rescue`).
+FIREREDVAD_CACHE_DIR = "models--FireRedTeam--FireRedVAD"
 
 #: Repositories the pipeline pulls from Hugging Face, as cache directory names.
-#: Every repository any `--model` can reach, not just the default roster: this
+#: Every repository the manifest describes, not just the default roster: this
 #: tuple answers "does the conventional cache already hold weights of ours",
-#: and a machine whose only copy is the Japanese model should reuse that cache
+#: and a machine whose only copy is an opt-in model should reuse that cache
 #: exactly as one whose copy is the default.
 HF_REPO_DIRS = (
     QWEN_REFEREE_CACHE_DIR,
     WHISPER_CACHE_DIR,
     WHISPER_MLX_CACHE_DIR,
-    LEGACY_WHISPER_CACHE_DIR,
-    WHISPER_JA_CACHE_DIR,
-    DIARIZEN_CACHE_DIR,
-    WESPEAKER_CACHE_DIR,
-    DIARIZEN_TS_CUDA_CACHE_DIR,
-    DIARIZEN_TS_CPU_CACHE_DIR,
     NEMOTRON3_CACHE_DIR,
     SPEAKER_EMBEDDING_CACHE_DIR,
     MOSS_LOCAL_CACHE_DIR,
     QWEN_ALIGNER_CACHE_DIR,
     SBD_CACHE_DIR,
+    FIREREDVAD_CACHE_DIR,
 )
 
 #: Weights a default desktop run ends up downloading, in the order it reaches
@@ -104,24 +81,20 @@ HF_REPO_DIRS = (
 PIPELINE_MODEL_IDS = ("separator", "whisper", "qwen-referee")
 
 #: Manifest id -> cache directory, for every Hugging Face model
-#: `model_ensure` can fetch and verify. Wider than `PIPELINE_MODEL_IDS`:
-#: `whisper-ja` is never prefetched, but when an explicit `--model` does reach
-#: it, it deserves the same mirror routing and pinned-revision verification as
-#: the default weights rather than a bare lazy download.
+#: `model_ensure` can fetch and verify. Wider than `PIPELINE_MODEL_IDS`: an
+#: opt-in model is never prefetched, but when a run does reach it, it deserves
+#: the same mirror routing and pinned-revision verification as the default
+#: weights rather than a bare lazy download.
 _ENSURABLE_HF_CACHE_DIRS = {
     "whisper": WHISPER_CACHE_DIR,
     "whisper-mlx": WHISPER_MLX_CACHE_DIR,
-    "whisper-ja": WHISPER_JA_CACHE_DIR,
     "qwen-referee": QWEN_REFEREE_CACHE_DIR,
-    "diarizen": DIARIZEN_CACHE_DIR,
-    "wespeaker": WESPEAKER_CACHE_DIR,
-    "diarizen-ts-cuda": DIARIZEN_TS_CUDA_CACHE_DIR,
-    "diarizen-ts-cpu": DIARIZEN_TS_CPU_CACHE_DIR,
     "nemotron3": NEMOTRON3_CACHE_DIR,
     "speaker-embedding": SPEAKER_EMBEDDING_CACHE_DIR,
     "moss-transcribe-diarize": MOSS_LOCAL_CACHE_DIR,
     "qwen-aligner": QWEN_ALIGNER_CACHE_DIR,
     "sentence-boundary": SBD_CACHE_DIR,
+    "fireredvad-aed": FIREREDVAD_CACHE_DIR,
 }
 
 

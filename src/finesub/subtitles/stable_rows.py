@@ -24,6 +24,10 @@ the first cut points at the wrong line without any error (`test_stable_rows.py` 
 The readers after the LLM speaker judge (the correction, the `spk` column, the speaker exports) take these
 lines with what the judge heard applied (`speech.diarization.product`, built on `read_rows`).
 
+A line the overlap-cue rule joined from several (`speech.joint.lines.overlap_cues`) carries where it joined them
+(`CUE_PIECES`), as every other key of the stable's lines, through `read_rows`: the speaker judge shows those seams and
+may cut the line back at one (`cue_parts`, applied in the product layer).
+
 No speech or LLM dependency, so the light readers (`llm/chunking.py`) can import it.
 """
 
@@ -41,6 +45,9 @@ from ..text import words_to_text
 OVERLAY_SUFFIX = "-diar-rows.json"
 OVERLAY_VERSION = 1
 SPLIT_KEY = "split"
+#: A rule cue's pieces in order (only such a line has the key): each `{"word": its first word's index in the
+#: line's words, "start", "end": the piece's own times before the join, "speaker": its `line_speaker` before}`.
+CUE_PIECES = "cue_pieces"
 
 
 def overlay_path(stable_json: str | Path) -> Path:
@@ -183,16 +190,68 @@ def split_chosen(overlay: Mapping[str, Any] | None) -> bool:
 def halves(segment: Mapping[str, Any], at: int) -> tuple[dict[str, Any], dict[str, Any]]:
     """Line `segment` cut before word `at`: each half keeps the line's fields with its own words, text and
     time. Each half's text is rebuilt from its words, so a hand fix to the cut line's `text` alone does not
-    reach the halves. `id` and `alignment_events` stay with the line (events are evidence about the decode, and a
-    positional id would repeat); `speaker` is left as the line's, for the caller to replace."""
+    reach the halves. `id`, `alignment_events` and `CUE_PIECES` stay with the line (events are evidence about the
+    decode, a positional id would repeat, and the pieces' word indices are the whole line's); `speaker` is left as the
+    line's, for the caller to replace."""
     words = segment["words"]
-    line = {key: value for key, value in segment.items() if key not in ("id", "alignment_events")}
+    line = {key: value for key, value in segment.items() if key not in ("id", "alignment_events", CUE_PIECES)}
     left, right = copy.deepcopy(line), copy.deepcopy(line)
     left["words"], right["words"] = copy.deepcopy(words[:at]), copy.deepcopy(words[at:])
     left["text"], right["text"] = words_to_text(left["words"]), words_to_text(right["words"])
     left["end"] = float(words[at - 1]["end"])
     right["start"] = float(words[at]["start"])
     return left, right
+
+
+def _seconds(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def cue_pieces(segment: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    """A rule cue's pieces (`CUE_PIECES`), or None: a line the rule did not join, or one whose record does not fit
+    its words -- at least two pieces, the first at word 0, each later one further on and inside the words, each
+    with its times, and the pieces spelling the line's text (spaces aside: a hand fix to the text leaves the
+    seams unknown, and the line is then read as one)."""
+    pieces = segment.get(CUE_PIECES)
+    words = segment.get("words")
+    if not isinstance(pieces, list) or len(pieces) < 2 or not isinstance(words, list):
+        return None
+    at = [piece.get("word") if isinstance(piece, Mapping) else None for piece in pieces]
+    if any(isinstance(word, bool) or not isinstance(word, int) for word in at) or at[0] != 0 \
+            or any(b <= a for a, b in zip(at, at[1:])) or at[-1] >= len(words):
+        return None
+    if not all(_seconds(piece.get("start")) and _seconds(piece.get("end")) and piece["end"] >= piece["start"]
+               for piece in pieces):
+        return None
+    if any(not isinstance(word, Mapping) for word in words) or \
+            "".join(words_to_text(words).split()) != "".join(str(segment.get("text", "")).split()):
+        return None
+    return pieces
+
+
+def cue_parts(segment: Mapping[str, Any], seams: Sequence[int]) -> list[dict[str, Any]]:
+    """A rule cue (`cue_pieces` reads) cut back at `seams` (the k-th seam is the one before piece k, from 1): each
+    part the pieces between two cuts, with its words and its text rebuilt from them, from its first piece's own
+    start to its last piece's own end -- for a part of one piece, that piece's line as it was before the rule
+    joined it. Fields as `halves`; `speaker` left as the line's."""
+    pieces = cue_pieces(segment)
+    if pieces is None:
+        raise ValueError("not a rule cue whose pieces fit its words")
+    cuts = sorted(set(seams))
+    if not cuts or cuts[0] < 1 or cuts[-1] >= len(pieces):
+        raise ValueError(f"seams {list(seams)} outside 1..{len(pieces) - 1}")
+    words = segment["words"]
+    line = {key: value for key, value in segment.items() if key not in ("id", "alignment_events", CUE_PIECES)}
+    parts = []
+    for first, last in zip([0, *cuts], [*cuts, len(pieces)]):
+        part = copy.deepcopy(line)
+        low = int(pieces[first]["word"])
+        high = int(pieces[last]["word"]) if last < len(pieces) else len(words)
+        part["words"] = copy.deepcopy(words[low:high])
+        part["text"] = words_to_text(part["words"])
+        part["start"], part["end"] = float(pieces[first]["start"]), float(pieces[last - 1]["end"])
+        parts.append(part)
+    return parts
 
 
 def _labelled(segment: Any, speaker: Any) -> Any:

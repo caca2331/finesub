@@ -82,41 +82,21 @@ def characters(text: str) -> int:
     return len(re.sub(r"[\W_]", "", text))
 
 
-def resample(probabilities, frame_seconds: float, frames: int):
-    """Model-rate probabilities -> `frames` frames of `STEP`, each the overlap-weighted mean."""
-    import numpy as np
-
-    probabilities = np.asarray(probabilities)
-    ratio = STEP / frame_seconds
-    t = np.arange(frames, dtype=np.float64)
-    lo, hi = t * ratio, (t + 1) * ratio
-    first = np.floor(lo).astype(np.int64)
-    width = int(math.ceil(ratio)) + 1
-    index = first[:, None] + np.arange(width)[None, :]
-    stop = np.minimum(np.ceil(hi).astype(np.int64), len(probabilities))
-    weight = np.minimum(index + 1, hi[:, None]) - np.maximum(index, lo[:, None])
-    weight = np.where((index < stop[:, None]) & (weight > 0), weight, 0.0)
-    values = probabilities[np.clip(index, 0, len(probabilities) - 1)].astype(np.float64)
-    total = weight.sum(axis=1)
-    mean = (values * weight[:, :, None]).sum(axis=1) / np.where(total > 0, total, 1.0)[:, None]
-    return np.where(total[:, None] > 0, mean, 0.0).astype(np.float32)
-
-
 def slot_maps(local, hard, centroid_of_track, frames: int):
     """Per slot: the track each 20 ms frame belongs to (-1 = none) and the slot's majority purity.
 
     Plus each window's start frame and per-(window, slot) activity. Weighted by activity, masked by
-    activity as `diarizen_assemble.assemble` is -- not by `hard`.
+    activity as `chunk_assemble.assemble` is -- not by `hard`.
     """
     import numpy as np
 
-    from . import diarizen_assemble
+    from . import chunk_assemble
     from .nemotron3_backend import STEP_SECONDS
 
     chunks, per_window, slots = local.shape
     tracks = len(centroid_of_track)
     valid = np.array([centroid_of_track[k] >= 0 for k in range(tracks)])
-    starts = np.array([diarizen_assemble.closest_frame(c * STEP_SECONDS + 0.5 * diarizen_assemble.FRAME_DURATION)
+    starts = np.array([chunk_assemble.closest_frame(c * STEP_SECONDS + 0.5 * chunk_assemble.FRAME_DURATION)
                        for c in range(chunks)])
     activity = local.sum(axis=1)
     maps, purity = np.full((slots, frames), -1, dtype=np.int32), np.zeros(slots)
@@ -139,7 +119,7 @@ def slot_maps(local, hard, centroid_of_track, frames: int):
 
 
 def usable(evidence) -> bool:
-    """Whether this sidecar carries what the marks need (nemotron3 writes it; DiariZen and old files do not)."""
+    """Whether this sidecar carries what the marks need (nemotron3 writes it; other backends and old files do not)."""
     return evidence is not None and all(
         getattr(evidence, name, None) is not None for name in ("slot_grid", "slot_probs", "hard", "soft",
                                                                 "centroid_of_track", "native_activity"))

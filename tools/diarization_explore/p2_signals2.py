@@ -30,7 +30,7 @@ BUDGETS = (0.10, 0.15, 0.20, 0.25, 0.30, 0.40)
 
 
 def file_signals(ident, records):
-    from finesub.speech.diarization.diarizen_embed import chunk_masks
+    from finesub.speech.diarization.speaker_embed import chunk_masks
     stable = pf.reference(ident)[0]
     data = np.load(pf.CACHE / f"{ident}.npz")
     frames = data["native"].shape[0]

@@ -22,7 +22,7 @@ the AOTI arm is measured as it actually ships.
     python -m tools.separator_accel_bench.roofline --backend eager --iters 6
     python -m tools.separator_accel_bench.roofline --flops-only     # no GPU work
 
-Conclusions land in ``docs/separator-optimization.md``.
+Conclusions land in ``docs/experiments/separator-optimization.md``.
 """
 
 from __future__ import annotations

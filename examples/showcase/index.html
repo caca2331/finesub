@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FineSub 交互式效果对比演示</title>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --surface: #111c36;
+      --card: #0f172a;
+      --border: #1e293b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --indigo: #818cf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #f87171;
+      --badge-bg: #1e293b;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f8fafc;
+        --surface: #ffffff;
+        --card: #ffffff;
+        --border: #e2e8f0;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #0284c7;
+        --indigo: #4f46e5;
+        --green: #059669;
+        --amber: #d97706;
+        --red: #dc2626;
+        --badge-bg: #f1f5f9;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+    header {
+      margin-bottom: 28px;
+      padding: 28px;
+      border-radius: 16px;
+      background: linear-gradient(135deg, rgba(56,189,248,0.12), rgba(129,140,248,0.10));
+      border: 1px solid var(--border);
+    }
+    header h1 {
+      margin: 0 0 8px;
+      font-size: 28px;
+      letter-spacing: -0.02em;
+    }
+    header p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 15px;
+    }
+    .tabs {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .tab-btn:hover { border-color: var(--accent); }
+    .tab-btn.active {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+    .panel { display: none; }
+    .panel.active { display: block; }
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+    }
+    @media (max-width: 860px) {
+      .grid-3 { grid-template-columns: 1fr; }
+    }
+    .col-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 18px;
+    }
+    .col-title {
+      font-size: 15px;
+      font-weight: 700;
+      margin: 0 0 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .cue {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s, transform 0.1s;
+      background: var(--surface);
+    }
+    .cue:hover, .cue.selected {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+    .cue.bad { border-left: 3px solid var(--red); }
+    .cue.warn { border-left: 3px solid var(--amber); }
+    .cue.good { border-left: 3px solid var(--green); }
+    .cue-time {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: 11.5px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+    .cue-text { font-size: 14px; }
+    .pill {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: var(--badge-bg);
+      color: var(--muted);
+      margin-left: 6px;
+    }
+    .pill.red { color: var(--red); }
+    .pill.amber { color: var(--amber); }
+    .pill.green { color: var(--green); }
+    .pill.indigo { color: var(--indigo); }
+    .detail-box {
+      margin-top: 16px;
+      padding: 16px 20px;
+      border-radius: 12px;
+      background: var(--surface);
+      border: 1px solid var(--accent);
+      font-size: 14px;
+    }
+    .toolbar {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 14px;
+    }
+    .filter-btn {
+      padding: 6px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .filter-btn.active {
+      background: var(--indigo);
+      color: #fff;
+      border-color: var(--indigo);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--card);
+      border-radius: 12px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      font-size: 13.5px;
+    }
+    th, td {
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--surface);
+      font-weight: 700;
+      color: var(--muted);
+      font-size: 12.5px;
+    }
+    .spk-tag {
+      font-family: ui-monospace, monospace;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--badge-bg);
+      cursor: help;
+      white-space: nowrap;
+    }
+    .switch-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 16px;
+      padding: 12px 16px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+    }
+    .srt-preview {
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      white-space: pre-wrap;
+      font-size: 13px;
+    }
+    .note-banner {
+      margin-bottom: 14px;
+      padding: 10px 14px;
+      border-radius: 10px;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    footer {
+      margin-top: 40px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>FineSub 交互式效果对比演示</h1>
+      <p>离线单页体验（内置示意数据）：点击下方标签页，查看「原生 Whisper → 稳定化 → LLM 纠错翻译」对比、「annotated.csv 抽查器」以及「陪看旁轨隐藏预览」。</p>
+    </header>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="compare">1. 三阶段字幕对比</button>
+      <button class="tab-btn" data-tab="csv">2. annotated.csv 抽查器</button>
+      <button class="tab-btn" data-tab="sidetrack">3. 陪看旁轨与弹幕</button>
+    </div>
+
+    <!-- Tab 1 -->
+    <section id="tab-compare" class="panel active">
+      <div class="note-banner">说明：本页使用内置示意数据，展示原生 Whisper 直出、FineSub 稳定化（<code>raw-srt</code>）与 LLM 纠错翻译三个阶段的典型差异，不代表某次单一实跑的原样导出。</div>
+      <div class="grid-3">
+        <div class="col-card">
+          <h2 class="col-title">原生 Whisper 直出（示意） <span class="pill red">常见痛点</span></h2>
+          <div id="col-raw"></div>
+        </div>
+        <div class="col-card">
+          <h2 class="col-title">FineSub 稳定化（raw-srt 示意） <span class="pill indigo">时间轴整理</span></h2>
+          <div id="col-stable"></div>
+        </div>
+        <div class="col-card">
+          <h2 class="col-title">FineSub LLM 纠错翻译（示意） <span class="pill green">中文字幕</span></h2>
+          <div id="col-final"></div>
+        </div>
+      </div>
+      <div class="detail-box" id="compare-detail">
+        点击上方任意一条字幕，查看 FineSub 在这一句上做了哪些处理。
+      </div>
+    </section>
+
+    <!-- Tab 2 -->
+    <section id="tab-csv" class="panel">
+      <div class="note-banner">说明：本页使用合并演示数据，在日语样例基础上额外补入了 <code>low</code> 置信度与多说话人 <code>spk</code> 标记样例（与 <code>walkthrough-ja-stream/demo-annotated.csv</code> 单人样例不同），用于演示筛选与标签含义。</div>
+      <div class="toolbar">
+        <span style="font-size:13.5px;color:var(--muted);">按置信度筛选：</span>
+        <button class="filter-btn active" data-conf="all">全部（6 条）</button>
+        <button class="filter-btn" data-conf="high">high（高把握）</button>
+        <button class="filter-btn" data-conf="median">median（建议复核）</button>
+        <button class="filter-btn" data-conf="low">low（重点核对）</button>
+        <span style="font-size:12.5px;color:var(--muted);margin-left:auto;">提示：鼠标悬停在 spk 标签上可查看含义</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>位置</th>
+            <th>纠错后原文（corrected）</th>
+            <th>成品中文（translation）</th>
+            <th>置信度</th>
+            <th>说话人</th>
+            <th>改动说明（note）</th>
+          </tr>
+        </thead>
+        <tbody id="csv-body"></tbody>
+      </table>
+    </section>
+
+    <!-- Tab 3 -->
+    <section id="tab-sidetrack" class="panel">
+      <div class="note-banner">说明：本页使用内置示意数据，仅用于演示启用 <code>[背景媒体台词] 不显示</code> 后导出 SRT 隐藏 <code>media</code> 行的效果，并非对模型分人准确度的验证。</div>
+      <div class="switch-row">
+        <input type="checkbox" id="hide-media" checked />
+        <label for="hide-media" style="cursor:pointer;font-weight:600;">
+          在风格中启用 <code>[背景媒体台词] 不显示</code>（只保留主播与嘉宾吐槽，隐藏背景动画原声）
+        </label>
+      </div>
+      <div class="grid-3" style="grid-template-columns: 1.2fr 1fr;">
+        <div class="col-card">
+          <h2 class="col-title">带旁轨标注的识别结果 <span class="pill indigo">作品字幕 + 弹幕</span></h2>
+          <div id="sidetrack-rows"></div>
+        </div>
+        <div class="col-card">
+          <h2 class="col-title">导出的成品 SRT 实时预览 <span class="pill green">.srt</span></h2>
+          <div class="srt-preview" id="sidetrack-srt"></div>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      FineSub 示例演示页（纯静态零依赖，支持本地离线打开）· 完整手册见 <code>docs/manual/index.md</code>
+    </footer>
+  </div>
+
+  <script>
+    const compareItems = [
+      {
+        id: 1,
+        raw: { time: "00:24.500 → 00:27.800", text: "ご視聴ありがとうございます", tag: "BGM 幻觉", cls: "bad" },
+        stable: { time: "（已自动丢弃）", text: "人声分离 + 稳定化判定此段无真实人声", tag: "过滤幻觉", cls: "good" },
+        final: { time: "（保持画面干净）", text: "—", tag: "已清理", cls: "good" },
+        explain: "原生 Whisper 在纯 BGM 或静默段常凭空编出「感谢观看」等幻觉台词。FineSub 先剥离 BGM，再结合能量检测与二次校验过滤常见幻觉。"
+      },
+      {
+        id: 2,
+        raw: { time: "00:29.100 → 00:31.500", text: "メミじゃなくて、 / ユメじゃなくて", tag: "碎片拆散", cls: "warn" },
+        stable: { time: "00:29.600 → 00:30.350 / 00:30.380 → 00:31.200", text: "メミじゃなくて、 ｜ ユメじゃなくて", tag: "对齐起止", cls: "warn" },
+        final: { time: "00:29.600 → 00:31.700", text: "不是梅米，也不是梦……", tag: "LLM 合并", cls: "good" },
+        explain: "原本被切成两条短碎片，稳定化阶段先对齐起止时间，LLM 纠错翻译阶段再合并为自然的一句中文，并按后处理规则延展结尾防闪烁。"
+      },
+      {
+        id: 3,
+        raw: { time: "00:31.700 → 00:34.500", text: "ほんまに？新書に変わってる。あ、ほんとだ。", tag: "近音误听", cls: "warn" },
+        stable: { time: "00:31.700 → 00:34.500", text: "ほんまに？新書に変わってる。あ、ほんとだ。", tag: "时间对齐", cls: "warn" },
+        final: { time: "00:31.700 → 00:34.800", text: "真的吗？换成新衣服了。啊，真的耶。", tag: "听音频纠错", cls: "good" },
+        explain: "ASR 把「新衣装（しんいしょう）」误听成了近音词「新書（しんしょ）」。LLM 直接听音频片段并结合游戏语境修正为「新衣服」。"
+      },
+      {
+        id: 4,
+        raw: { time: "00:34.800 → 00:42.000", text: "じゃあなんかがなんかして 最後の遺産が時が来てそれを得て", tag: "7.2s 超长句", cls: "warn" },
+        stable: { time: "00:34.800 → 00:37.850 / 00:38.144 → 00:42.067", text: "じゃあなんかがなんかして ｜ 最後の遺産が時が来てそれを得て", tag: "自然断句", cls: "good" },
+        final: { time: "00:34.800 → 00:38.144 / 00:38.144 → 00:42.500", text: "然后发生了些什么事， ｜ 时机一到，就拿到了最后的遗产。", tag: "分条译文", cls: "good" },
+        explain: "超过阅读舒适长度的超长句，稳定化阶段在自然停顿点切分成两条，译文也保持对应分条。"
+      }
+    ];
+
+    const csvRows = [
+      { pos: "2,3", cor: "メミじゃなくて、ユメじゃなくて", tr: "不是梅米，也不是梦……", conf: "high", spk: "s1", spkTip: "s1：主讲人轨道 1", note: "合并碎片短句" },
+      { pos: "4", cor: "ほんまに？新衣装に変わってる。あ、ほんとだ。", tr: "真的吗？换成新衣服了。啊，真的耶。", conf: "high", spk: "s1", spkTip: "s1：主讲人轨道 1", note: "「新書」按听感与语境修正为「新衣装」" },
+      { pos: "7", cor: "あのお目付役がまた来たよ", tr: "那个负责监视的家伙又来了啊", conf: "median", spk: "s1+s2", spkTip: "s1+s2：s1 为主，叠加了 s2 的插话", note: "「お目つき役」修正为「お目付役」" },
+      { pos: "9", cor: "アルケーのギミック、ここで使うんだ", tr: "始基力机关是在这里用的啊", conf: "median", spk: "s1", spkTip: "s1：主讲人轨道 1", note: "「アルケ」按原神游戏专名表修正为「アルケー（始基力）」" },
+      { pos: "11", cor: "待って、今のBGMめっちゃ良くない？", tr: "等等，刚才那段 BGM 不是超好听吗？", conf: "high", spk: "s2<s1", spkTip: "s2<s1：声学层原判 s1，LLM 说话人裁判改判为 s2", note: "裁判按台词语境修正说话人" },
+      { pos: "14", cor: "（小声嘀咕，背景音效较重）……かも", tr: "……说不定吧", conf: "low", spk: "s1?(s2)", spkTip: "s1?(s2)：声学低置信标，第二候选人为 s2", note: "音效盖过前半句，建议人工听原音确认" }
+    ];
+
+    const sidetrackData = [
+      { idx: 1, type: "media", time: "00:00:12,500 --> 00:00:15,100", spk: "s1", text: "克罗诺斯机关的记录已全部清除", note: "据旁轨判定为背景动画台词" },
+      { idx: 2, type: "sub", time: "00:00:15,300 --> 00:00:17,400", spk: "s2", text: "哇，克罗诺斯机关是在这里登场的吗！？", note: "据作品字幕旁轨修正专名" },
+      { idx: 3, type: "sub", time: "00:00:17,500 --> 00:00:19,300", spk: "s3<s2", text: "等等，刚才那段 BGM 不是超好听吗？", note: "说话人裁判改判为嘉宾 s3" },
+      { idx: 4, type: "sub", time: "00:00:19,700 --> 00:00:22,100", spk: "s2", text: "弹幕说「作画堪比剧场版」，真的就是这样！", note: "参考直播弹幕旁轨修正" },
+      { idx: 5, type: "media", time: "00:00:22,600 --> 00:00:25,400", spk: "s1", text: "通往星海彼岸的航路，此刻正是开启之时", note: "据旁轨判定为背景动画台词" },
+      { idx: 6, type: "sub", time: "00:00:25,700 --> 00:00:27,600", spk: "s3", text: "鸡皮疙瘩都起来了，好在意后续！", note: "" }
+    ];
+
+    function renderCompare(selectedId = 3) {
+      const cols = { raw: document.getElementById("col-raw"), stable: document.getElementById("col-stable"), final: document.getElementById("col-final") };
+      Object.values(cols).forEach(el => el.innerHTML = "");
+      compareItems.forEach(item => {
+        ["raw", "stable", "final"].forEach(k => {
+          const d = item[k];
+          const div = document.createElement("div");
+          div.className = `cue ${d.cls}` + (item.id === selectedId ? " selected" : "");
+          div.innerHTML = `<div class="cue-time">${d.time} <span class="pill ${d.cls === 'bad' ? 'red' : d.cls === 'warn' ? 'amber' : 'green'}">${d.tag}</span></div><div class="cue-text">${d.text}</div>`;
+          div.onclick = () => renderCompare(item.id);
+          cols[k].appendChild(div);
+        });
+      });
+      const current = compareItems.find(i => i.id === selectedId);
+      document.getElementById("compare-detail").innerHTML = `<strong>第 ${selectedId} 组改动说明：</strong>${current.explain}`;
+    }
+
+    function renderCsv(filter = "all") {
+      const tbody = document.getElementById("csv-body");
+      tbody.innerHTML = "";
+      csvRows.filter(r => filter === "all" || r.conf === filter).forEach(r => {
+        const badgeCls = r.conf === "high" ? "green" : r.conf === "median" ? "amber" : "red";
+        const tr = document.createElement("tr");
+        tr.innerHTML = `
+          <td><code>${r.pos}</code></td>
+          <td>${r.cor}</td>
+          <td><strong>${r.tr}</strong></td>
+          <td><span class="pill ${badgeCls}">${r.conf}</span></td>
+          <td><span class="spk-tag" title="${r.spkTip}">${r.spk}</span></td>
+          <td style="color:var(--muted)">${r.note || "—"}</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    function renderSidetrack() {
+      const hideMedia = document.getElementById("hide-media").checked;
+      const list = document.getElementById("sidetrack-rows");
+      list.innerHTML = "";
+      sidetrackData.forEach(row => {
+        const isMedia = row.type === "media";
+        const div = document.createElement("div");
+        div.className = `cue ${isMedia ? "warn" : "good"}`;
+        if (hideMedia && isMedia) div.style.opacity = "0.45";
+        div.innerHTML = `
+          <div class="cue-time">${row.time}
+            <span class="pill ${isMedia ? "amber" : "green"}">${row.type}</span>
+            <span class="pill indigo">${row.spk}</span>
+          </div>
+          <div class="cue-text">${row.text}</div>
+          ${row.note ? `<div style="font-size:12px;color:var(--muted);margin-top:4px;">${row.note}</div>` : ""}
+        `;
+        list.appendChild(div);
+      });
+      const visible = sidetrackData.filter(r => !(hideMedia && r.type === "media"));
+      document.getElementById("sidetrack-srt").textContent = visible
+        .map((r, i) => `${i + 1}\n${r.time}\n${r.text}`)
+        .join("\n\n");
+    }
+
+    document.querySelectorAll(".tab-btn").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".panel").forEach(p => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      };
+    });
+
+    document.querySelectorAll(".filter-btn").forEach(btn => {
+      btn.onclick = () => {
+        document.querySelectorAll(".filter-btn").forEach(b => b.classList.remove("active"));
+        btn.classList.add("active");
+        renderCsv(btn.dataset.conf);
+      };
+    });
+
+    document.getElementById("hide-media").onchange = renderSidetrack;
+
+    renderCompare(3);
+    renderCsv("all");
+    renderSidetrack();
+  </script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 """Fixed-shape greedy decode for the Qwen3-ASR referee.
 
-Why this exists (docs/bench-baselines.md 21.6): the referee's decode step is
+Why this exists (docs/experiments/bench-baselines.md 21.6): the referee's decode step is
 launch-bound (~5 ms of GPU work in a ~60 ms step), so compiling the step into
 a CUDA graph is the lever -- but transformers' own static-cache compile path
 grows the 2-D attention mask by one column per token, and under

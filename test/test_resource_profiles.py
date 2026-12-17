@@ -246,7 +246,7 @@ def test_the_reserve_curve_passes_exactly_through_the_tier_figures() -> None:
 
 def test_auto_stops_at_standard_until_the_card_is_large_enough() -> None:
     """Room is not a reason to run three separator workers, and three is
-    measurably slower than two (`separator-optimization.md` E7) -- so promoting
+    measurably slower than two (`docs/experiments/separator-optimization.md` E7) -- so promoting
     a 16GB card to `high` would hand it a slower run for owning a bigger card.
 
     But room IS a reason to let the referee spend it, which is why the ceiling

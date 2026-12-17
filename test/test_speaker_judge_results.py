@@ -163,9 +163,10 @@ def test_a_moved_line_shows_both_sides(tmp_path):
     stable = write_stable(tmp_path, [low, plain(7), plain(5), None])
     write_sidecar(stable, [("1", "4", [{"row": "1", "track": 7, "from": 3}, {"row": "4", "track": 7, "from": None}])])
     cell = cells(stable, tmp_path)
-    assert cell(["1"]) == "s7<s3?(s5)"
-    assert cell(["2"]) == "s7"
-    assert cell(["4"]) == "s7<", "an unassigned source moved: the acoustic side is empty"
+    # numbered by first appearance, the tracks the lines end on first: raw 7 reads s1, 5 s2, then 3 (only acoustic) s3
+    assert cell(["1"]) == "s1<s3?(s2)"
+    assert cell(["2"]) == "s1"
+    assert cell(["4"]) == "s1<", "an unassigned source moved: the acoustic side is empty"
 
 
 def test_a_merged_line_ranks_its_tracks_by_time_and_keeps_the_acoustic_cell(tmp_path):
@@ -174,7 +175,7 @@ def test_a_merged_line_ranks_its_tracks_by_time_and_keeps_the_acoustic_cell(tmp_
     payload["segments"][2]["end"] = 10.0  # source 3 is the longest
     stable.write_text(json.dumps(payload), encoding="utf-8")
     write_sidecar(stable, [("1", "3", [{"row": "1", "track": 7, "from": 3}])])
-    assert cells(stable, tmp_path)(["1", "3"]) == "s3+s7<s3"
+    assert cells(stable, tmp_path)(["1", "3"]) == "s2+s1<s2", "raw 7 (row 1's) reads s1, raw 3 s2"
 
 
 # --- the split-track export ----------------------------------------------------------------------
@@ -192,9 +193,9 @@ def test_the_export_follows_the_sidecar_and_leaves_no_stale_file(tmp_path):
     (folder / "clip-speakers.ass").write_text("old", encoding="utf-8")
     write_sidecar(stable, [("1", "3", [{"row": "1", "track": 1, "from": 0}, {"row": "3", "label": "甲", "from": 0}])])
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False, announce=lambda *a, **k: None)
-    assert sorted(p.name for p in folder.iterdir()) == ["clip-speakers-speaker1.srt", "clip-speakers-speaker2.srt"]
-    assert "line 1" in (folder / "clip-speakers-speaker1.srt").read_text(encoding="utf-8")
-    assert "line 3" in (folder / "clip-speakers-speaker2.srt").read_text(encoding="utf-8")
+    assert sorted(p.name for p in folder.iterdir()) == ["clip-speakers-s1.srt", "clip-speakers-s2.srt"]
+    assert "line 1" in (folder / "clip-speakers-s1.srt").read_text(encoding="utf-8")
+    assert "line 3" in (folder / "clip-speakers-s2.srt").read_text(encoding="utf-8"), "甲's new track reads s2"
 
 
 def test_rejudging_one_window_keeps_the_others_numbers_when_its_count_holds(tmp_path):
@@ -210,8 +211,8 @@ def test_moved_filled_and_overlapping_sources_render_their_acoustic_cell(tmp_pat
     stable = write_stable(tmp_path, [filled, plain(5, 4), plain(7)])
     write_sidecar(stable, [("1", "3", [{"row": "1", "track": 7, "from": {"filled": 4}}, {"row": "2", "track": 7, "from": 5}])])
     cell = cells(stable, tmp_path)
-    assert cell(["1"]) == "s7<s4*"
-    assert cell(["2"]) == "s7<s5+s4"
+    assert cell(["1"]) == "s1<s2*", "raw 7 reads s1; the acoustic side's 4 then 5 read s2, s3"
+    assert cell(["2"]) == "s1<s3+s2"
 
 
 def test_a_carried_track_whose_window_no_longer_holds_falls_back(tmp_path):

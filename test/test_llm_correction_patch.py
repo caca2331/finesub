@@ -93,6 +93,36 @@ def test_a_patch_touching_a_merged_row_takes_the_whole_row_out() -> None:
     assert validate_correction_window_output(both.text, window, variant=CAPABLE_C).ok
 
 
+@pytest.mark.parametrize("bad_row", [
+    "sub|3|源3|译3",  # wrong cell count: fails before its ids are checked
+    "discard|3,3",  # a discard row with an error
+    "sub|3|源3||high|",  # only the translation is empty
+])
+def test_a_failed_row_is_not_also_reported_missing_and_still_patches(bad_row: str) -> None:
+    window = _window()
+    text = _answer([_sub("1"), _sub("2"), bad_row, _sub("4"), _sub("5"), _sub("6")])
+    result, base = _base(text, window)
+
+    assert not any("missing source" in error for error in result.errors)
+    assert result.errors == list(result.rows[2].errors)
+    assert result.failed_sources == ("s103",)  # remapped like every other id
+    assert base is not None and base.pending == ("3",)
+
+
+def test_a_legal_discard_covers_and_a_voided_row_does_not() -> None:
+    window = _window()
+    passed = validate_correction_window_output(
+        _answer([_sub("1"), _sub("2"), "discard|3", _sub("4"), _sub("5"), _sub("6")]), window, variant=CAPABLE_C)
+    assert passed.ok
+
+    # A voided row is not a row error: its source, rewritten by nobody, is reported missing.
+    result, base = _base(_answer([_sub("1"), _sub("2"), _sub("3") + "<void>", _sub("4"), _sub("5"), _sub("6")]),
+                         window)
+    assert result.errors == ["Translated missing source id(s): 3. Every source must be covered by a sub row or "
+                             "explicitly discarded with 'discard|<id>'."]
+    assert result.failed_sources == () and base is not None and base.pending == ("3",)
+
+
 def test_comment_lines_go_with_their_row() -> None:
     window = _window(4)
     text = _answer(["# 1 独立", _sub("1"), "# 2 的说明", "sub|2|bad", "# 3、4 合并", _sub("3,4")])
@@ -310,8 +340,8 @@ def test_a_placeholder_answer_is_rewritten_not_patched() -> None:
 
 
 def test_a_capsule_s_repair_input_shows_the_split_guidance_once_in_either_round(tmp_path) -> None:
-    """What a capsule's model reads (its stdin): the error list and the round's instruction. A patch round's
-    instruction holds the guidance and its list does not; a whole-answer round lists it under the stock wording."""
+    """What a capsule's model reads (its stdin): a patch round's instruction alone, which lists the errors and holds
+    the guidance; a whole-answer round's error list, the guidance last, under the stock wording."""
 
     import json
 
@@ -332,9 +362,10 @@ def test_a_capsule_s_repair_input_shows_the_split_guidance_once_in_either_round(
             previous_output=text, validation_errors=repair.all_errors, repair_instruction=repair.instruction(),
         )
         payload = json.loads(stdin)
-        shown = "\n".join([*payload["validation_errors"], payload["repair_instruction"]])
+        shown = "\n".join([*payload.get("validation_errors", ()), payload["repair_instruction"]])
         assert shown.count(head) == 1
         assert ("<patch>" in payload["repair_instruction"]) is (round_base is not None)
+        assert ("validation_errors" in payload) is (round_base is None)
 
 
 def test_a_long_merge_round_is_still_a_patch_and_its_instruction_carries_the_split_guidance_once() -> None:

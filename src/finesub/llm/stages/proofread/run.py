@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -28,11 +29,13 @@ from ...degeneration import Draw, pick_after_retry, redo_record, thinking_of
 from ...exchange_log import ExchangeLogger
 from ...exchange_metadata import llm_exchange_metadata
 from ...knowledge.base import append_task_artifact
-from ...output_protocol import TranslatedCsvSegment
+from ...validation_codes import from_exception, record_refusal
+from ...output_protocol import KIND_MEDIA, TranslatedCsvSegment
 from ...prompt_compose import load_prompt_template
 from ...routing.config import LLMRole
 from ...routing.model_router import FailureKind, classify_failure
 from ...run_context import bind_llm_worker, llm_worker_context
+from ...side_tracks.tracks import render_window_tracks
 from ...token_books import append_call_error, call_trace
 from .answers import AnswerError, Change, answer_of, parse_changes, restored
 from .prompt import Line, Window, proofread_prompt, window_context_of
@@ -50,6 +53,24 @@ TASK_GROUP = "correction-text"
 VALIDATOR_ID = "proofread-window"
 DONE = "done"
 FAILED = "failed"
+#: Development switch for the test of whether pass 3 should read the side tracks (side-track plan, 「pass 3 读不读
+#: 旁轨」): `1` shows each window the media tracks its correction window was shown, and heads a background media
+#: line's note with `MEDIA_NOTE` (pass 3's lines have no kind column). Unset in production.
+SIDE_TRACKS_ENV = "FINESUB_PROOFREAD_SIDE_TRACKS"
+MEDIA_NOTE = "作品台词"
+
+
+def side_track_text(windows: Sequence[Any]) -> dict[str, str]:
+    """Per correction window (`chunking.SubtitleWindow`), its media tracks over its clip range as the correction
+    window rendered them; the chat is left out. Nothing unless `SIDE_TRACKS_ENV` is `1`."""
+    if os.environ.get(SIDE_TRACKS_ENV) != "1":
+        return {}
+    texts: dict[str, str] = {}
+    for window in windows:
+        media = window.side_tracks.media_only() if window.side_tracks is not None else None
+        if media is not None:
+            texts[window.chunk_id] = render_window_tracks(media, window.clip_start, window.clip_end)
+    return texts
 
 
 class ProofreadStopped(RuntimeError):
@@ -70,6 +91,8 @@ class ProofreadInputs:
     context_pack: Any
     style: str
     kb_terms: Mapping[str, str] = field(default_factory=dict)
+    #: Per correction window, its media tracks (`side_track_text`); empty unless `SIDE_TRACKS_ENV` is set.
+    side_tracks: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -140,9 +163,16 @@ def lines_of(segments: Sequence[TranslatedCsvSegment], seconds: Sequence[float],
 
     if len(seconds) != len(segments):
         raise ValueError(f"{len(segments)} rows but {len(seconds)} cues")
+    marked = os.environ.get(SIDE_TRACKS_ENV) == "1"
     return [Line(seconds=float(shown), asr=joined_text(asr.get(str(key), "") for key in segment.source_ids),
                  corrected=segment.corrected_text, translation=segment.translation, conf=segment.conf,
-                 note=segment.note) for segment, shown in zip(segments, seconds)]
+                 note=_note(segment, marked)) for segment, shown in zip(segments, seconds)]
+
+
+def _note(segment: TranslatedCsvSegment, marked: bool) -> str:
+    if not (marked and segment.kind == KIND_MEDIA):
+        return segment.note
+    return f"{MEDIA_NOTE}；{segment.note}" if segment.note else MEDIA_NOTE
 
 
 def run_proofread(
@@ -167,7 +197,8 @@ def run_proofread(
     path = sidecar_path(artifact_dir)
     stored = _stored(path) if resume else {}
     prompts = {window.chunk_id: proofread_prompt(window, lines, title=inputs.title, context_pack=inputs.context_pack,
-                                                 style=inputs.style, kb_terms=inputs.kb_terms.get(window.chunk_id, ""))
+                                                 style=inputs.style, kb_terms=inputs.kb_terms.get(window.chunk_id, ""),
+                                                 side_tracks=inputs.side_tracks.get(window.chunk_id, ""))
                for window in windows}
     digests = {window.chunk_id: _input_digest(window, lines, inputs) for window in windows}
     _dump_inputs(artifact_dir, lines, windows, inputs, profile=profile, task_id=task_id)
@@ -246,7 +277,8 @@ def _input_digest(window: Window, lines: Sequence[Line], inputs: ProofreadInputs
     payload = {"window": asdict(window), "lines": [asdict(lines[index]) for index in shown], "title": inputs.title,
                "general_context": general, **({"user_requests": requests} if requests else {}),
                **({"window_context": own} if own else {}), "style": inputs.style,
-               "kb_terms": inputs.kb_terms.get(window.chunk_id, "")}
+               "kb_terms": inputs.kb_terms.get(window.chunk_id, ""),
+               **({"side_tracks": side} if (side := inputs.side_tracks.get(window.chunk_id, "")) else {})}
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()[:16]
 
@@ -259,7 +291,8 @@ def _dump_inputs(artifact_dir: Path, lines: Sequence[Line], windows: Sequence[Wi
     payload = {"version": 2, "profile_id": getattr(profile, "profile_id", ""), "task_id": task_id,
                "title": inputs.title, "context_pack": pack.to_dict() if pack is not None else {},
                "source_order": list(getattr(pack, "source_order", ())), "style": inputs.style,
-               "kb_terms": dict(inputs.kb_terms), "lines": [asdict(line) for line in lines],
+               "kb_terms": dict(inputs.kb_terms), **({"side_tracks": dict(inputs.side_tracks)} if inputs.side_tracks else {}),
+               "lines": [asdict(line) for line in lines],
                "windows": [asdict(window) for window in windows]}
     artifact_dir.mkdir(parents=True, exist_ok=True)
     (artifact_dir / INPUT_NAME).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -341,6 +374,8 @@ def _ask(session: "_Session", window: Window, system: str, user: str, digest: st
         try:
             changes = parse_changes(text, len(window.rows))
         except AnswerError as refused:
+            record_refusal(session.artifact_dir, "proofread", session.task_id, name,
+                           [from_exception("proofread_answer", refused)])
             if held is not None:
                 return success(held, redo_record(Draw(held["thinking"]), Draw(thinking_of(result)), "original"))
             error = str(refused)
@@ -408,7 +443,8 @@ class _Session:
             for key, value in tokens.items():
                 self.usage[key] = self.usage.get(key, 0) + int(value or 0)
         append_task_artifact(self.artifact_dir, kind="proofread_response", task_id=self.task_id,
-                             payload={"call": name, "model": result.model, "usage": tokens, **call_trace(result)})
+                             payload={"call": name, "model": result.model, "usage": tokens,
+                                      **call_trace(result, prompt_version=PROMPT_VERSION)})
         if self.logger is not None:
             self.logger.log(name, messages=messages, response_text=result.content,
                             metadata=llm_exchange_metadata(result, session=name, prompt_version=PROMPT_VERSION))

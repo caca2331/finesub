@@ -4,6 +4,7 @@ import struct
 
 import json
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -1100,14 +1101,42 @@ def test_asr_checkpoint_path_does_not_collide_with_aligned_output() -> None:
     assert path.name == "foo-aligned.partial.json"
 
 
-def test_asr_checkpoint_cleared_after_successful_run(monkeypatch, tmp_path) -> None:
+def test_align_segments_leaves_the_partial_to_its_caller(monkeypatch, tmp_path) -> None:
+    """The caller clears it once the aligned is written (`checkpoint.clear`): the steps between decoding and that
+    write -- the language audit, the referee -- can still be interrupted, and should resume, not re-decode."""
     run, calls, checkpoint = _run_align_with_checkpoint(monkeypatch, tmp_path)
 
     segments = run()
 
     assert [seg["start"] for seg in segments] == [0.0, 10.0, 20.0, 30.0]
     assert calls == [0.0, 10.0, 20.0, 30.0]
-    assert not checkpoint.exists()
+    assert json.loads(checkpoint.read_text(encoding="utf-8"))["processed_intervals"] == 3
+    run2, calls2, _ = _run_align_with_checkpoint(monkeypatch, tmp_path)
+    assert [seg["start"] for seg in run2()] == [0.0, 10.0, 20.0, 30.0] and calls2 == [30.0]
+
+
+def test_a_partial_write_interrupted_midway_leaves_no_staging_file(monkeypatch, tmp_path) -> None:
+    path = tmp_path / "x-aligned.partial.json"
+    checkpoint_store.write(path, {"a": 1})
+
+    def interrupted(src, dst):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(checkpoint_store.os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        checkpoint_store.write(path, {"a": 2})
+    assert list(tmp_path.iterdir()) == [path] and json.loads(path.read_text(encoding="utf-8")) == {"a": 1}
+
+
+def test_two_writers_stage_a_partial_under_names_of_their_own(monkeypatch, tmp_path) -> None:
+    staged = []
+    real_replace = checkpoint_store.os.replace
+    monkeypatch.setattr(checkpoint_store.os, "replace", lambda src, dst: (staged.append(Path(src).name),
+                                                                          real_replace(src, dst))[1])
+    path = tmp_path / "x-aligned.partial.json"
+    checkpoint_store.write(path, {"a": 1})
+    checkpoint_store.write(path, {"a": 2})
+    assert len(set(staged)) == 2 and all(name.startswith(path.name + ".") for name in staged)
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": 2} and list(tmp_path.iterdir()) == [path]
 
 
 def test_asr_checkpoint_resumes_after_crash(monkeypatch, tmp_path) -> None:
@@ -1129,7 +1158,6 @@ def test_asr_checkpoint_resumes_after_crash(monkeypatch, tmp_path) -> None:
     # Only the unfinished groups are re-decoded, and the output is complete.
     assert calls2 == [20.0, 30.0]
     assert [seg["start"] for seg in segments] == [0.0, 10.0, 20.0, 30.0]
-    assert not checkpoint.exists()
 
 
 def test_asr_checkpoint_waits_for_its_interval(monkeypatch, tmp_path) -> None:
@@ -1143,10 +1171,10 @@ def test_asr_checkpoint_waits_for_its_interval(monkeypatch, tmp_path) -> None:
         run()
     assert writes == [] and not checkpoint.exists()
 
-    # With no wait, every group but the last leaves one; after the last the partial is only cleared.
+    # With no wait, every group but the last leaves one.
     run, _, checkpoint = _run_align_with_checkpoint(monkeypatch, tmp_path)
     run()
-    assert [w["processed_intervals"] for w in writes] == [1, 2, 3] and not checkpoint.exists()
+    assert [w["processed_intervals"] for w in writes] == [1, 2, 3]
 
 
 def test_asr_checkpoint_interval_counts_from_the_last_write(monkeypatch, tmp_path) -> None:

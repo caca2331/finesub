@@ -67,10 +67,13 @@ from ...routing.config import (
     injection_block_token_limit,
 )
 from ...session_checkpoint import session_input_hash
+from ...token_books import call_trace, error_fields
 from ...web_search import SearchRequest, render_search_results, search_results_metadata
 from .attempts import correction_role_for_profile, window_task_kwargs
+from .commit import window_prompt_version
 from .context import CorrectionRun, RequestTurnProduct
 from .metadata import _output_limit_check
+from ...validation_codes import CodedError, coded, from_exception
 #: Checkpoint session of the request turn.
 REQUEST_SESSION = "request"
 REQUEST_TURN_FORMAT_RETRIES = 2
@@ -84,12 +87,12 @@ def request_tags(search: bool) -> tuple[str, ...]:
     return SEARCH_REQUEST_TAGS if search else ENTRY_REQUEST_TAGS
 
 
-def shape_parse_error(search: bool) -> str:
+def shape_parse_error(search: bool) -> CodedError:
     """What a reply that is neither shape failed on, recorded as that call's
     ``parse_error`` so the artifact says why it was redone."""
 
     tags = " / ".join(f"<{tag}>" for tag in request_tags(search))
-    return f"neither <translated> nor {tags} at top level"
+    return coded("reply_shape", f"neither <translated> nor {tags} at top level")
 
 
 def _extract_window_notes(
@@ -165,12 +168,12 @@ def reply_shape_errors(run: CorrectionRun, text: str) -> List[str]:
         )
         return [] if ok else [shape_parse_error(search)]
     if delivered_directly(text):
-        return ["本任务必须先在请求回复里选定翻译风格（<style_selection>），不能直接交付终稿"]
+        return [coded("style_pick_skipped", "本任务必须先在请求回复里选定翻译风格（<style_selection>），不能直接交付终稿")]
     errors: List[str] = []
     try:
         catalog.choose(find_top_level_tag_blocks(text, STYLE_SELECTION_TAG))
     except StyleContractError as exc:
-        errors.append(str(exc))
+        errors.append(from_exception("style_pick", exc))
     if not run.window_requests:
         stray = [
             tag
@@ -178,11 +181,12 @@ def reply_shape_errors(run: CorrectionRun, text: str) -> List[str]:
             if find_top_level_tag_blocks(text, tag)
         ]
         if stray:
-            errors.append(
+            errors.append(coded(
+                "stray_request",
                 "本窗口只选风格，没有可请求的输入："
                 + " / ".join(f"<{tag}>" for tag in stray)
-                + " 不能出现"
-            )
+                + " 不能出现",
+            ))
     return errors
 
 
@@ -349,8 +353,7 @@ def run_window_request_turn(
                         payload={
                             "chunk_id": window.chunk_id,
                             "task_flow": "batched",
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
+                            **error_fields(exc),
                             "api_attempts": list(getattr(exc, "_harness_api_attempts", []) or []),
                             "execution_attempts": list(
                                 getattr(exc, "_harness_execution_attempts", []) or []
@@ -616,8 +619,7 @@ def _record_turn(
                 "fallback_used": result.fallback_used,
                 "usage": extract_token_distribution(result.raw_response),
                 "api_attempts": list(result.api_attempts),
-                "execution_attempts": list(result.execution_attempts),
-                "route_decision": dict(result.route_decision),
+                **call_trace(result, prompt_version=window_prompt_version(window)),
                 "input_components": input_components,
                 "finish_reason": finish_reason,
                 "output_limited": output_limited,

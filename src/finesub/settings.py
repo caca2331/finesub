@@ -162,27 +162,34 @@ class Setting:
 # ------------------------------------------------------------------ recognition
 
 #: `--asr`: `local`, or a cloud backend (`finesub.speech.joint.CHOICES`, aliases included).
-ASR_BACKEND = Setting("asr", "backend", str, default="local", doc="docs/manual/asr-backend-choice.md")
-#: `--asr-aligner`: the forced aligner for the MOSS backends' long segments and 35t's repairs
+ASR_BACKEND = Setting("asr", "backend", str, default="local", doc="docs/manual/guide/asr-backends.md")
+#: `--asr-aligner`: the forced aligner for the MOSS backends' long segments and Gemini's words
 #: (`speech.joint.stage.ALIGNER_MODES`; what `auto` and `on` do is documented there).
-ASR_ALIGNER = Setting("asr", "aligner", str, default="auto", doc="docs/manual/asr-backend-choice.md")
+ASR_ALIGNER = Setting("asr", "aligner", str, default="auto", doc="docs/manual/reference/asr-and-diarization.md")
 #: `--asr-repair`: what a cloud transcript's repair may spend (`speech.joint.repair.MODES`).
-ASR_REPAIR = Setting("asr", "repair", str, default="on", doc="docs/manual/asr-backend-choice.md")
+ASR_REPAIR = Setting("asr", "repair", str, default="on", doc="docs/manual/reference/asr-and-diarization.md")
+#: `--song-rescue`: whether the joint backends' repairs read the singing detector (`speech.joint.singing.MODES`).
+SONG_RESCUE = Setting("asr", "song_rescue", str, default="auto", doc="docs/manual/reference/cli-options.md")
 #: `--asr-rows`: where `moss-diarization-aligner` takes its lines from (`speech.joint.ROWS_BACKENDS`); no default.
-ASR_ROWS = Setting("asr", "rows", str, default=None, doc="docs/manual/asr-backend-choice.md")
-#: `--asr-overlap-cue`: `moss-diarization-aligner` joins one person's pieces around an interjection into one cue.
-ASR_OVERLAP_CUE = Setting("asr", "overlap_cue", bool, default=True, doc="docs/manual/asr-backend-choice.md")
+ASR_ROWS = Setting("asr", "rows", str, default=None, doc="docs/manual/reference/asr-and-diarization.md")
+#: `--asr-overlap-cue`: a joint-ASR task joins one person's pieces around an interjection into one cue.
+ASR_OVERLAP_CUE = Setting("asr", "overlap_cue", bool, default=True, doc="docs/manual/reference/asr-and-diarization.md")
 #: MOSS Pro: the pool's last key goes on past its free hours, billed to its prepaid balance (owner 2026-11-09).
-ASR_MOSS_PRO_PAID = Setting("asr", "moss_pro_paid", bool, default=True, doc="docs/manual/asr-backend-choice.md")
+ASR_MOSS_PRO_PAID = Setting("asr", "moss_pro_paid", bool, default=True, doc="docs/manual/guide/asr-backends.md")
+#: Gemini Transcribe: once the free pool is spent, go on with the `GEMINI_PAID` pool. Off by default (owner
+#: 2026-12-16): the paid pool is often there only for the LLM layer, and billing transcription is the user's choice.
+ASR_GEMINI_TRANSCRIBE_PAID = Setting(
+    "asr", "gemini_transcribe_paid", bool, default=False, doc="docs/manual/reference/asr-and-diarization.md",
+)
 SPLIT_LENGTH_SCALE = Setting(
     "segmentation", "length_scale", float, default=1.0,
-    minimum=0.6, maximum=1.6, doc="docs/manual/tuning.md",
+    minimum=0.6, maximum=1.6, doc="docs/manual/guide/tuning.md",
 )
 VAD_SILERO_ASSIST = Setting(
-    "vad", "silero_assist", bool, default=True, doc="docs/manual/tuning.md",
+    "vad", "silero_assist", bool, default=True, doc="docs/manual/reference/cli-options.md",
 )
 SEPARATE = Setting(
-    "separator", "enabled", bool, default=True, doc="docs/manual/tuning.md",
+    "separator", "enabled", bool, default=True, doc="docs/manual/reference/cli-options.md",
 )
 #: Deliberately dev-only: no front end offers it (`test_option_defaults.py`).
 VETO_LEVEL_FLOOR = Setting(
@@ -193,21 +200,21 @@ VETO_LEVEL_FLOOR = Setting(
 
 END_EXTEND = Setting(
     "postprocess", "end_extend_seconds", float, default=0.3,
-    minimum=0.0, doc="docs/manual/tuning.md",
+    minimum=0.0, doc="docs/manual/guide/tuning.md",
 )
 FLASH_GAP = Setting(
     "postprocess", "flash_gap_seconds", float, default=0.3,
-    minimum=0.0, doc="docs/manual/tuning.md",
+    minimum=0.0, doc="docs/manual/guide/tuning.md",
 )
 #: `--empty-cues`: a line with no text is a `""` cue in the rendered SRT instead of left out (owner 2026-11-07).
-EMPTY_CUES = Setting("postprocess", "empty_cues", bool, default=False, doc="docs/manual/tuning.md")
+EMPTY_CUES = Setting("postprocess", "empty_cues", bool, default=False, doc="docs/manual/reference/cli-options.md")
 
 # ------------------------------------------------------------------ LLM layer
 
 #: Absent means "use the planning limits' own cap" -- the domain's fallback.
 MAX_WINDOW_SUBTITLE_TOKENS = Setting(
     "chunking", "max_window_subtitle_tokens", int, default=None,
-    minimum=0, doc="docs/llm_harness_behavior.md",
+    minimum=0, doc="docs/llm_harness_behavior/windowing-and-budgets.md",
 )
 #: Absent means "use the planning limits' own cap", as above.
 RESEARCH_TRANSCRIPT_MAX_TOKENS = Setting(
@@ -215,21 +222,23 @@ RESEARCH_TRANSCRIPT_MAX_TOKENS = Setting(
     minimum=0, doc="docs/llm_harness_research.md",
 )
 #: The proxy of every remote API call, the LLM layer's and the cloud ASR backends' (`finesub.api_http`).
-PROXY = Setting("api", "proxy", str, default=None, doc="docs/manual/model-routing.md")
+PROXY = Setting("api", "proxy", str, default=None, doc="docs/manual/guide/model-routing.md")
 #: Its old name, from when only the LLM layer read it; still read when `[api] proxy` is absent (owner
 #: 2026-10-30: the rename keeps the old spelling working).
-LEGACY_LLM_PROXY = Setting("llm", "proxy", str, default=None, doc="docs/manual/model-routing.md")
-STYLE = Setting("llm", "style", str, default=None, doc="docs/manual/knowledge.md")
-STYLE_MODE = Setting("llm", "style_mode", str, default="read", doc="docs/manual/knowledge.md")
+LEGACY_LLM_PROXY = Setting("llm", "proxy", str, default=None, doc="docs/manual/guide/model-routing.md")
+STYLE = Setting("llm", "style", str, default=None, doc="docs/manual/guide/knowledge.md")
+#: `--chat-condense`: how a chat track is condensed before the windows are cut (`llm.side_tracks.condense.MODES`).
+CHAT_CONDENSE = Setting("llm", "chat_condense", str, default="auto", doc="docs/manual/guide/side-tracks.md")
+STYLE_MODE = Setting("llm", "style_mode", str, default="read", doc="docs/manual/guide/knowledge.md")
 EXECUTION_POLICY = Setting(
     "llm", "execution_policy", str, default="agent-text-preferred",
-    doc="docs/manual/model-routing.md",
+    doc="docs/manual/reference/routing-and-custom-models.md",
 )
 #: 28 minutes: how long a local agent may spend on one call. No ceiling -- how
 #: long is too long is exactly what only the person running it can know.
 LOCAL_AGENT_TIMEOUT_SECONDS = Setting(
     "llm", "local_agent_timeout_seconds", int, default=1680,
-    minimum=10, doc="docs/manual/agent.md",
+    minimum=10, doc="docs/manual/reference/agent-and-runtime.md",
 )
 #: This and the next are compatibility overrides for old agent CLIs, documented
 #: for developers rather than in the manual.
@@ -257,37 +266,40 @@ LOCAL_AGENT_SERVICE_TIER = Setting(
     "llm", "local_agent_service_tier", str, default="", doc="docs/llm_harness_routing.md",
 )
 LOCAL_AGENT_REASONING_EFFORT = Setting(
-    "llm", "local_agent_reasoning_effort", str, default="", doc="docs/manual/agent.md",
+    "llm", "local_agent_reasoning_effort", str, default="", doc="docs/manual/reference/agent-and-runtime.md",
 )
 LOCAL_AGENT_MAX_PARALLEL = Setting(
     "llm", "local_agent_max_parallel", int, default=4,
-    minimum=1, doc="docs/manual/agent.md",
+    minimum=1, doc="docs/manual/reference/agent-and-runtime.md",
 )
-#: The two tiers of the per-window retry budget (docs/llm_harness_behavior.md,
-#: 「重试与拼接」): repairs inside one session chain, then fresh-session
+#: The two tiers of the per-window retry budget (docs/llm_harness_behavior/validation-retry-and-merge.md
+#: 「两档重试与单层拆窗」): repairs inside one session chain, then fresh-session
 #: replacements once a chain is spent.
 MAX_RETRIES_PER_WINDOW = Setting(
     "llm", "max_retries_per_window", int, default=3,
-    minimum=0, doc="docs/manual/tuning.md",
+    minimum=0, doc="docs/manual/reference/cli-options.md",
 )
 MAX_REPLACEMENTS_PER_WINDOW = Setting(
     "llm", "max_replacements_per_window", int, default=2,
-    minimum=0, doc="docs/manual/tuning.md",
+    minimum=0, doc="docs/manual/reference/cli-options.md",
 )
 API_TIMEOUT_OVERHEAD_SECONDS = Setting(
     "llm", "api_timeout_overhead_seconds", float, default=180.0,
-    minimum=0.0, doc="docs/llm_harness_behavior.md",
+    minimum=0.0, doc="docs/llm_harness_behavior/transport-and-timeouts.md",
 )
 API_TIMEOUT_FLOOR_TOKENS_PER_SECOND = Setting(
     "llm", "api_timeout_floor_tokens_per_second", float, default=25.0,
-    minimum=1.0, doc="docs/llm_harness_behavior.md",
+    minimum=1.0, doc="docs/llm_harness_behavior/transport-and-timeouts.md",
 )
 API_SOFT_TIMEOUT_FRACTION = Setting(
     "llm", "api_soft_timeout_fraction", float, default=0.5,
-    minimum=0.01, maximum=1.0, doc="docs/llm_harness_behavior.md",
+    minimum=0.01, maximum=1.0, doc="docs/llm_harness_behavior/transport-and-timeouts.md",
 )
-SHARE_REMOTE = Setting("share", "remote", str, default=None, doc="docs/manual/knowledge.md")
-SHARE_SIGNING_KEY = Setting("share", "signing_key", str, default=None, doc="docs/manual/share-server.md")
+#: Usage telemetry (`finesub.telemetry`): on unless switched off here, by `finesub telemetry off`
+#: or by `FINESUB_NO_TELEMETRY` / `DO_NOT_TRACK` (owner 2026-12-13: on by default).
+TELEMETRY_ENABLED = Setting("telemetry", "enabled", bool, default=True, doc="docs/manual/guide/telemetry.md")
+SHARE_REMOTE = Setting("share", "remote", str, default=None, doc="docs/manual/guide/knowledge.md")
+SHARE_SIGNING_KEY = Setting("share", "signing_key", str, default=None, doc="docs/manual/guide/share-server.md")
 
 #: Every declaration above, in one place.
 REGISTRY: tuple[Setting, ...] = tuple(
@@ -338,11 +350,14 @@ def _warn_unknown_keys(data: Mapping[str, Any], path: Path | None) -> None:
             if marker in _warned:
                 continue
             reporter = current_reporter()
+            if not reporter_delivers(reporter):
+                # Said once somebody hears it; a silent read (usage telemetry's switch, a worker without a
+                # reporter) would otherwise count it into the run's warning tally a second time.
+                continue
             reporter.warning(
                 "config-unknown-key",
                 f"config.toml [{section}] has no setting named {key!r}; it is "
                 f"ignored. Known: {', '.join(sorted(declared - _MOVED.get(section, frozenset())))}"
                 + (f" ({path})" if path else ""),
             )
-            if reporter_delivers(reporter):
-                _warned.add(marker)
+            _warned.add(marker)

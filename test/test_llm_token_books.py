@@ -155,3 +155,16 @@ def test_a_pseudo_session_total_keeps_its_vendors_units() -> None:
 
     assert (dist["total_input_tokens"], dist["uncached_input_tokens"], dist["cached_input_tokens"]) == (
         25000, 9000, 16000)
+
+
+def test_a_call_record_carries_its_agent_repairs_and_prompt_version() -> None:
+    from types import SimpleNamespace
+
+    from finesub.llm.token_books import call_trace
+
+    plain = call_trace(SimpleNamespace(route_decision={}, execution_attempts=[], agent_repair_rounds=0))
+    assert "agent_repair_rounds" not in plain and "prompt_version" not in plain
+    trace = call_trace(SimpleNamespace(route_decision={}, execution_attempts=[], agent_repair_rounds=2,
+                                       repair_exhausted=True), prompt_version="proofread-v12")
+    assert trace["agent_repair_rounds"] == 2 and trace["repair_exhausted"] is True
+    assert trace["prompt_version"] == "proofread-v12"

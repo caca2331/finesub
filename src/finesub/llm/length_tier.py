@@ -5,7 +5,7 @@ task's style is settled and before pass 1's lines are grouped, from: an explicit
 style's length tier (`[字幕长度]` in its 档案 section), `config.toml`'s `[segmentation] length_scale`, 1.0 --
 the same setting (`settings.SPLIT_LENGTH_SCALE`) the ASR splitter reads, with the style's tier between the
 flag and the file. It is recorded with the task's choice of passes (`correction_mode.PassChoice`), and a resumed
-task keeps the recorded one (`docs/llm_harness_behavior.md`「合并门槛与任务的长度比例」).
+task keeps the recorded one (`docs/llm_harness_behavior/window-io-and-thresholds.md`「合并门槛与任务长度比例」).
 
 Which style's tier counts: the task-level selection only, read from the revision actually injected. Stacked
 styles (`--style A,B`) take the first in the named order that has a tier, a later different one warned about. A

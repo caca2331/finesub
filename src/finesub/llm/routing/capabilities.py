@@ -1,6 +1,6 @@
 """Model-capability requirements per task chain, and the startup check.
 
-Two layers, documented in docs/llm_harness_behavior.md:
+Two layers, documented in docs/llm_harness_behavior/switches-and-task-graph.md「输出系数 `output_coefficient` 与能力硬校验」:
 
 - the **capability table** (``model_catalog.toml``) says what a model can do;
 - the **task-group chains** (``model_routes.toml`` bindings) say who does which job.
@@ -156,7 +156,7 @@ def chain_backends(profile: TranslationProfile, *, task_group: str = "correction
     ``correction``: the window chain of :func:`required_chains` (the fast
     whole-input window shares its cell). ``research``: the preparation task's
     chain under the same native-search requirement. What the execution
-    strategy (docs/llm_harness_behavior.md, 「开关组合 → 实际会跑的会话」) reads.
+    strategy (docs/llm_harness_behavior/switches-and-task-graph.md「任务图与执行策略」) reads.
     """
 
     return [endpoint.backend for endpoint in usable_endpoints(_strategy_chain(profile, task_group))]

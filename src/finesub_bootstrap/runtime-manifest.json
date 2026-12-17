@@ -3,12 +3,15 @@
   "platform": "windows-x64",
   "_note": [
     "Every asset is pinned by size and sha256 except ffmpeg, which carries",
-    "`digest_from` instead: BtbN replaces the bytes behind its `latest` tag on",
-    "every build, so a pin there fails within a day. Its digest is fetched from",
-    "the GitHub release API at install time and the download is verified against",
-    "that -- integrity and resume safety kept, reproducibility given up. See",
-    "`ResolvableAsset` in src/finesub_bootstrap/models.py and",
-    "docs/download-routes.md, the moving-upstream section.",
+    "`release` + `name_pattern` + `digest_from` instead: BtbN replaces the bytes",
+    "behind its `latest` tag on every build, and keeps only the newest minor of",
+    "each major there, so a pinned digest fails within a day and a pinned name",
+    "within months. At install time the release API names the current n9.x file",
+    "and its digest, and the download is verified against that -- integrity and",
+    "resume safety kept, reproducibility given up. The pattern names the major,",
+    "so moving to n10 is an edit here. See `ResolvableAsset` in",
+    "src/finesub_bootstrap/models.py and docs/download-routes.md, the",
+    "moving-upstream section.",
     "",
     "`version` for ffmpeg is a static label, not a build id, so an installed copy",
     "stays put instead of re-downloading daily. Bump it to push everyone onto a",
@@ -33,16 +36,18 @@
     },
     {
       "id": "ffmpeg",
-      "version": "n9.1-latest",
+      "version": "n9-latest",
       "destination": "runtime",
       "directory": "ffmpeg",
       "archive_type": "zip",
+      "strip_top_directory": true,
       "required_files": [
-        "ffmpeg-n9.1-latest-win64-gpl-9.1/bin/ffmpeg.exe",
-        "ffmpeg-n9.1-latest-win64-gpl-9.1/bin/ffprobe.exe"
+        "bin/ffmpeg.exe",
+        "bin/ffprobe.exe"
       ],
       "asset": {
-        "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip",
+        "release": "https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest",
+        "name_pattern": "ffmpeg-n9\\.\\d+-latest-win64-gpl-9\\.\\d+\\.zip",
         "digest_from": "github-release-api"
       }
     },

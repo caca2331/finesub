@@ -226,7 +226,7 @@ def _insert_by_order(deq: Deque, item: Any, key: Callable[[Any], float]) -> None
 
 @dataclass(frozen=True)
 class RateLimitTicket:
-    """A booked departure slot (docs/llm_harness_behavior.md).
+    """A booked departure slot (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」).
 
     ``reserve`` computes the slot and books the accounting **inside the lock**;
     the caller sleeps outside the lock until ``depart_at`` and then fires.
@@ -364,7 +364,7 @@ class ModelRateLimiter:
         one quota exhaustion return N 429s within seconds, and without this
         gate they fill the streak instantly and lock the key for a whole
         Pacific day on what is a single observation
-        (docs/llm_harness_behavior.md). Serial retries depart after the
+        (docs/llm_harness_behavior/concurrency-and-slots.md「并行纠错与三链熔断」). Serial retries depart after the
         prior 429 by construction, so their behaviour is unchanged.
         """
         with self._lock:

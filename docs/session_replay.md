@@ -12,7 +12,7 @@
 > 位于 `tools/session_replay/`，**按需维护**：harness 接口或 fixture schema 变化时不要求
 > 同步本工具，其测试不进默认套件（`python -m pytest tools/session_replay -n 0` 按需运行）。
 
-当前已注册 5 个 session：`correction`（纠错窗口的交付轮，默认）、`prepare-task`（准备任务的首条消息）与 `correction-request`（纠错窗口带请求通道的首条消息），后两个见 [任务式 session](#任务式-session)；`speaker-judge`（说话人裁判的一个单元，也是三个 pass 的 pass 1）与 `proofread`（三个 pass 的 pass 3），见 [三个 pass](#三个-pass)。旧的 `query` / `research-r1` / `research-r2` / `search-judge` / `fast-round1` 随阶段 D 一起删了（2026-09-09）。`--list-sessions` 列出全部。合并软门槛与模型边界见 [`merge-calibration.md`](merge-calibration.md)；变体与验收协议见 [`prompt-iterate.md`](prompt-iterate.md)。
+当前已注册 5 个 session：`correction`（纠错窗口的交付轮，默认）、`prepare-task`（准备任务的首条消息）与 `correction-request`（纠错窗口带请求通道的首条消息），后两个见 [任务式 session](#任务式-session)；`speaker-judge`（说话人裁判的一个单元，也是三个 pass 的 pass 1）与 `proofread`（三个 pass 的 pass 3），见 [三个 pass](#三个-pass)。旧的 `query` / `research-r1` / `research-r2` / `search-judge` / `fast-round1` 随阶段 D 一起删了（2026-09-09）。`--list-sessions` 列出全部。合并软门槛与模型边界见 [`experiments/merge-calibration.md`](experiments/merge-calibration.md)；变体与验收协议见 [`prompt-iterate.md`](prompt-iterate.md)。
 
 固定纠错窗 `BV1ojjc6MEAs-0001` 的 replay 还可用
 [`tools/session_replay/benchmark.py`](../tools/session_replay/benchmark.py) 离线评估 merge/drop；完整 gold、
@@ -40,7 +40,7 @@
 而漂移看起来和 prompt 改动的效果一模一样。
 
 （注意这只保证 **replay** 的可比性。生产 run 之间没有这层冻结：知识库词条正文与常见错误正文
-**不在 resume 失效键里**（[`llm_harness_behavior.md`](llm_harness_behavior.md)），所以跨生产
+**不在 resume 失效键里**（[`llm_harness_behavior/resume-and-invalidation.md`「失效键白名单与故意排除项」](llm_harness_behavior/resume-and-invalidation.md#失效键白名单与故意排除项)），所以跨生产
 run 的 A/B 要靠实验时自己钉住库的状态。）
 
 每轮变更的是现行 `prompt_templates` + `build_correction_csv_messages`；媒体按 profile 的
@@ -122,7 +122,7 @@ variant；模型端点只负责回答，不再用端点 tier 反推 prompt。`--
 收窄到指定模型，保留格子的 variant 与 thinking；跨变体对照仍须显式传 `--variant`。
 离线 benchmark 对 basicA 使用 `--start-column`；它只读九列与十列的回答，六列的分组窗回答评不了；
 start 偏差只作能力观测，不计入 validation 或 merge/drop 代价。replay 与生产统一使用同一套单请求
-timeout（随允许的输出量推算的软/硬两段，见 `llm_harness_behavior.md`）和 3 次 transport sticky retry budget；连续两次 timeout 时提前抛出原始 timeout failure，
+timeout（随允许的输出量推算的软/硬两段，见 `llm_harness_behavior/transport-and-timeouts.md`「流式调用与两段超时」）和 3 次 transport sticky retry budget；连续两次 timeout 时提前抛出原始 timeout failure，
 与耗尽 retry 后的 failure 类型和文本相同。
 
 ### Prompt iterate 采样协议
@@ -168,7 +168,7 @@ python -m tools.session_replay correction-request --agentic --dry-run --label r1
 
 ## 三个 pass
 
-三个 pass 各能单独回放（pass 是什么见 [`llm_harness_behavior.md`](llm_harness_behavior.md) 的「三个 pass」）：
+三个 pass 各能单独回放（pass 是什么见 [`llm_harness_behavior/passes-and-proofread.md`](llm_harness_behavior/passes-and-proofread.md) 的「三个 pass 选择与流转」）：
 
 | pass | session | 输入 | 一次采样是什么 |
 | --- | --- | --- | --- |
@@ -196,3 +196,5 @@ python -m tools.session_replay proofread --chunk 0002 --label p3 --model local-a
 | 输入/状态 | 真实 run 冻结的单轮 builder 入参 | 重建本地状态；按精确输入 hash 复用已验证 session/纠错窗输出 |
 | 目的 | 单轮 prompt 对照质量 | 生产崩溃续跑 |
 | 默认 | 调 API | 完整管线；搜索/上传等廉价步骤可重做 |
+
+用了旁轨（`--side-track`）的任务，纠错窗的重放不带旁轨：fixture 从请求记录里重建窗口，没有旁轨这一项，重放的 prompt 缺「旁轨」规则段与 `<side_tracks>` 块，`media` 行按未知类型收成 `sub`，与生产不是同一份输入。

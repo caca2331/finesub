@@ -232,7 +232,9 @@ def build_video_clip_command(
     out_path: Path,
     *,
     hwaccel: str | None = None,
+    audio_path: Path | None = None,
 ) -> list[str]:
+    """``audio_path``: the sound comes from this file's same span instead of the video's own track."""
     duration = _clip_duration(clip_start, clip_end)
     cmd = [
         ffmpeg,
@@ -243,16 +245,17 @@ def build_video_clip_command(
     ]
     if hwaccel:
         cmd.extend(["-hwaccel", hwaccel])
+    cmd.extend(["-i", str(input_path)])
+    if audio_path is not None:
+        cmd.extend(["-ss", _format_seconds(clip_start), "-i", str(audio_path)])
     cmd.extend(
         [
-            "-i",
-            str(input_path),
             "-t",
             _format_seconds(duration),
             "-map",
             "0:v:0",
             "-map",
-            "0:a:0?",
+            "1:a:0" if audio_path is not None else "0:a:0?",
             "-vf",
             VIDEO_FILTER,
             "-af",
@@ -369,9 +372,14 @@ def extract_video_clip(
     clip_end: float,
     out_path: str | Path,
     *,
+    audio_path: str | Path | None = None,
     ffmpeg: str | None = None,
 ) -> Path:
     """Extract a 0.25 fps / 720p H.264 + AAC multimodal clip.
+
+    ``audio_path``: the file that was transcribed. When it is another file than the video (`--llm-video` beside a
+    `.wav`, or audio with the background media removed), the clip's sound is its same span, so the model hears
+    what was transcribed rather than the video's own track; the same file leaves the video's track as it is.
 
     Tries ``-hwaccel auto`` for decode first; on failure retries with CPU decode.
     Video encoding stays on libx264 (lightweight relative to decode/filter).
@@ -381,6 +389,7 @@ def extract_video_clip(
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     input_file = Path(input_path)
+    sound = None if audio_path is None or _same_file(input_file, Path(audio_path)) else Path(audio_path)
 
     try:
         _run_ffmpeg(
@@ -391,6 +400,7 @@ def extract_video_clip(
                 clip_end,
                 out,
                 hwaccel="auto",
+                audio_path=sound,
             )
         )
         return out
@@ -405,9 +415,17 @@ def extract_video_clip(
             clip_end,
             out,
             hwaccel=None,
+            audio_path=sound,
         )
     )
     return out
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:  # one of them is not there: ffmpeg reports that itself
+        return a.resolve() == b.resolve()
 
 
 def containerize_audio_for_agy(

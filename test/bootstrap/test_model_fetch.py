@@ -675,22 +675,19 @@ def test_the_shipped_manifest_describes_the_production_models() -> None:
     byte; the Hugging Face digests come from the Hub's file-metadata API at the
     pinned revision.
 
-    `whisper-ja`, `moss-transcribe-diarize` (`--asr moss-local`, 2026-11-05),
-    `qwen-aligner` (`--asr-aligner`, 2026-11-09) and `sentence-boundary` (the word
-    backends' line building, 2026-11-11) are the entries no default run
-    fetches -- listed alternatives. They are held
+    `moss-transcribe-diarize` (`--asr moss-local`, 2026-11-05),
+    `qwen-aligner` (`--asr-aligner`, 2026-11-09), `sentence-boundary` (the word
+    backends' line building, 2026-11-11) and `fireredvad-aed` (the joint
+    backends' singing detector, `--song-rescue`, 2026-12-10) are the entries no
+    default run fetches -- listed alternatives. They are held
     to the same shape as the rest: an unverifiable alternative would be worse
     than an unlisted one, because it would claim routing and verification it
     cannot deliver.
 
-    `diarizen` and `wespeaker` (2026-09-19) have the same shape and are likewise
-    fetched by nothing a run does: they exist so `tools/diarizen_export/` can
-    fetch the checkpoints once to trace them. What `--diarize` fetches is
-    `nemotron3` and `speaker-embedding` for the default backend (2026-09-25), or a
-    `diarizen-ts-*` build when DiariZen is named.
-    ⚠ DiariZen's weights are CC-BY-NC 4.0, which is a licence statement rather than a
+    What `--diarize` fetches is `nemotron3` and `speaker-embedding` for the
+    default backend (2026-09-25). A licence is a statement rather than a
     manifest property -- the manifest carries where and what,
-    `docs/manual/models.md` carries what a user may do with them.
+    `docs/manual/guide/models.md` carries what a user may do with them.
 
     ⚠ Every digest here came from the Hub tree API's `lfs.oid`, or from a byte
     comparison against the pinned URL. NOT from the `resolve/...` response's
@@ -702,9 +699,8 @@ def test_the_shipped_manifest_describes_the_production_models() -> None:
     from finesub_bootstrap.model_manifest import load_manifest
 
     manifest = load_manifest()
-    hub_models = ("whisper", "whisper-ja", "whisper-mlx", "qwen-referee", "diarizen", "wespeaker",
-                  "diarizen-ts-cuda", "diarizen-ts-cpu", "nemotron3", "speaker-embedding",
-                  "moss-transcribe-diarize", "qwen-aligner", "sentence-boundary")
+    hub_models = ("whisper", "whisper-mlx", "qwen-referee", "nemotron3", "speaker-embedding",
+                  "moss-transcribe-diarize", "qwen-aligner", "sentence-boundary", "fireredvad-aed")
     assert set(manifest) == {"separator", *hub_models}
 
     for model_id in hub_models:

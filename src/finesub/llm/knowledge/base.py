@@ -956,13 +956,17 @@ def append_task_artifact(
     payload: Mapping[str, Any],
     task_id: str = "",
 ) -> Path:
+    # Lazy, as the other llm imports here: this module is an intra-package leaf.
+    from ..validation_codes import with_codes
+
     path = Path(artifact_dir).expanduser().resolve() / TASK_ARTIFACT_FILENAME
     _append_jsonl(
         path,
         {
             "task_id": task_id,
             "kind": kind,
-            "payload": dict(payload),
+            # every `validation_errors` list gets its `validation_error_codes` beside it (`validation_codes`)
+            "payload": with_codes(dict(payload)),
             "created_at": _utc_now(),
         },
     )

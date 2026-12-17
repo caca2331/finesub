@@ -1,6 +1,7 @@
 """Human signals report over the knowledge store (plan §5.5).
 
-``python -m finesub.llm.knowledge.report`` — read-only, no model calls. Lists
+``finesub knowledge report`` (``python -m finesub.llm.knowledge report``, or this module's own
+``python -m finesub.llm.knowledge.report``) — read-only, no model calls. Lists
 per node/field the matched/exposed/landed event counts and the
 confirmed/refuted evidence with its latest date, marks never-matched items,
 admits high-false-trigger candidates by the §5.2 rule (exposed with a
@@ -443,12 +444,9 @@ def _lines(text: str, section: str) -> int:
     return out
 
 
-def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        prog="python -m finesub.llm.knowledge.report",
-        description="Read-only signals report over the knowledge store (plan §5.5).",
-    )
-    parser.add_argument("--root", default=None, help="knowledge root (default: resolved runtime root)")
+def add_report_arguments(parser: argparse.ArgumentParser) -> None:
+    """The report's own options, for this module's CLI and the maintenance CLI's ``report`` subcommand."""
+
     parser.add_argument("--subject", default=None, help="restrict to one subject (surface name)")
     parser.add_argument("--rev", type=int, default=None, help="pin the corpus to this revision")
     parser.add_argument(
@@ -457,6 +455,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=3,
         help="correction-exposure windows required before a never-landed item is reported (default 3)",
     )
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m finesub.llm.knowledge.report",
+        description="Read-only signals report over the knowledge store (plan §5.5).",
+    )
+    parser.add_argument("--root", default=None, help="knowledge root (default: resolved runtime root)")
+    add_report_arguments(parser)
     return parser.parse_args(argv)
 
 

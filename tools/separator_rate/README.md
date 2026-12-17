@@ -2,7 +2,7 @@
 
 问的是：**让 BS-Roformer 在低于 44.1 kHz 的采样率上工作，能省多少、赔多少。**
 
-结论与生产取舍在 [`docs/separator-optimization.md`](../../docs/separator-optimization.md)
+结论与生产取舍在 [`docs/experiments/separator-optimization.md`](../../docs/experiments/separator-optimization.md)
 的「E12」一节，那里只留决策与结构性事实。**本文是过程与全部逐素材数据**，以及怎么重跑。
 
 ## 为什么这条路子本身是对的

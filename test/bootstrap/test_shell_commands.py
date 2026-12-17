@@ -120,6 +120,7 @@ def test_the_knowledge_commands_forward_their_module_and_arguments(monkeypatch) 
 
     invocations = [
         ["knowledge", "show", "星野灯"],
+        ["knowledge", "report", "--subject", "某字幕组"],
         ["knowledge-update", "out/x/x.srt", "--refined-srt", "mine.srt"],
         ["knowledge-share", "pull", "--remote", "u"],
     ]
@@ -128,6 +129,7 @@ def test_the_knowledge_commands_forward_their_module_and_arguments(monkeypatch) 
 
     assert forwarded == [
         ("finesub.llm.knowledge", ["show", "星野灯"]),
+        ("finesub.llm.knowledge", ["report", "--subject", "某字幕组"]),
         ("finesub.llm.knowledge.update", ["out/x/x.srt", "--refined-srt", "mine.srt"]),
         ("finesub.llm.knowledge.share", ["pull", "--remote", "u"]),
     ]

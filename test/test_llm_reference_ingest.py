@@ -51,10 +51,12 @@ def test_reference_pipeline_forwards_pipeline_parameters(
         model="large-v3-turbo",
         language="ja",
         gpu_tier="high",
+        run_started=12.5,
     )
 
     assert result == stable
     assert seen["gpu_tier"] == "high"
+    assert seen["_run_started_monotonic"] == 12.5  # the item's start: a retry is the same run
 
 
 # --- row parsing -----------------------------------------------------------
@@ -288,12 +290,13 @@ def test_process_task_runs_stages_and_knowledge_update(tmp_path, monkeypatch) ->
         audio.write_bytes(b"fake")
         return "vid1", audio
 
-    def fake_pipeline(audio_path, *, video_id, work_dir, model, language, gpu_tier):
+    def fake_pipeline(audio_path, *, video_id, work_dir, model, language, gpu_tier, run_started):
         calls["pipeline"] = {
             "audio_path": str(audio_path),
             "model": model,
             "language": language,
             "gpu": gpu_tier,
+            "run_started": isinstance(run_started, float),  # the item's start, from its download step
         }
         stable = Path(work_dir) / video_id / f"{video_id}-stable.json"
         stable.parent.mkdir(parents=True, exist_ok=True)
@@ -339,6 +342,7 @@ def test_process_task_runs_stages_and_knowledge_update(tmp_path, monkeypatch) ->
         "model": "large-v3-turbo",
         "language": "ja",
         "gpu": "high",
+        "run_started": True,
     }
     # Reads and collects feedback -- the second step updates the base from it
     # -- but leaves the post-task update to that step.
@@ -383,7 +387,7 @@ def test_batch_isolates_a_failed_task_and_runs_the_rest(
         audio.write_bytes(b"fake")
         return video_id, audio
 
-    def fake_pipeline(audio_path, *, video_id, work_dir, model, language, gpu_tier):
+    def fake_pipeline(audio_path, *, video_id, work_dir, model, language, gpu_tier, run_started):
         if video_id == "t1":
             raise RuntimeError("ASR exploded")
         stable = Path(work_dir) / video_id / f"{video_id}-stable.json"
@@ -457,7 +461,7 @@ def test_process_task_mm_high_url_downloads_video(tmp_path, monkeypatch) -> None
         video.write_bytes(b"v")
         return "vid1", video
 
-    def fake_pipeline(audio_path, *, video_id, work_dir, model, language, gpu_tier):
+    def fake_pipeline(audio_path, *, video_id, work_dir, model, language, gpu_tier, run_started):
         calls["pipeline_audio"] = str(audio_path)
         stable = Path(work_dir) / video_id / f"{video_id}-stable.json"
         stable.parent.mkdir(parents=True, exist_ok=True)

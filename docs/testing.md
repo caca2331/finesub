@@ -222,7 +222,9 @@ URL 与 HTML——遮蔽面和做归一化时用的是同一套，否则守卫�
 - `.github/workflows/ci.yml` 的根套件跑两遍 Linux：`test` 只装 `[harness,dev]` 加 CPU torch，缺可选包的用例在这里
   skip，模块级 import 了可选包的改动也在这里红；`extras` 再加上能装成 CPU wheel 的可选包（`[cloud]`、`[kb-phonetic]`、
   读音库、faster-whisper 与 stock CTranslate2、librosa、safetensors），让那些用例真跑，`-rs` 列出仍然 skip 的。
-  CPU torch 与 `[asr]` 的钉版一致（`test_packaging` 核对）。另有 macOS 一个 job 与两个 Windows job：`windows`
+  CPU torch 与 `[asr]` 的钉版一致（`test_packaging` 核对）。另有 macOS 一个 job 与两个 Windows job：`macos`
+  在 Apple Silicon 上装 `[harness,dev,cloud]`（不装 `[asr]`）跑根套件、`-rs` 列出 skip，守的是云端转写那条路线的依赖
+  （nagisa、onnxruntime、silero-vad 等）在 macOS 上装得上、要它们的用例真跑；`windows`
   （`cli/tests`、按名字跑 DPAPI、junction 与 CRT locale 三处、构建 wheel）与 `thin-cli-py310`（Python 3.10 构建并安装
   wheel，在 managed runtime 不存在时运行 `finesub agent-clean`，守住 cleanup 的轻依赖/不 provisioning 契约）。
 - ⚠️ **CI 里的 CTranslate2 是 stock 的**：`extras` 跑 `test_fw_refine.py` 的单元用例，但 patched wheel 不在 CI 里，

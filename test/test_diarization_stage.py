@@ -12,13 +12,11 @@ import json
 
 import pytest
 
-from finesub.speech.diarization.backend import ARTIFACT_ENV
+from finesub.speech.diarization.backend import ARTIFACT_ENV, artifact_candidates
 from finesub.speech.diarization.segments import TrackSegment
-from finesub.speech.diarization.sortformer_backend import resolve_artifacts
 from finesub.speech.diarization.stage import (
-    BACKENDS,
+    RETIRED_MODELS,
     DiarizationResult,
-    DiarizationUnavailable,
     labels_for,
     read_timeline,
     rows_current,
@@ -51,12 +49,6 @@ def stable_payload():
     }
 
 
-def test_missing_artifacts_name_the_way_out(tmp_path, monkeypatch):
-    monkeypatch.delenv(ARTIFACT_ENV, raising=False)
-    with pytest.raises(DiarizationUnavailable, match="export_sortformer"):
-        resolve_artifacts(tmp_path / "nowhere")
-
-
 def test_the_lossless_vocal_delivery_is_brought_to_16k_mono(tmp_path, monkeypatch):
     # `resolve_vocal_audio` falls back to the separator's `.flac`, which keeps the
     # model's 44.1 kHz stereo. The stage used to refuse anything but 16 kHz, so
@@ -66,45 +58,25 @@ def test_the_lossless_vocal_delivery_is_brought_to_16k_mono(tmp_path, monkeypatc
     soundfile = pytest.importorskip("soundfile")
     import numpy as np
 
-    from finesub.speech.diarization import runner as runner_module
-    from finesub.speech.diarization.stage import run_diarization
+    from finesub.speech.diarization import stage as stage_module
+    from finesub.speech.diarization.backend import Backend, BackendOutput
 
     seconds, rate = 2.0, 44100
     tone = np.sin(np.linspace(0, 440 * 2 * np.pi * seconds, int(seconds * rate))).astype(np.float32) * 0.1
     flac = tmp_path / "clip-vocal.flac"
     soundfile.write(str(flac), np.stack([tone, tone], axis=1), rate)
-    (tmp_path / "sortformer_core.ts").write_bytes(b"")
     seen = {}
 
-    class FakeRunner:
-        """⚠ Stands in for the whole protocol, not just `diarize`.
+    def activity(waveform, *, handle, device, max_speakers=None):
+        seen["shape"] = tuple(waveform.shape)
+        return BackendOutput(torch.zeros((int(waveform.shape[-1] / 320), 2)))
 
-        The real runner holds about 300 MB of GPU modules and is closed by the caller, so a double
-        that only answers `diarize` stops the caller at the `with`. Asserting `closed` here is what
-        keeps the release from being dropped later without a test noticing.
-        """
-
-        def __init__(self, directory, device="cuda", geometry=None):
-            pass
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exception):
-            self.close()
-
-        def close(self):
-            seen["closed"] = True
-
-        def diarize(self, waveform):
-            seen["shape"] = tuple(waveform.shape)
-            return torch.zeros((int(waveform.shape[-1] / 1280), 4))
-
-    monkeypatch.setattr(runner_module, "SortformerRunner", FakeRunner)
-    run_diarization(flac, artifacts=tmp_path, device="cpu", backend="sortformer")
+    fake = Backend(name="fake", model="fake", frame_seconds=0.02, ensure=lambda artifacts, device: None,
+                   activity=activity)
+    monkeypatch.setattr(stage_module, "resolve_backend", lambda name: fake)
+    stage_module.run_diarization(flac, device="cpu")
     assert seen["shape"][0] == 1, "mono, one waveform"
     assert abs(seen["shape"][1] - int(seconds * 16000)) <= 2, "resampled to 16 kHz"
-    assert seen.get("closed"), "the runner's GPU modules are handed back, not left to the allocator"
 
 
 @pytest.mark.parametrize(("device", "family"), [("cuda", "diarization"), ("cuda:0", "diarization"), ("cpu", None)])
@@ -159,7 +131,6 @@ def machine(tmp_path, monkeypatch):
     """A machine whose card and model files a test can switch off one at a time."""
     from finesub.speech.runtime import device as device_module
 
-    (tmp_path / "sortformer_core.ts").write_bytes(b"")
     monkeypatch.setenv(ARTIFACT_ENV, str(tmp_path))
     state = {"cuda": True}
     monkeypatch.setattr(device_module, "cuda_usable", lambda: state["cuda"])
@@ -290,7 +261,7 @@ def test_the_rows_and_the_timeline_carry_identical_hints(tmp_path):
     #
     # ⚠ The fixture carries EVIDENCE, and that is the point of it. This test existed with an
     # evidence-free result, so it stayed green through the whole window in which
-    # `from_payload` dropped `single_speaker_log_bayes` and `samples` -- while asserting, by its
+    # `from_payload` dropped `single_speaker_log_bayes` -- while asserting, by its
     # own name, the invariant that was broken. A test whose fixture cannot express the failure
     # is not covering it.
     fine = DiarizationResult(
@@ -300,14 +271,13 @@ def test_the_rows_and_the_timeline_carry_identical_hints(tmp_path):
         backend="diarizen",
         single_speaker_log_bayes=63.14159,
         log_bayes_embeddings=20,
-        samples=({"track": 0, "start": 1.0, "end": 6.0, "closeness": 0.2},),
     )
     stable = tmp_path / "clip-stable.json"
     stable.write_text(json.dumps(stable_payload()), encoding="utf-8")
     timeline = write_timeline(fine, tmp_path / "clip-diar.json")
     write_rows(stable, timeline)
     written = json.loads(timeline.read_text(encoding="utf-8"))["metadata"]["hints"]
-    assert "single_speaker_log_bayes" in written and "samples" in written, "the fixture must bite"
+    assert "single_speaker_log_bayes" in written, "the fixture must bite"
     assert read_overlay(stable)["speaker"]["hints"] == written
     assert fine.hints == written, "what the run holds is what the file says"
     # And a third time, because the product path is run -> write -> read -> apply: a value that
@@ -320,7 +290,8 @@ def test_the_rows_record_the_backend_that_actually_made_the_timeline(tmp_path):
 
     `to_payload` resolved the model through the backend registry while the label writer
     hardcoded Sortformer's checkpoint, so every DiariZen run wrote the wrong provenance into a
-    file that is kept forever.
+    file that is kept forever. DiariZen has since been removed; a resumed timeline of its still
+    records its own model (`RETIRED_MODELS`).
     """
     result = DiarizationResult(tracks=(TrackSegment(0, 0.0, 10.0),), frame_seconds=0.08,
                                overlap=0.0, backend="diarizen")
@@ -329,25 +300,19 @@ def test_the_rows_record_the_backend_that_actually_made_the_timeline(tmp_path):
     write_rows(stable, write_timeline(result, tmp_path / "clip-diar.json"))
     speaker = read_overlay(stable)["speaker"]
     assert speaker["backend"] == "diarizen"
-    assert speaker["model"] == BACKENDS["diarizen"].model
+    assert speaker["model"] == RETIRED_MODELS["diarizen"]
     assert "sortformer" not in speaker["model"].lower()
 
 
 def test_the_environment_variable_is_honoured(tmp_path, monkeypatch):
-    (tmp_path / "sortformer_core.ts").write_bytes(b"")
     monkeypatch.setenv(ARTIFACT_ENV, str(tmp_path))
-    assert resolve_artifacts() == tmp_path
+    assert artifact_candidates(None) == [tmp_path]
 
 
 def test_an_explicit_path_wins_over_the_environment(tmp_path, monkeypatch):
-    explicit = tmp_path / "explicit"
-    explicit.mkdir()
-    (explicit / "sortformer_core.ts").write_bytes(b"")
-    other = tmp_path / "other"
-    other.mkdir()
-    (other / "sortformer_core.ts").write_bytes(b"")
+    explicit, other = tmp_path / "explicit", tmp_path / "other"
     monkeypatch.setenv(ARTIFACT_ENV, str(other))
-    assert resolve_artifacts(explicit) == explicit
+    assert artifact_candidates(explicit) == [explicit, other]
 
 
 def test_the_timeline_round_trips(tmp_path):
