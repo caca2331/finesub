@@ -77,6 +77,12 @@ def resolve_model_name(model_name: str, backend: str) -> str:
     return model_name
 
 
+def ct2_model_for(model_name: str) -> str | None:
+    """The CT2 model standing in for an MLX run's `model_name` in a step this run takes on CT2 (an explicit CPU
+    request, a machine without MLX); None when there is none: only the default has both forms."""
+    return DEFAULT_MODEL if model_name == MLX_DEFAULT_MODEL else None
+
+
 def build_pool(backend: str, model_name: str, *, device: str, size: int, refine_sec: float, load):
     """The model pool for `backend`; `load` is `vad_asr_stage.ensure_asr_weights` of the resolved model."""
 
