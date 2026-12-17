@@ -13,6 +13,32 @@ from .test_recall_repair import _payload, _row, needs_readings
 LINE = "今日はいい天気ですね"
 
 
+def test_mlx_recall_loads_recorded_backend_without_previous_text(monkeypatch):
+    pytest.importorskip("scipy")
+    from finesub.speech.recognition import mlx_refine_backend
+
+    calls = []
+
+    class Model:
+        def __init__(self, name, **kwargs):
+            calls.append((name, kwargs))
+
+        def transcribe_wt(self, clip, **kwargs):
+            calls.append(kwargs)
+            return {"segments": [{"text": "heard"}], "language": None}
+
+    monkeypatch.setattr(mlx_refine_backend, "MlxRefineModel", Model)
+    decode = rd._load_whisper("local-mlx", "cpu", "ja", None, backend="mlx-refine")
+    assert decode([np.zeros(10)]) == [("heard", None)]
+    assert calls == [("local-mlx", {"load": None, "condition_on_previous_text": False}),
+                     {"language": "ja", "temperature": 0.0}]
+
+
+def test_recall_refuses_unknown_aligned_backend():
+    with pytest.raises(ValueError, match="unsupported aligned ASR backend"):
+        rd._load_whisper("model", "cpu", "ja", None, backend="unknown")
+
+
 def _models(said):
     """A referee answering `said(span)` and a Whisper echoing the referee, both logging their calls."""
     log = []
@@ -168,14 +194,14 @@ def _no_devices():
 
 
 def _hook(monkeypatch, tmp_path, *, squeeze="auto", gap="auto", qwen_verify="auto", vocals=True, devices=_no_devices,
-          row_fill="off", vad_prefix=None):
+          row_fill="off", vad_prefix=None, backend=lambda: "fw-refine"):
     reporter = _Reporter()
     monkeypatch.setattr(rd, "current_reporter", lambda: reporter)
     audio = tmp_path / "x-vocal.ogg"
     if vocals:
         audio.write_bytes(b"")
     return rd.recall_repair(audio_path=audio, squeeze=squeeze, gap=gap, qwen_verify=qwen_verify,
-                            devices=devices, row_fill=row_fill, vad_prefix=vad_prefix), reporter
+                            devices=devices, row_fill=row_fill, vad_prefix=vad_prefix, backend=backend), reporter
 
 
 def _ja_payload():
@@ -351,6 +377,7 @@ def test_the_stage_builds_the_hook_only_for_profile_0_with_a_switch_on(monkeypat
     monkeypatch.setattr(recall_decode, "recall_repair", lambda **k: seen.update(k) or "hook")
     stages._recall_repair(paths, squeeze="auto", gap="off", profile=0, row_fill="off", **kw)
     assert seen["vad_prefix"] == paths.vad_json
+    assert seen["backend"]() == "fw-refine"  # an explicit CPU request takes CT2 whatever the aligned used
     args = pipeline.build_parser().parse_args(["x.wav", "--squeeze-repair", "off", "--gap-fill", "on",
                                                "--row-fill", "auto"])
     assert (args.squeeze_repair, args.gap_fill, args.row_fill) == ("off", "on", "auto")
@@ -479,7 +506,7 @@ def _ladder_hook(monkeypatch, *, prefix=(object(), None)):
             return np.zeros(int((end - start) * 16000), dtype=np.float32)
 
     def decode(payload, rows, prefix, **kw):
-        log.append(("ladder decode", kw["model_name"]))
+        log.append(("ladder decode", kw["model_name"], kw["backend"]))
         return {}
     monkeypatch.setattr(rd, "_missing", lambda payload, audio: None)
     monkeypatch.setattr(rd, "_whisper_weights", lambda model: None)
@@ -496,8 +523,67 @@ def test_the_ladder_s_whisper_runs_before_the_referee_loads(monkeypatch, tmp_pat
     payload, log = _ladder_hook(monkeypatch)
     hook, reporter = _hook(monkeypatch, tmp_path, gap="off", devices=CUDA)
     _, record = hook(payload, payload["segments"])
-    assert log[:2] == [("ladder decode", "test"), "referee load"]
+    assert log[:2] == [("ladder decode", "test", "fw-refine"), "referee load"]
     assert record["collapse"] == {"repair": "ladder", "windows": 0} and reporter.warnings == []
+
+
+@needs_readings
+@pytest.mark.parametrize("this_run, model, heard", [
+    ("mlx-refine", "mlx-community/whisper-large-v3-turbo", ("mlx-community/whisper-large-v3-turbo", "mlx-refine")),
+    ("fw-refine", "mlx-community/whisper-large-v3-turbo", ("large-v3-turbo", "fw-refine")),
+], ids=["mlx-run", "explicit-cpu-or-no-mlx"])
+def test_an_mlx_aligned_is_heard_on_the_backend_this_run_takes(this_run, model, heard, monkeypatch, tmp_path) -> None:
+    from finesub.speech.recognition import asr_backend
+
+    payload, log = _ladder_hook(monkeypatch)
+    payload["metadata"]["asr_align"].update(backend="mlx-refine", model=model)
+    assert asr_backend.ct2_model_for(model) == asr_backend.DEFAULT_MODEL == "large-v3-turbo"
+    hook, reporter = _hook(monkeypatch, tmp_path, gap="off", devices=CUDA, backend=lambda: this_run)
+    hook(payload, payload["segments"])
+    assert log[0] == ("ladder decode", *heard) and reporter.warnings == []
+
+
+@needs_readings
+def test_an_mlx_model_with_no_ct2_form_skips_whisper_when_this_run_is_not_mlx(monkeypatch, tmp_path) -> None:
+    payload, log = _ladder_hook(monkeypatch)
+    payload["metadata"]["asr_align"].update(backend="mlx-refine", model="someone/whisper-small-mlx")
+    hook, reporter = _hook(monkeypatch, tmp_path, gap="off", devices=CUDA, backend=lambda: "fw-refine")
+    _, record = hook(payload, payload["segments"])
+    assert not [entry for entry in log if entry[0] == "ladder decode"]
+    assert record["collapse"] == {"repair": "stretch", "fallback": "no ct2 model"}
+    assert reporter.warnings == ["collapse-ladder-fallback"]
+
+
+@pytest.mark.parametrize("gap", ["auto", "on"])
+def test_an_mlx_model_with_no_ct2_form_and_the_gap_fill(gap, monkeypatch, tmp_path) -> None:
+    payload, log = _ladder_hook(monkeypatch)
+    payload["metadata"]["asr_align"].update(backend="mlx-refine", model="someone/whisper-small-mlx")
+    monkeypatch.setattr(rd.rr, "gaps", lambda current: [object()])
+    hook, reporter = _hook(monkeypatch, tmp_path, squeeze="off", gap=gap, devices=CUDA, backend=lambda: "fw-refine")
+    if gap == "on":
+        with pytest.raises(RuntimeError, match="--gap-fill on"):
+            hook(payload, payload["segments"])
+        return
+    _, record = hook(payload, payload["segments"])
+    assert record["skipped"] == {"gap": "no ct2 model"} and reporter.warnings == ["recall-repair-skipped"]
+
+
+@pytest.mark.parametrize("kw", [{"device": "cpu", "gpu_tier": "auto"}, {"device": None, "gpu_tier": "cpu"}],
+                         ids=["device", "tier"])
+def test_on_apple_silicon_either_cpu_request_alone_hears_on_ct2(kw, monkeypatch, tmp_path) -> None:
+    from finesub import stages
+    from finesub.speech.runtime import device as runtime_device
+
+    monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: True)
+    monkeypatch.delenv("FINESUB_ASR_BACKEND", raising=False)
+    seen = {}
+    monkeypatch.setattr(rd, "recall_repair", lambda **k: seen.update(k) or "hook")
+    paths = stages.default_pipeline_paths(tmp_path / "x.wav", tmp_path / "out" / "x.srt")
+    stages._recall_repair(paths, squeeze="auto", gap="off", profile=0, row_fill="off", qwen_verify="auto", **kw)
+    assert seen["backend"]() == "fw-refine"
+    stages._recall_repair(paths, squeeze="auto", gap="off", profile=0, row_fill="off", qwen_verify="auto",
+                          device=None, gpu_tier="auto")
+    assert seen["backend"]() == "mlx-refine"  # the control: no CPU request on Apple is MLX
 
 
 def test_in_any_language_the_ladder_and_the_row_fill_run(monkeypatch, tmp_path) -> None:
@@ -506,7 +592,7 @@ def test_in_any_language_the_ladder_and_the_row_fill_run(monkeypatch, tmp_path) 
     hook, reporter = _hook(monkeypatch, tmp_path, gap="off", devices=CUDA, row_fill="on")
     _, record = hook(payload, payload["segments"])
     assert record["collapse"]["repair"] == "ladder" and "skipped" not in record and reporter.warnings == []
-    assert log[0] == ("ladder decode", "test")
+    assert log[0] == ("ladder decode", "test", "fw-refine")
 
 
 @needs_readings
@@ -586,7 +672,7 @@ def test_the_ladder_decodes_pad_first_then_iso_and_ctx_for_the_rows_pad_missed_i
     payload["metadata"]["asr_align"]["gap_sec"] = 0.5
     prefix = vad_asr_stage.VadPrefix(raw_segments=[], segments=[], vad_meta={}, audio_duration=40.0, timing={},
                                      energy_track=None)
-    out = rd._ladder_decode(payload, rows, prefix, audio_path="x.ogg", model_name="m", device="cuda", lang="ja",
+    out = rd._ladder_decode(payload, rows, prefix, audio_path="x.ogg", model_name="m", backend="fw-refine", device="cuda", lang="ja",
                             weights=None)
     assert set(out) == {("pad", 0), ("pad", 2), ("iso", 2), ("ctx", 2)}
     assert calls[:2] == [("pool", "m"), "lease"] and calls.count("lease") == 1
@@ -600,7 +686,7 @@ def test_the_ladder_decodes_pad_first_then_iso_and_ctx_for_the_rows_pad_missed_i
     monkeypatch.setattr(transcribe, "decode_intervals", fails)
     calls.clear()
     with pytest.raises(RuntimeError, match="out of memory"):
-        rd._ladder_decode(payload, rows, prefix, audio_path="x.ogg", model_name="m", device="cuda", lang="ja",
+        rd._ladder_decode(payload, rows, prefix, audio_path="x.ogg", model_name="m", backend="fw-refine", device="cuda", lang="ja",
                           weights=None)
     assert calls[-2:] == ["loader closed", "pool closed"]
 

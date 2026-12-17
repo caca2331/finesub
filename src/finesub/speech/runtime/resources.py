@@ -436,6 +436,9 @@ def detect_gpu_tier(*, announce_unused_card: bool = True) -> str:
         warn_if_an_installed_card_is_unused,
     )
 
+    from .device import is_apple_silicon
+    if is_apple_silicon():
+        return "standard"
     if not gpu_device() and not gpu_device_present():
         # Only a machine whose driver reports no card at all is a CPU machine:
         # anything else has hardware another backend might reach. This is the

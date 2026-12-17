@@ -27,6 +27,8 @@
 > 用后两个（large-v3 级）模型时加上 **`--asr-decode-batch 8`**，能快 1.4–1.6 倍（见[调参](tuning.md)）；
 > `standard` 档（8 GB 卡，档位见[资源与大文件](resources.md#显卡档位与-cpu-回退)）上第二模型校验会因此挪到 CPU。
 
+> **Apple Silicon（实验）**：源码安装的本地识别默认走 MLX，只认默认的 `large-v3-turbo` 或 MLX 格式的 Hugging Face 仓库 / 本地目录，表里另外两个（CTranslate2 格式）会被拒绝，`--asr-decode-batch` 在 MLX 上也不起作用。要用它们，加 `--device cpu` 改走 CTranslate2 CPU。
+
 ### `large-v3-turbo`：默认模型，整条管线按它标定
 
 整条管线的参数都按它调过。换别的模型能跑，但那些参数对它就不再是调好的值。

@@ -94,9 +94,21 @@ def _whisper_weights(model_name: str):
     return ensure_asr_weights(model_name)
 
 
-def _load_whisper(model_name: str, device: str, lang: str, weights) -> Callable[[list[np.ndarray]], list[Heard]]:
+def _load_whisper(model_name: str, device: str, lang: str, weights, *, backend: str = "fw-refine") -> Callable[[list[np.ndarray]], list[Heard]]:
     """Whisper's decode, the model loaded now and freed with the returned function."""
 
+    if backend == "mlx-refine":
+        from ..recognition.mlx_refine_backend import MlxRefineModel
+
+        model = MlxRefineModel(model_name, load=weights, condition_on_previous_text=False)
+
+        def decode_mlx(clips: list[np.ndarray]) -> list[Heard]:
+            replies = [model.transcribe_wt(clip, language=lang, temperature=0.0) for clip in clips]
+            return [("".join(s["text"] for s in reply["segments"]), reply.get("language"))
+                    for reply in replies]
+        return decode_mlx
+    if backend != "fw-refine":
+        raise ValueError(f"unsupported aligned ASR backend: {backend!r}")
     from faster_whisper import WhisperModel
 
     from ..runtime import hf_weights
@@ -214,7 +226,7 @@ def _ladder_prefix(payload: Mapping[str, object], prefix_path: Path | None):
 
 
 def _ladder_decode(payload: Mapping[str, object], rows: list[dict], prefix, *, audio_path: Path,
-                   model_name: str, device: str, lang: str, weights) -> dict[tuple[str, int], dict]:
+                   model_name: str, backend: str, device: str, lang: str, weights) -> dict[tuple[str, int], dict]:
     """The ladder's Whisper windows (`collapse_ladder.windows`) around the
     squeezed `rows`, each decoded and finished as the ASR step decodes a group
     (its model class and settings, its audio loader, the gap it recorded,
@@ -226,7 +238,7 @@ def _ladder_decode(payload: Mapping[str, object], rows: list[dict], prefix, *, a
     window, and freed before this returns. What the step's chain would warn
     about again is kept quiet: it was said when the step ran."""
     from ..recognition import transcribe as tr
-    from ..recognition.fw_refine_backend import FwRefineModelPool
+    from ..recognition import asr_backend
     from ..recognition.vad_asr_stage import finish_decoded
 
     out: dict[tuple[str, int], dict] = {}
@@ -238,7 +250,8 @@ def _ladder_decode(payload: Mapping[str, object], rows: list[dict], prefix, *, a
     params = split_params_of(payload)
     gap = ((payload.get("metadata") or {}).get("asr_align") or {}).get("gap_sec")
     gap = tr.DEFAULT_GAP_SEC if gap is None else float(gap)
-    pool = FwRefineModelPool(model_name, device=device, size=1, refine_sec=tr.REFINE_SEC, load=weights)
+    pool = asr_backend.build_pool(backend, model_name, device=device, size=1,
+                                  refine_sec=tr.REFINE_SEC, load=weights)
     loader = tr.AudioBlockLoader(str(audio_path), target_sr=tr.TARGET_SR, block_seconds=600.0, pad_seconds=10.0,
                                  preprocess=False)
 
@@ -322,6 +335,7 @@ _REASONS = {
     "no vocals": ("没有人声轨（-vocal.*）", True),
     "no vad_timeline": ("aligned 里没有 VAD 时间线（更老的产物）", False),
     "no asr model": ("aligned 里没有记 Whisper 模型（更老的产物）", False),
+    "no ct2 model": ("aligned 用的 MLX 模型没有 CTranslate2 版，这次运行不走 MLX", True),
     "no transformers": ("没有 transformers 5.x（[asr] 依赖）", True),
     "no reading libraries": ("读音库（pykakasi、pypinyin、opencc）缺失", True),
     "load failed": ("Qwen 或 Whisper 加载失败", True),
@@ -332,6 +346,7 @@ _REASONS = {
 #: old to name its model).
 _LADDER_FALLBACK = {
     "no asr model": ("", False),
+    "no ct2 model": ("aligned 用的 MLX 模型没有 CTranslate2 版，这次运行不走 MLX", True),
     "no vad prefix": ("没有 VAD 前缀（-vad.json）", True),
     "vad prefix unreadable": ("VAD 前缀读不了", True),
     "vad prefix of other audio": ("VAD 前缀与 aligned 的 VAD 时间线对不上", True),
@@ -351,13 +366,14 @@ class _RefereeFailed(Exception):
     kernel or an OOM), so a fault in the repair logic or a wrong call still raises as itself."""
 
 
-def _ladder_inputs(payload: Mapping[str, object], rows: list[dict], *, lang: str, model_name: str, weights,
-                   vad_prefix: Path | None, audio_path: Path, device: str) -> tuple[dict | None, dict, object]:
+def _ladder_inputs(payload: Mapping[str, object], rows: list[dict], *, lang: str, model_name: str, backend: str,
+                   weights, vad_prefix: Path | None, audio_path: Path, device: str,
+                   no_model: str = "no asr model") -> tuple[dict | None, dict, object]:
     """Whisper's decodes for the ladder (`_ladder_decode`), or None where the
     collapse repair falls back to the stretch alone (warned when
     `_LADDER_FALLBACK` says so); what to record under `collapse`; Whisper's
     weights, fetched here when nothing before needed them."""
-    why = None if model_name else "no asr model"
+    why = None if model_name else no_model
     prefix = None
     if why is None:
         prefix, why = _ladder_prefix(payload, vad_prefix)
@@ -373,15 +389,16 @@ def _ladder_inputs(payload: Mapping[str, object], rows: list[dict], *, lang: str
                                        f"{what}，坍缩行只用拉长修（阶梯没跑）" + (f"：{why}" if ":" in why else ""),
                                        impact="坍缩行修得少一些")
         return None, {"repair": "stretch", "fallback": why}, weights
-    decoded = _ladder_decode(payload, rows, prefix, audio_path=audio_path, model_name=model_name, device=device,
-                             lang=lang, weights=weights)
+    decoded = _ladder_decode(payload, rows, prefix, audio_path=audio_path, model_name=model_name, backend=backend,
+                             device=device, lang=lang, weights=weights)
     _free_gpu()
     return decoded, {"repair": "ladder", "windows": len(decoded)}, weights
 
 
 def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verify: str,
                   devices: Callable[[], tuple[str, str]], row_fill: str = "off",
-                  vad_prefix: Path | None = None) -> RecallRepair | None:
+                  vad_prefix: Path | None = None,
+                  backend: Callable[[], str] = lambda: "fw-refine") -> RecallRepair | None:
     """The stabilize hook for the three switches (`squeeze`, `gap`, `row_fill`:
     auto | on | off), or None when none runs. `auto` follows `--qwen-verify`:
     off there, off here, since a run that turned the referee off does not want
@@ -403,7 +420,12 @@ def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verif
     timeline and Whisper's weights can be had; else the stretch alone, the
     reason recorded under `collapse` (warned unless the aligned is too old to
     name its model). `devices()` answers (Whisper's, the referee's) once a model is
-    going to load; either on the CPU warns."""
+    going to load; either on the CPU warns. Whisper is the backend and model the
+    aligned records, except that an MLX aligned is heard on CT2 when `backend()`
+    (the backend this run's ASR step would take) is not MLX -- an explicit CPU
+    request, a machine without MLX -- with its model's CT2 form
+    (`asr_backend.ct2_model_for`); a model with none skips Whisper's repairs,
+    warned."""
 
     modes = {"squeeze": squeeze, "gap": gap, "row_fill": row_fill}
     for name, mode in modes.items():
@@ -443,9 +465,20 @@ def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verif
             skipped.update(drop(todo, reason))
             return done()
         whisper_model = str(((payload.get("metadata") or {}).get("asr_align") or {}).get("model") or "")
+        whisper_backend = ((payload.get("metadata") or {}).get("asr_align") or {}).get("backend", "fw-refine")
+        if whisper_backend not in {"fw-refine", "mlx-refine"}:
+            raise ValueError(f"unsupported aligned ASR backend: {whisper_backend!r}")
+        no_model = "no asr model"
+        if whisper_backend == "mlx-refine":
+            from ..recognition import asr_backend
+            if backend() == "mlx-refine":
+                whisper_model = asr_backend.resolve_model_name(whisper_model, whisper_backend)
+            else:  # an explicit CPU request, or a machine without MLX: this run hears on CT2
+                whisper_backend, no_model = "fw-refine", "no ct2 model"
+                whisper_model = asr_backend.ct2_model_for(whisper_model) or ""
         if not whisper_model and {"gap", "row_fill"} & set(todo):
             names = [name for name in ("gap", "row_fill") if name in todo]
-            skipped.update(drop(names, "no asr model"))
+            skipped.update(drop(names, no_model))
             todo = [name for name in todo if name not in names]
         current = {**payload, "segments": rows}
         # Nothing to hear, no model loaded: no collapse window for the collapse repair, no gap for the gap fill
@@ -467,7 +500,10 @@ def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verif
         if not todo:
             return done()
         device, referee_device = devices()
-        if not str(device).startswith("cuda") or not str(referee_device).startswith("cuda"):
+        if whisper_backend == "mlx-refine" and not str(referee_device).startswith("cuda"):
+            current_reporter().warning("recall-repair-on-cpu", "stable 补救的 Qwen 在 CPU 上跑，Whisper 使用 MLX",
+                                       impact="只影响 stable 这一步的耗时")
+        elif whisper_backend == "fw-refine" and (not str(device).startswith("cuda") or not str(referee_device).startswith("cuda")):
             current_reporter().warning("recall-repair-on-cpu", "stable 这一步的补救在 CPU 上跑（Qwen 与 Whisper 都是 float32）",
                                        impact="只影响 stable 这一步的耗时")
         ran: dict[str, dict] = {}
@@ -480,10 +516,12 @@ def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verif
         if "squeeze" in todo and hears["squeeze"]():
             # Whisper's proposals first, the model freed before the referee loads: never both resident.
             decoded, collapse, weights = _ladder_inputs(payload, rows, lang=lang, model_name=whisper_model,
-                                                        weights=weights, vad_prefix=vad_prefix,
-                                                        audio_path=Path(audio_path), device=device)
+                                                        backend=whisper_backend, weights=weights,
+                                                        vad_prefix=vad_prefix, audio_path=Path(audio_path),
+                                                        device=device, no_model=no_model)
             if decoded:
-                ran["ladder_whisper"] = {"model": whisper_model, "device": device}
+                ran["ladder_whisper"] = {"model": whisper_model, "device": "mlx" if whisper_backend == "mlx-refine" else device,
+                                          "backend": whisper_backend}
         referee = QwenReferee(DEFAULT_QWEN_MODEL, device=referee_device, accel="off")
         try:  # the referee's load
             referee.warm()
@@ -508,8 +546,10 @@ def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verif
         def whisper() -> Transcribe:
             referee.close()
             _free_gpu()
-            ran["whisper"] = {"model": whisper_model, "device": device}
-            return _transcriber(reader, _load_whisper(whisper_model, device, lang, weights))
+            ran["whisper"] = {"model": whisper_model, "device": "mlx" if whisper_backend == "mlx-refine" else device,
+                              "backend": whisper_backend}
+            decode = _load_whisper(whisper_model, device, lang, weights, backend=whisper_backend)
+            return _transcriber(reader, decode)
 
         try:
             out, record = repair(payload, rows, lang=lang, squeeze="squeeze" in todo, gap="gap" in todo,

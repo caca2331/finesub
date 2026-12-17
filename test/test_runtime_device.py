@@ -14,6 +14,33 @@ from finesub.speech.runtime import device as runtime_device
 _REAL_INSTALLED_GPU_VENDORS = runtime_device.installed_gpu_vendors
 
 
+def test_apple_silicon_cpu_placement_is_by_design_not_a_fallback(monkeypatch, reported) -> None:
+    """`auto` lands on `standard` on Apple Silicon, so every GPU-tier fallback path is reached there.
+
+    Separation, the recall repair's ASR device (`resolve_asr_device` with `gpu_allowed` from the tier)
+    and the torch resolver all place on the CPU, and none of them may say "falling back".
+    """
+
+    from finesub.speech.preprocessing.separator import separation
+    from finesub.speech.runtime.resources import get_resource_profile
+
+    monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: True)
+    for module in (runtime_device, separation):
+        monkeypatch.setattr(module, "cuda_usable", lambda: False)
+        monkeypatch.setattr(module, "xpu_usable", lambda: False)
+    profile = get_resource_profile("standard")
+    assert profile.gpu
+
+    assert separation._settle_separation_device("cuda", profile) == (None, "cpu")
+    assert runtime_device.resolve_asr_device("cuda", gpu_allowed=profile.gpu) == "cpu"
+    assert runtime_device.resolve_device("cuda") == "cpu"
+    assert reported.codes() == []
+    # Only the default accelerator request is by design: an explicit Intel one still says it fell back.
+    monkeypatch.setattr(separation, "xpu_unusable_reason", lambda: "no Intel GPU")
+    assert separation._settle_separation_device("xpu", profile) == (None, "cpu")
+    assert reported.codes() == ["cpu-fallback"]
+
+
 def test_ct2_device_query_prepares_native_runtime_before_import(monkeypatch) -> None:
     """Device probing can be the first CT2 caller, before a model is built."""
 
@@ -1299,3 +1326,9 @@ def test_validate_device_token_refuses_a_spelling_no_stage_can_honour(refused) -
 
     with pytest.raises(ValueError, match="--device accepts 'cpu', 'cuda' or 'xpu'"):
         runtime_device.validate_device_token(refused)
+
+
+def test_resolvers_hand_on_the_normalized_device_name():
+    """CTranslate2 takes only an exact `cpu`/`CPU`: a blank-padded request is normalized before it reaches a model."""
+    assert runtime_device.resolve_asr_device(" CPU ") == "cpu"
+    assert runtime_device.resolve_device(" CPU ") == "cpu"

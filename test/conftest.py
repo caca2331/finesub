@@ -143,6 +143,7 @@ _ASR_FILES: tuple[str, ...] = (
     "test_cjk_repeat_folding.py",
     "test_decodable_input.py",
     "test_fw_refine.py",
+    "test_segment_zero_length_word.py",
     "test_hf_weights.py",
     "test_intervals.py",
     "test_lang_audit.py",
@@ -422,6 +423,10 @@ def _no_installed_cards(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(device, "installed_gpu_vendors", frozenset)
     monkeypatch.setattr(device, "_WARNED_UNUSED_CARD", False)
+    # Nor which platform it is: the macOS CI runner is Apple Silicon, where
+    # `cpu_by_design()` silences every fallback the mocked tests expect.
+    # Tests of Apple behaviour set this to True themselves.
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: False)
 
 
 @pytest.fixture(autouse=True)

@@ -1128,7 +1128,7 @@ def test_a_linked_source_is_checked_where_the_run_will_look(tmp_path, monkeypatc
     import os
 
     from finesub import stages
-    from finesub.pipeline import _refuse_local_moss_that_cannot_run
+    from finesub.pipeline import _refuse_local_asr_that_cannot_run
 
     monkeypatch.setattr(stages, "default_output_path", lambda p: tmp_path / "out" / p.stem / f"{p.stem}.srt")
     target = tmp_path / "talk.wav"
@@ -1142,16 +1142,16 @@ def test_a_linked_source_is_checked_where_the_run_will_look(tmp_path, monkeypatc
     stable.parent.mkdir(parents=True)
     stable.write_text(json.dumps({"segments": [], "metadata": {"joint_asr": {"backend": "moss-local"}}}),
                       encoding="utf-8")
-    _refuse_local_moss_that_cannot_run(str(link), None, {"asr": "moss-local", "gpu_tier": "cpu"}, "raw-srt")
+    _refuse_local_asr_that_cannot_run(str(link), None, {"asr": "moss-local", "gpu_tier": "cpu"}, "raw-srt")
 
 
 def test_a_url_without_an_output_counts_as_decoding_with_this_runs_backend():
-    from finesub.pipeline import _refuse_local_moss_that_cannot_run
+    from finesub.pipeline import _refuse_local_asr_that_cannot_run
 
     shared = {"asr": "moss-local", "gpu_tier": "cpu"}
     with pytest.raises(ValueError, match="--gpu-tier cpu"):
-        _refuse_local_moss_that_cannot_run("https://example.com/v", None, shared, "raw-srt")
-    _refuse_local_moss_that_cannot_run("https://example.com/v", None, {**shared, "asr": "moss-pro"}, "raw-srt")
+        _refuse_local_asr_that_cannot_run("https://example.com/v", None, shared, "raw-srt")
+    _refuse_local_asr_that_cannot_run("https://example.com/v", None, {**shared, "asr": "moss-pro"}, "raw-srt")
 
 
 def test_the_aligner_applies_to_local_moss(tmp_path, capsys):

@@ -30,6 +30,14 @@ def test_only_windows_and_wsl_nvidia_are_official() -> None:
     assert support_levels.support_level("amd", "windows") == support_levels.EXPERIMENTAL
 
 
+def test_mlx_notice_does_not_make_mlx_a_torch_device(card, reported):
+    card("apple", "macos", "Apple GPU")
+    support_levels.note_accelerated_stage("ASR", "mlx")
+    support_levels.note_accelerated_stage("ASR", "mlx")
+    assert reported.codes() == ["unverified-accelerator"]
+    assert device_module.device_type("mlx") == "cpu"
+
+
 def test_wsl_is_told_apart_from_native_linux(monkeypatch) -> None:
     monkeypatch.setattr(support_levels.sys, "platform", "linux")
     monkeypatch.setattr(

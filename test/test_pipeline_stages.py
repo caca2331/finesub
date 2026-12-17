@@ -28,6 +28,20 @@ def _with_config(tmp_path, monkeypatch, body: str) -> None:
     app_config.clear_config_cache()
 
 
+def test_mlx_alias_is_refused_before_vocal_separation(tmp_path, monkeypatch):
+    from finesub.speech.runtime import device
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: True)
+    monkeypatch.setenv("FINESUB_ASR_BACKEND", "auto")
+    _with_config(tmp_path, monkeypatch, "[providers]\ntavily = false\n")
+    source = tmp_path / "source.wav"
+    sf.write(source, np.zeros(1600, dtype=np.float32), 16000)
+    def separated(*args, **kwargs):
+        pytest.fail("separation ran before model validation")
+    monkeypatch.setattr(stages, "_run_vocal_stage", separated)
+    with pytest.raises(ValueError, match="MLX requires"):
+        stages.run_pipeline(source, output_path=tmp_path / "output.srt", stage="raw-srt", model_name="medium")
+
+
 def test_split_length_scale_defaults_to_the_calibrated_params(
     tmp_path, monkeypatch
 ) -> None:

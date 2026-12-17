@@ -104,6 +104,24 @@ _VISIBLE_DEVICE_VARIABLES = (
 )
 
 
+def is_apple_silicon() -> bool:
+    import platform
+    return sys.platform == "darwin" and platform.machine() in {"arm64", "aarch64"}
+
+
+def cpu_by_design() -> bool:
+    """Whether torch and CTranslate2 stay on the CPU here by design, not as a fallback.
+
+    True on Apple Silicon: its GPU is reached only by the MLX ASR backend
+    (`docs/mlx-refine.md`); no torch stage and no CT2 build runs on it. A CPU
+    placement there is the plan, so "falling back to CPU" would send the user
+    after a fault that does not exist. Every fallback warning that a GPU tier
+    can reach asks this first.
+    """
+
+    return is_apple_silicon()
+
+
 def is_rocm() -> bool:
     """Whether this PyTorch is the ROCm build (AMD), which still says ``cuda``."""
 
@@ -221,7 +239,7 @@ class Accelerator:
     ``vendor`` is ``"nvidia"``, ``"amd"``, ``"intel"``, ``"apple"`` or ``""``
     (none). A description, never a placement decision: `cuda_usable`,
     `xpu_usable` and `gpu_device` decide placement. Apple's GPU is reported so
-    a run can say what it saw, but no stage uses MPS yet.
+    a run can report it; local ASR uses MLX while torch stages remain on CPU.
 
     ⚠ ``gpu_family`` used to be called ``cuda_family``. The rename is the
     point: Intel is a GPU family that nothing reaches through ``torch.cuda``,
@@ -636,10 +654,10 @@ def resolve_asr_device(requested_device: str, *, gpu_allowed: bool = True) -> st
         _warn_ct2_has_no_intel_backend()
         return "cpu"
     if not normalized.startswith("cuda"):
-        return device
+        return normalized
     if normalized != "cuda":
         raise ValueError(_device_index_refusal(device))
-    if not gpu_allowed:
+    if not gpu_allowed or cpu_by_design():
         return "cpu"
     if xpu_usable() and not cuda_usable():
         # `"cuda"` is the historical spelling of "the accelerator", so this is
@@ -1146,7 +1164,7 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
       warning: nothing went wrong, nothing was downgraded.
     * ``"xpu"`` is the explicit Intel request: honoured when it works, and
       answered with a warning plus the CPU when it does not.
-    * ``"cpu"`` (and any other string) is honoured as given.
+    * ``"cpu"`` (and any other string) is honoured, trimmed and lower-cased.
 
     ⚠ An empty request here is a *request* not yet made, so it means
     ``"cuda"`` (as in `resolve_asr_device`) -- the opposite of the placement
@@ -1182,14 +1200,16 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
         )
         return "cpu"
     if not normalized.startswith("cuda"):
-        return device
+        return normalized
     if normalized != "cuda":
         raise ValueError(_device_index_refusal(device))
     if cuda_usable():
-        return device
+        return normalized
     if xpu_usable():
         # The accelerator the user asked for is there, under another token.
         return "xpu"
+    if cpu_by_design():
+        return "cpu"
     reason = cuda_unusable_reason()
     current_reporter().warning(
         "cpu-fallback",
@@ -1494,7 +1514,7 @@ def installed_gpu_vendors() -> frozenset[str]:
     Asked only when torch says there is nothing, so it cannot go through torch.
     Stdlib and read-only on both platforms: ``EnumDisplayDevicesW`` on Windows
     and PCI class 0x03 devices under ``/sys`` on Linux. macOS returns nothing --
-    no stage runs on an Apple GPU, so there is nothing to report.
+    MLX placement reports Apple support separately from torch device families.
 
     ⚠ **Windows asks the display API, not the driver registry.** The registry's
     display class keeps a subkey per adapter ever installed: this machine still

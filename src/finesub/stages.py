@@ -675,9 +675,15 @@ def _recall_repair(paths: PipelinePaths, *, squeeze: str, gap: str, qwen_verify:
         whisper = resolve_asr_device(device or "cuda", gpu_allowed=bool(get_resource_profile(gpu_tier).gpu))
         return whisper, tail_verify_device(whisper)
 
+    def backend() -> str:
+        from .speech.recognition.asr_backend import resolve_backend
+
+        return resolve_backend(device, gpu_tier=gpu_tier)
+
     vocal = paths.resolve_vocal_audio()
     return recall_repair(audio_path=vocal if vocal.exists() else None, squeeze=squeeze, gap=gap,
-                         row_fill=row_fill, qwen_verify=qwen_verify, devices=devices, vad_prefix=paths.vad_json)
+                         row_fill=row_fill, qwen_verify=qwen_verify, devices=devices, vad_prefix=paths.vad_json,
+                         backend=backend)
 
 
 def _diarization_device(device: str | None, gpu_tier: str) -> str:
@@ -1121,6 +1127,11 @@ def _run_vocal_stage(
             )
 
 
+def _needs_aligned(stage, paths):
+    return stage == "aligned" or (PIPELINE_STAGE_ORDER[stage] >= PIPELINE_STAGE_ORDER["stable"]
+                                  and not paths.stable_json.exists())
+
+
 def run_pipeline(
     input_path: str | Path,
     *,
@@ -1374,10 +1385,10 @@ def run_pipeline(
     # Every stage at or below the target may be announced, reused ones
     # included -- which is exactly the denominator a person watching wants.
     reporter.planned(_planned_stages(target_order, diarize=diarize))
-    aligned_required = stage == "aligned" or (
-        target_order >= PIPELINE_STAGE_ORDER["stable"]
-        and not paths.stable_json.exists()
-    )
+    aligned_required = _needs_aligned(stage, paths)
+    if not joint and aligned_required and not paths.aligned_json.exists():
+        from .speech.recognition import asr_backend
+        asr_backend.resolve_model_name(model_name, asr_backend.resolve_backend(device, gpu_tier=gpu_tier))
     _run_vocal_stage(
         paths,
         stage=stage,

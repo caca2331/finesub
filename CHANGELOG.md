@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Apple Silicon 本地识别
+
+- 源码安装的本地识别默认使用实验性 MLX refine 后端；`--device cpu` / `--gpu-tier cpu` 仍使用补丁版 CTranslate2 CPU。
+
 ## [0.7.3] - 2026-12-05
 
 ### 修复：安装版首次安装时下载 ffmpeg 失败（404）

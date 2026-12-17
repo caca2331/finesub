@@ -87,11 +87,12 @@
 | `vad-asr.md` | VAD→ASR 组合阶段：CLI（含 `--vad-silero-assist`）、数据流、aligned JSON 字段契约、失败行为 | 规范 |
 | `asr-align.md` | interval→aligned ASR：解码配置、词级映射、异常救援阶梯、覆盖率救援、语言票翻转重解与全局语言审计、输出字段语义、词首修正、组批预取（默认关） | 规范 |
 | `asr-backends.md` | ASR 后端契约：解码选项只在 `asr_backend.DECODE_OPTIONS` 声明、后端拒绝未知选项、必须支持与挂能力标记两种身份、不可用时加载前报错；新后端（如 MLX）的入场条件 | 规范 |
+| `mlx-refine.md` | Apple Silicon 实验性 MLX trace 后端、窗口降级与时间戳契约 | 规范 |
 | `joint-asr.md` | 一体转写（`--asr`，`speech/joint/`）的开发者文档：云端三家模型实测的行为、生产补了什么、设计取舍与理由（跳过本地阶段、按话轮分句、MOSS Pro 的 Silero 定时与续调补调、声纹合并说话人、本地记账、说话人只用模型自己的标签、重叠规则只管有键的行）；本地 MOSS（为什么接与读数、开源 MOSS 的已知行为、显卡与进程状态、救援各条与阈值来历、解码器与显存、开发开关与等价重放）；改的时候容易踩的 | 规范 |
 | `asr-stabilize.md` | aligned→stable：profiles/metrics/tags/CLI、时间轴格式契约、resume 规则（profile 3 pre-merge 移除的缘由记录在内） | 规范 |
 | `segmentation-split.md` | 分句规范：全局 DP 打分、gap 调整、字段继承与幂等 | 规范 |
 | `segmentation-gold.md` | 分割点金标准：必切/禁切/宜切判据、时间轴锚定、打分口径。审计分割质量前先读 | 规范 |
-| `gpu-profiles.md` | 五档映射（`cpu`/`entry`/`standard`/`standard_large_vram`/`high`，`cpu` 是策略档）、厂商（AMD 走 `torch.cuda` 的三处差异、Apple 暂不用）、`auto` 定档与上限、最大窗口实测与并发依据 | 规范 · 含实测 |
+| `gpu-profiles.md` | 五档映射（`cpu`/`entry`/`standard`/`standard_large_vram`/`high`，`cpu` 是策略档）、厂商（AMD 走 `torch.cuda` 的三处差异、Apple 识别走 MLX）、`auto` 定档与上限、最大窗口实测与并发依据 | 规范 · 含实测 |
 | `separator-optimization.md` | BS-Roformer 推理效率探索（E0–E11）：已采纳 AMP+编译路径、交付两模式、已否决方案 | 实验记录 |
 | `diarization-findings.md` | **说话人声学能力边界的真相源**，按主题组织：各后端（默认 Nemotron-3 + vbx，研究用的 DiariZen / Sortformer）的质量与人工代价、轨不等于人的四种失败、可复现性与数值敏感性、重叠、>4 人、「是不是同一个人」、分离与编码、LLM 层、尺子与测量纪律、撤回的读数。过程记录已归档（本地），第 13 节列了去哪找 | 规范 · 含实测 |
 | `batch-scheduler.md` | 三 bin（download×2 / asr×1 / llm×2）的并发语义、llm bin 准入、运行期队列面与控制面、`--resume-batch` 与批次身份、产物唯一性、失败与中断语义。`scheduler.py` / `batch_state.py` 的 owner；2026-09-03 从 `wt-parallelism.md` 整节搬出 | 规范 |

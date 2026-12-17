@@ -79,6 +79,16 @@
         }
       ]
     },
+    "whisper-mlx": {
+      "repo": "mlx-community/whisper-large-v3-turbo",
+      "revision": "a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb",
+      "files": [{
+        "name": "weights.safetensors",
+        "url": "https://huggingface.co/mlx-community/whisper-large-v3-turbo/resolve/a4aaeec0636e6fef84abdcbe3544cb2bf7e9f6fb/weights.safetensors",
+        "size": 1613977612,
+        "sha256": "951ed3fc1203e6a62467abb2144a96ce7eafca8fa77e3704fdb8635ff3e7f8a6"
+      }]
+    },
     "whisper-ja": {
       "repo": "TransWithAI/whisper-ja-1.5B-ct2",
       "revision": "1527314b14da5bdf0d14e7328649d4fa26840188",

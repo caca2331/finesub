@@ -702,7 +702,7 @@ def test_the_shipped_manifest_describes_the_production_models() -> None:
     from finesub_bootstrap.model_manifest import load_manifest
 
     manifest = load_manifest()
-    hub_models = ("whisper", "whisper-ja", "qwen-referee", "diarizen", "wespeaker",
+    hub_models = ("whisper", "whisper-ja", "whisper-mlx", "qwen-referee", "diarizen", "wespeaker",
                   "diarizen-ts-cuda", "diarizen-ts-cpu", "nemotron3", "speaker-embedding",
                   "moss-transcribe-diarize", "qwen-aligner", "sentence-boundary")
     assert set(manifest) == {"separator", *hub_models}
