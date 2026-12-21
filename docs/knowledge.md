@@ -1034,6 +1034,9 @@ python -m finesub.workflows.reference_ingest --task "out/refined-ep12.srt|https:
 2. harness 用本地搜索跑这些 query（每条 5 个结果），把结果按行标好给会话（`kb_name_check_local_results_v1.md`），会话这一轮下结论。
    修复轮接在同一段对话里。
 
+源码安装另有[可选的 WebRouter 路径](manual/reference/agent-and-runtime.md#webrouter)（默认关）。仅在原生搜索和已配 Key 的本地搜索都不可用时选路，
+不接手请求失败的查询。该路径跳过线索跳转与取页，直接请会话列查询词。检索不到可用材料的行仍按 `no_material` 处理。
+
 一批 8 行，检索材料封顶约 7.7 万 token：搜索结果至多 4.8 万、取页至多 2.9 万，超出的截掉。一行什么都没读到（线索页一页没取到、
 query 全部出错或一条也没列，或取到的都因封顶被整段截掉、没进 prompt；随它送的派生行没有自己的结果时也算）时，它的结论答了也记没答（`no_material`），不许它判「查不到」：「暂时查不到」要搁 30 天以上，不能由一次
 出错换来；一批里所有该答的行都这样时，不再问第二轮。原生路径上 harness 看不到哪次搜索出错，由会话自己报：搜索工具报错、连不上网或根本没法搜、没能查完时，它判 `not_found` 的 `kind` `search_failed`（这句只给原生路径），什么都不记、这一行仍欠一次核查，任务报告写「搜索失败、没记」（验收里 Codex Luna 一次没能联网、判成暂时查不到，owner 2026-11-21 定由模型来报，不另加 harness 的判定）。任务报告的「中文定名」

@@ -8,7 +8,7 @@ wrote and recorded what they found (`feedback.NameCheckRecord`, the ``name_check
   (`scan_normalize`d), at most `CLUES_PER_LINE` a line, a disagreeing spelling first. A record naming no live line,
   a 人定 one, or one the check may not send out (`name_check._checkable`) is dropped and counted. A search redirect
   link is followed once (`web_search.follow_search_redirect`, `follow_clue_links`), only on the lines that go and
-  only once a route will take them;
+  only once a route that can use clue pages will take them;
 * **chooses** the lines (`lines_to_send`): a line a clue spells otherwise goes unless a refutation of its current
   name still counts (`name_trust`: the correction was refused, and the line has not changed since); any other only
   when the check is owed it (`check_due`). A line disputed brings the lines whose name contains its name
@@ -18,7 +18,7 @@ wrote and recorded what they found (`feedback.NameCheckRecord`, the ``name_check
   together, an entry's lines together where they fit; batches run one after another, and a line that changed since
   the plan drops out of its batch;
 * asks each batch (`name_check.run_name_check_session`, with its repair round) and lands it (`book_name_checks`) before
-  the next. The session's own redirect links are followed before the write lock is taken.
+  the next. Except on the search-only route, session redirects are followed before taking the write lock.
 
 A failure costs only the check (the subtitles are the product): no route, a session that fails, a ledger that cannot be
 written are warnings, and the knowledge update runs as usual.
@@ -306,7 +306,7 @@ def run_name_check_step(
     send = lines_to_send(repo.store, clues, skip=sorted(asked))
     claims = build_claims(repo.store, send, clues=clues.by_line, derive_for=clues.disputed, skip=asked)
     route, why = name_check_route(client, search=search) if claims else (None, "")
-    if route is not None:
+    if route is not None and not route.search_only:
         claims = follow_clue_links(claims)
     summary["lines"] = len(claims)
     summary["sent"] = [{"line": f"{claim.surface}|{claim.zh}", "subject": claim.subject, "clues": claim.clues}
@@ -335,7 +335,7 @@ def run_name_check_step(
             # each session its own evidence task id (`name_trust` counts one confirmation per task id)
             "run_id": f"{task_id}-zh-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}-{uuid4().hex[:6]}",
             "claims": [claim.to_dict() for claim in claims_out],
-            "rows": [_followed(row) for row in session.rows],
+            "rows": [dict(row) if route.search_only else _followed(row) for row in session.rows],
             "answers": session.answers,
             "problems": session.problems,
             **({"search": session.search} if session.search else {}),

@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- 中文定名核查可在源码安装中选用 WebRouter 免搜索 Key 检索。默认关闭，仅在模型不能自行搜索且没有配置可用的搜索 Key 时生效。开启前请查看[查询内容与接收方](docs/manual/reference/agent-and-runtime.md#webrouter)。
+
 ## [0.8.0] - 2026-12-16
 
 这一版的大头：显卡运行环境迁到 CUDA 13（NVIDIA 驱动须 580 或更新）；`--asr gemini-transcribe` 换成 Gemini Transcribe 1，免费额度大很多；新增云端转写后端阿里云 Qwen-Audio 3.1；`quality` 档翻译可以喂背景作品字幕与直播弹幕（旁轨）；一体转写的说话人裁判会合并被插话切开的同一个人的话；默认开启匿名用量数据（可一键关闭）；Apple Silicon 的源码安装多了实验性的 MLX 本地识别。

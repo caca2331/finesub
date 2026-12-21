@@ -87,6 +87,15 @@ Remove-Item Env:FINESUB_DOWNLOAD_REGION     # 恢复自动探测
 - **双栈判定与支持等级告警**：人声分离与第二模型校验用 PyTorch，语音识别用 CTranslate2，两边各自决定是否上卡，可能部分阶段回退 CPU；跑在「实验支持」组合上会打 `unverified-accelerator` 告警（不改行为，CPU 路径不打）。
 - **源码数据目录隔离**：源码运行默认使用仓库自己的 `.env`、`config.toml` 和 `knowledge/`，不碰 `%LOCALAPPDATA%\FineSub`（设 `FINESUB_CHECKOUT_DATA=0` 切回共用目录）。
 
+## WebRouter
+
+源码安装可在仓库根目录、运行 FineSub 的 Python 环境里执行 `python -m pip install -e ".[harness,webrouter]"`（固定 `webrouter==0.19.0`）。
+安装本身不会发起搜索。若接受下述数据发送范围，在 `config.toml` 已有的 `[providers]` 下加 `webrouter = true`；删除该行或改为 `false` 即关闭。安装版的托管环境不自带此扩展。
+
+- **发送什么**：中文定名核查时，模型生成的查询词可能包含字幕中的人名、术语和上下文。查询词会按需依次发给 Nimble、Tavily、You.com、Exa、Parallel、Keenable。不要为敏感素材开启此选项。
+- **何时使用**：只在核查模型不能自行搜索、且 Exa、Gemma 4 和 Tavily 均未配置可用 Key 时使用。已有服务请求失败不会转交 WebRouter。仍需可用的核查模型。不会读取环境中的搜索 Key 来调用 WebRouter。
+- **范围**：只检索关键词，不读取线索页面，不改变其他任务的搜索方式。沿用 `[api] proxy`；停用 `exa` 或 `tavily` 也会跳过对应的免 Key 服务。每批搜索共用 20 秒预算，每条至多 6 秒。没有读到材料的行保持未核。
+
 ## Key 池规则、环境变量与额度冻结
 
 - **`.env` 路径与保护细节**：可用 `FINESUB_ENV_FILE` 指定 `.env` 路径；系统环境变量同名变量优先覆盖 `.env`。Windows 自动 DPAPI 加密（勿删首行 `FINESUB_KEYRING`；`finesub doctor` 的 `env-keys` 报告 `protected` / `plaintext` / `unreadable` 数量；保护失败会退回明文并打 `Warning:`）；Linux / macOS 仅基础混淆。

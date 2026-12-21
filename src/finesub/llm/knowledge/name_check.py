@@ -424,6 +424,7 @@ class CheckRoute:
     search: Any = None
     #: the token counter the local path budgets its material with (None: `token_budget.default_token_counter`)
     count_tokens: Callable[[str], int] | None = None
+    search_only: bool = False  # no fetching or following clue URLs
 
 
 NATIVE_ROUTE = CheckRoute("native")
@@ -431,7 +432,7 @@ NATIVE_ROUTE = CheckRoute("native")
 
 def name_check_route(client, *, search: Any = None) -> tuple[CheckRoute | None, str]:  # type: ignore[no-untyped-def]
     """The route a batch takes, or None and why there is none: native search when a ``GENERAL_CAPABLE`` route of
-    the research group has it; else the local path, when a route answers at all and a search service holds a key
+    the research group has it; else the local path, when a route answers at all and a keyed service or the opt-in keyless route is available
     (``search``: the client to use, default a `web_search.WebSearchClient` asking `LOCAL_RESULTS_PER_QUERY`
     results). Spends nothing: the same eligibility walk `complete` does, CLI probes included."""
 
@@ -454,9 +455,20 @@ def name_check_route(client, *, search: Any = None) -> tuple[CheckRoute | None, 
 
         search = WebSearchClient(execution_settings=getattr(client, "execution_settings", None),
                                  max_results=LOCAL_RESULTS_PER_QUERY)
-    if not search.has_provider():
-        return None, "没有能自己联网的模型，也没有配好 key 的搜索服务（Exa、Tavily 或 Gemini 免费 key）"
-    return CheckRoute("local", search), ""
+    if search.has_provider():
+        return CheckRoute("local", search), ""
+
+    # Decide before searching. Never forward a failed keyed lookup to a different service.
+    from finesub import api_keys
+
+    if api_keys.provider_enabled(api_keys.WEBROUTER_PROVIDER):
+        from .webrouter_search import WebRouterSearch, unavailable_reason
+
+        if reason := unavailable_reason():
+            return None, reason
+        return CheckRoute("local", WebRouterSearch(LOCAL_RESULTS_PER_QUERY, getattr(client, "execution_settings", None)),
+                          search_only=True), ""
+    return None, "没有能自己联网的模型，也没有配好 key 的搜索服务（Exa、Tavily 或 Gemini 免费 key）"
 
 
 def parse_check_queries(text: str, claims: Sequence[Claim]) -> tuple[dict[str, list[str]], int]:
@@ -533,7 +545,7 @@ def _local_opening(claims: Sequence[Claim], route: CheckRoute, ask: Callable[[li
         count_tokens = default_token_counter(execution_settings=getattr(search, "execution_settings", None)).count_text
     phrases = _phrases("name_check")
     own = [claim for claim in claims if not claim.along]
-    page_owners = _owners({claim.claim_id: list(dict.fromkeys(
+    page_owners = {} if route.search_only else _owners({claim.claim_id: list(dict.fromkeys(
         clue["url"] for clue in claim.clues if clue.get("url")))[:LOCAL_PAGES_PER_LINE] for claim in own})
     pages = search.extract_many([ExtractRequest(url=url) for url in page_owners]) if page_owners else []
     # one result per URL asked, in order (the URLs are distinct): paired by position, not by the address a provider

@@ -26,6 +26,7 @@ ELEVENLABS_POOL = "elevenlabs"
 QWEN_ASR_POOL = "qwen_asr"
 
 GEMMA4_GROUNDED_PROVIDER = "gemma4_grounded"
+WEBROUTER_PROVIDER = "webrouter"
 
 
 @dataclass(frozen=True)
@@ -68,6 +69,7 @@ PROVIDER_NAMES = frozenset(
     {
         *POOL_SPECS,
         GEMMA4_GROUNDED_PROVIDER,
+        WEBROUTER_PROVIDER,
     }
 )
 
@@ -186,7 +188,8 @@ def provider_enabled(
 
 def _provider_enabled(provider: str, loaded: Mapping[str, Any]) -> bool:
     providers = loaded.get("providers", {})
-    return bool(providers.get(provider, True))
+    # Unlike the keyed providers, WebRouter could send queries with no other setup.
+    return bool(providers.get(provider, provider != WEBROUTER_PROVIDER))
 
 
 def pool_name_for_tier(provider_tier: str) -> str | None:

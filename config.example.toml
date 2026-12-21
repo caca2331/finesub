@@ -10,6 +10,9 @@ gemini_paid = true
 exa = true
 gemma4_grounded = true
 tavily = true
+# 仅供中文定名核查。无原生搜索且没有可用的搜索 Key 时，允许把模型生成的查询词
+# 发给 WebRouter 的外部服务（含 Nimble）。需另装 [webrouter]，详见手册「本机 Agent、运行环境与 Key 池参考」。
+webrouter = false
 
 [api]
 # 所有远程 API 请求(LLM 层、Exa/Tavily 检索、媒体上传、云端转写)共用的代理。不写=沿用环境变量,
