@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-- 中文定名核查可在源码安装中选用 WebRouter 免搜索 Key 检索。默认关闭，仅在模型不能自行搜索且没有配置可用的搜索 Key 时生效。开启前请查看[查询内容与接收方](docs/manual/reference/agent-and-runtime.md#webrouter)。
+- 中文定名核查可选用 WebRouter 免搜索 Key 检索（通过 uvx 单独运行）。默认关闭，仅在模型不能自行搜索且没有配置可用的搜索 Key 时生效。开启前请查看[查询内容与接收方](docs/manual/reference/agent-and-runtime.md#webrouter)。
 
 ## [0.8.0] - 2026-12-16
 

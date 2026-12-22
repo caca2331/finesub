@@ -1034,7 +1034,7 @@ python -m finesub.workflows.reference_ingest --task "out/refined-ep12.srt|https:
 2. harness 用本地搜索跑这些 query（每条 5 个结果），把结果按行标好给会话（`kb_name_check_local_results_v1.md`），会话这一轮下结论。
    修复轮接在同一段对话里。
 
-源码安装另有[可选的 WebRouter 路径](manual/reference/agent-and-runtime.md#webrouter)（默认关）。仅在原生搜索和已配 Key 的本地搜索都不可用时选路，
+另有[可选的 WebRouter 路径](manual/reference/agent-and-runtime.md#webrouter)（默认关）。仅在原生搜索和已配 Key 的本地搜索都不可用时选路，
 不接手请求失败的查询。该路径跳过线索跳转与取页，直接请会话列查询词。检索不到可用材料的行仍按 `no_material` 处理。
 
 一批 8 行，检索材料封顶约 7.7 万 token：搜索结果至多 4.8 万、取页至多 2.9 万，超出的截掉。一行什么都没读到（线索页一页没取到、

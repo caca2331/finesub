@@ -1,9 +1,12 @@
-"""Offline checks for the opt-in local name checker, including installs without WebRouter."""
+"""Offline checks for the opt-in local name checker. The WebRouter command is faked; nothing is downloaded."""
 
 from __future__ import annotations
 
 from dataclasses import replace
-import sys
+import inspect
+import json
+import subprocess
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -11,6 +14,8 @@ import pytest
 from finesub import api_keys
 from finesub.llm.knowledge import name_check, webrouter_search
 from . import test_llm_knowledge_name_check as checks
+
+KEY_NAMES = ("NIMBLE_API_KEY", "TAVILY_API_KEY", "EXA_API_KEY", "YOU_API_KEY", "PARALLEL_API_KEY", "KEENABLE_API_KEY")
 
 
 class _LocalModel(checks._Answering):
@@ -27,48 +32,54 @@ def enabled(tmp_path, monkeypatch):
     monkeypatch.setenv("FINESUB_ENV_FILE", str(tmp_path / "absent.env"))
     for key in ("EXA_KEYS", "GEMINI_FREE", "TAVILY_KEYS"):
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(webrouter_search, "_prepared", False)
     return config
 
 
 @pytest.fixture
 def backend(enabled, monkeypatch):
+    """Every search the fake `uvx` was asked to run: (argv, subprocess options)."""
+
     calls = []
-    chain = (("nimble", {"allow_keyless": True}), ("tavily", {"allow_keyless": True}), ("exa-mcp", {}))
 
-    class Router:
-        def __init__(self, *, use_environment, provider_config):
-            assert use_environment is False
-            self.config = provider_config
+    def run(args, **options):
+        if args[-1] == "--version":
+            return subprocess.CompletedProcess(args, 0, b"webrouter 0.19.0\n", b"")
+        calls.append((args, options))
+        query = args[-1]
+        if query == "failure":
+            return subprocess.CompletedProcess(args, 1, b"", b'{"error": {"message": "private detail"}}')
+        if query == "slow":
+            raise subprocess.TimeoutExpired(args, options["timeout"])
+        if query == "garbled":
+            return subprocess.CompletedProcess(args, 0, b"not json", b"")
+        hits = [] if query == "empty" else [{"title": "Bad", "url": "file:///ignored"},
+                                            {"title": "Source", "url": "https://example.org/page",
+                                             "description": "Evidence"}]
+        return subprocess.CompletedProcess(args, 0, json.dumps({"provider": "nimble", "results": hits}).encode(), b"")
 
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            pass
-
-        def search(self, query, **kwargs):
-            calls.append((query, kwargs, self.config))
-            if query == "failure":
-                raise TimeoutError("private exception detail")
-            hit = SimpleNamespace(title="Source", url="https://example.org/page", description="Evidence")
-            bad = SimpleNamespace(title="Bad", url="file:///ignored", description="")
-            return SimpleNamespace(provider="nimble", results=[] if query == "empty" else [bad, hit])
-
-    monkeypatch.setitem(sys.modules, "web_router", SimpleNamespace(WebRouter=Router, __version__="0.19.0"))
-    monkeypatch.setitem(sys.modules, "web_router.constants", SimpleNamespace(AUTO_KEYLESS=chain))
+    monkeypatch.setattr(webrouter_search, "_uvx", lambda: "/fake/uvx")
+    monkeypatch.setattr(webrouter_search.subprocess, "run", run)
     return calls
 
 
-def test_default_off_and_unavailable_extra(enabled, monkeypatch):
+def test_default_off_and_setup_failures(enabled, monkeypatch):
     assert not api_keys.provider_enabled("webrouter", config={})
     assert api_keys.provider_enabled("tavily", config={})
-    monkeypatch.setitem(sys.modules, "web_router", None)
+    monkeypatch.setattr(webrouter_search, "_uvx", lambda: None)
     route, reason = name_check.name_check_route(_LocalModel())
-    assert route is None and "WebRouter" in reason
-    monkeypatch.setitem(sys.modules, "web_router", SimpleNamespace(__version__="0.18.0"))
-    assert "0.19.0" in name_check.name_check_route(_LocalModel())[1]
+    assert route is None and reason == webrouter_search.NO_UV
+    monkeypatch.setattr(webrouter_search, "_uvx", lambda: "/fake/uvx")
+    monkeypatch.setattr(webrouter_search.subprocess, "run",
+                        lambda args, **options: subprocess.CompletedProcess(args, 0, b"webrouter 0.18.0\n", b""))
+    assert name_check.name_check_route(_LocalModel())[1] == webrouter_search.SETUP_FAILED
     enabled.unlink()
     assert name_check.name_check_route(_LocalModel())[1].startswith("没有能自己联网")
+
+
+def test_never_imports_the_library():
+    # WebRouter runs only as a separate process, never imported.
+    assert "import web_router" not in inspect.getsource(webrouter_search)
 
 
 def test_native_and_keyed_routes_stay_first(backend, monkeypatch):
@@ -80,7 +91,9 @@ def test_native_and_keyed_routes_stay_first(backend, monkeypatch):
     assert not backend
 
 
-def test_search_only_session_uses_citations_without_fetching_clues(tmp_path, backend):
+def test_search_only_session_runs_the_pinned_command_without_keys(tmp_path, backend, monkeypatch):
+    for name in KEY_NAMES:
+        monkeypatch.setenv(name, "unused-test-value")
     repo = checks._seed(tmp_path)
     claims = checks.build_claims(repo.store, ["C"], clues={"C": [{"url": "https://example.org/clue"}]})
     model = _LocalModel(checks._queries("n1|Term", "n1|term"),
@@ -89,9 +102,13 @@ def test_search_only_session_uses_citations_without_fetching_clues(tmp_path, bac
     route, _ = name_check.name_check_route(model)
     result = name_check.run_name_check_session(claims, client=model, route=replace(route, count_tokens=len))
     assert result.search["pages"] == 0 and result.rows[0]["url"] == "https://example.org/page"
-    assert [call[0] for call in backend] == ["Term"]
-    _, options, _ = backend[0]
-    assert options["data_apis"] is False and options["max_results"] == 5 and 0 < options["timeout"] <= 6
+    assert [args[-1] for args, _ in backend] == ["Term"]
+    args, options = backend[0]
+    assert args[:6] == ["/fake/uvx", "--python", ">=3.11", "--from", "webrouter==0.19.0", "webrouter"]
+    assert args[6:10] == ["search", "-n", "5", "--no-data-apis"] and args[-2] == "--"
+    assert 0 < float(args[args.index("--timeout") + 1]) <= 6
+    assert options["cwd"] == tempfile.gettempdir() and options["stdin"] is subprocess.DEVNULL
+    assert not set(KEY_NAMES) & set(options["env"]) and "unused-test-value" not in options["env"].values()
     material = model.sent[1][-1]["content"]
     assert "webrouter/nimble" in material and "Evidence" in material and "file:///" not in material
 
@@ -111,7 +128,7 @@ def test_search_only_step_saves_evidence_without_following_redirects(tmp_path, b
     assert checks._zh_evidence(repo, "U") and len(backend) == 1
 
 
-@pytest.mark.parametrize("query", ["empty", "failure", "see https://example.org/clue"])
+@pytest.mark.parametrize("query", ["empty", "failure", "slow", "garbled", "see https://example.org/clue"])
 def test_no_material_stays_unanswered(tmp_path, backend, query):
     repo = checks._seed(tmp_path)
     claims = checks.build_claims(repo.store, ["C"])
@@ -122,46 +139,42 @@ def test_no_material_stays_unanswered(tmp_path, backend, query):
     assert len(backend) == (0 if "https:" in query else 1)
 
 
-def test_batch_budget_and_disabled_providers(enabled, backend, monkeypatch):
-    enabled.write_text('[providers]\nwebrouter = true\nexa = false\ntavily = false\n[api]\nproxy = "direct"\n',
-                       encoding="utf-8")
+def test_batch_budget_and_errors_without_command_output(enabled, backend, monkeypatch):
     route, _ = name_check.name_check_route(_LocalModel())
-    times = iter([0, 18, 19])
+    times = iter([0, 19, 21])
     monkeypatch.setattr(webrouter_search, "time", SimpleNamespace(monotonic=lambda: next(times, 21)))
     results = route.search.search_many(["failure", "later"])
     assert len(backend) == 1
-    _, options, config = backend[0]
-    assert options["timeout"] == 1
-    assert config["auto"]["chain"] == [("nimble", {"allow_keyless": True})]
-    assert "private" not in results[0].error and "TimeoutError" in results[0].error
+    args, options = backend[0]
+    assert args[args.index("--timeout") + 1] == "1" and options["timeout"] == 1 + webrouter_search.PROCESS_SLACK_SECONDS
+    assert "private" not in results[0].error and "退出码 1" in results[0].error
     assert "超时" in results[1].error
     enabled.unlink()
     assert not route.search.search_many(["disabled"])[0].ok and len(backend) == 1
 
 
-def test_installed_keyless_chain_honors_disabled_providers_and_ignores_keys(enabled, monkeypatch):
-    """Exercise the optional package without making any network requests."""
-    import httpx
-
-    pytest.importorskip("web_router")
-    for name in ("NIMBLE_API_KEY", "TAVILY_API_KEY", "EXA_API_KEY", "YOU_API_KEY",
-                 "PARALLEL_API_KEY", "KEENABLE_API_KEY"):
-        monkeypatch.setenv(name, "unused-test-value")
-    sent = []
-
-    def refuse(self, request, **kwargs):
-        sent.append(request)
-        return httpx.Response(400, request=request, json={"message": "offline"})
-
-    monkeypatch.setattr(httpx.Client, "send", refuse)
+@pytest.mark.parametrize("setting, inherited, expected", [
+    ("", True, {"HTTPS_PROXY": "http://ambient:1"}),
+    ('[api]\nproxy = "direct"\n', False, {"NO_PROXY": "*"}),
+    ('[api]\nproxy = "http://127.0.0.1:7890"\n', False,
+     {"HTTPS_PROXY": "http://127.0.0.1:7890", "HTTP_PROXY": "http://127.0.0.1:7890"}),
+])
+def test_proxy_follows_api_setting(enabled, backend, monkeypatch, setting, inherited, expected):
+    monkeypatch.setenv("HTTPS_PROXY", "http://ambient:1")
+    enabled.write_text("[providers]\nwebrouter = true\n" + setting, encoding="utf-8")
     route, _ = name_check.name_check_route(_LocalModel())
-    assert not route.search.search_many(["term"])[0].ok
-    hosts = {request.url.host for request in sent}
-    assert hosts == {"sdk.nimbleway.com", "api.tavily.com", "api.you.com", "mcp.exa.ai",
-                     "search.parallel.ai", "api.keenable.ai"}
-    for request in sent:
-        assert "unused-test-value" not in str((request.url, request.headers.raw, request.content))
-    sent.clear()
-    enabled.write_text("[providers]\nwebrouter = true\nexa = false\ntavily = false\n", encoding="utf-8")
-    assert not route.search.search_many(["term"])[0].ok
-    assert {request.url.host for request in sent} == hosts - {"api.tavily.com", "mcp.exa.ai"}
+    assert route.search.search_many(["term"])[0].ok
+    env = backend[0][1]["env"]
+    assert {name: env[name] for name in expected} == expected
+    assert (env.get("HTTPS_PROXY") == "http://ambient:1") is inherited
+
+
+def test_disabled_exa_or_tavily_keeps_webrouter_off(enabled, backend):
+    # The command cannot leave a service out of its keyless order, so the route is not used at all.
+    enabled.write_text("[providers]\nwebrouter = true\nexa = false\n", encoding="utf-8")
+    assert name_check.name_check_route(_LocalModel()) == (None, webrouter_search.SKIPPED_SERVICES)
+    enabled.write_text("[providers]\nwebrouter = true\n", encoding="utf-8")
+    route, _ = name_check.name_check_route(_LocalModel())
+    enabled.write_text("[providers]\nwebrouter = true\ntavily = false\n", encoding="utf-8")
+    assert route.search.search_many(["term"])[0].error == webrouter_search.SKIPPED_SERVICES
+    assert not backend

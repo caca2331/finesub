@@ -11,7 +11,7 @@ exa = true
 gemma4_grounded = true
 tavily = true
 # 仅供中文定名核查。无原生搜索且没有可用的搜索 Key 时，允许把模型生成的查询词
-# 发给 WebRouter 的外部服务（含 Nimble）。需另装 [webrouter]，详见手册「本机 Agent、运行环境与 Key 池参考」。
+# 发给 WebRouter 的外部服务（含 Nimble）。需要 uv（uvx），详见手册「本机 Agent、运行环境与 Key 池参考」。
 webrouter = false
 
 [api]

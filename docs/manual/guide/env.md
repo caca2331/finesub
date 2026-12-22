@@ -52,7 +52,7 @@ GEMINI_PAID={}
 
 ### 免搜索 Key 的中文定名核查
 
-源码安装可选用 [WebRouter](../reference/agent-and-runtime.md#webrouter)。开启前请确认允许把查询词发给外部服务。
+可选用 [WebRouter](../reference/agent-and-runtime.md#webrouter)。开启前请确认允许把查询词发给外部服务。
 
 ### Exa（推荐的免费联网搜索）
 

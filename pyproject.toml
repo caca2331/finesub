@@ -26,9 +26,6 @@ classifiers = [
 dependencies = []
 
 [project.optional-dependencies]
-# Optional keyless name checks only. The manual names the providers in this version.
-webrouter = ["webrouter==0.19.0"]
-
 # Through *-stable.json: vocal separation, VAD, Whisper ASR, JSON/SRT tools.
 # Wants a GPU (>=8GB VRAM recommended) but runs without one; AMD goes through
 # `asr-win-rocm` on Windows and through this extra on Linux (torch from the ROCm

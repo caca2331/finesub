@@ -89,12 +89,12 @@ Remove-Item Env:FINESUB_DOWNLOAD_REGION     # 恢复自动探测
 
 ## WebRouter
 
-源码安装可在仓库根目录、运行 FineSub 的 Python 环境里执行 `python -m pip install -e ".[harness,webrouter]"`（固定 `webrouter==0.19.0`）。
-安装本身不会发起搜索。若接受下述数据发送范围，在 `config.toml` 已有的 `[providers]` 下加 `webrouter = true`；删除该行或改为 `false` 即关闭。安装版的托管环境不自带此扩展。
+FineSub 不安装也不导入 WebRouter：开启后，它用 [uv](https://docs.astral.sh/uv/) 的 `uvx` 在单独的进程里运行 WebRouter 命令行（固定 `webrouter==0.19.0`），需要 `uvx` 在 `PATH` 上。首次使用时 uv 会下载这个版本，下载本身不发起搜索。
+若接受下述数据发送范围，在 `config.toml` 已有的 `[providers]` 下加 `webrouter = true`；删除该行或改为 `false` 即关闭。
 
 - **发送什么**：中文定名核查时，模型生成的查询词可能包含字幕中的人名、术语和上下文。查询词会按需依次发给 Nimble、Tavily、You.com、Exa、Parallel、Keenable。不要为敏感素材开启此选项。
-- **何时使用**：只在核查模型不能自行搜索、且 Exa、Gemma 4 和 Tavily 均未配置可用 Key 时使用。已有服务请求失败不会转交 WebRouter。仍需可用的核查模型。不会读取环境中的搜索 Key 来调用 WebRouter。
-- **范围**：只检索关键词，不读取线索页面，不改变其他任务的搜索方式。沿用 `[api] proxy`；停用 `exa` 或 `tavily` 也会跳过对应的免 Key 服务。每批搜索共用 20 秒预算，每条至多 6 秒。没有读到材料的行保持未核。
+- **何时使用**：只在核查模型不能自行搜索、且 Exa、Gemma 4 和 Tavily 均未配置可用 Key 时使用。已有服务请求失败不会转交 WebRouter。仍需可用的核查模型。WebRouter 进程只拿到运行所需的环境变量（路径、临时目录、语言、代理与证书、uv 设置），不会拿到环境中的搜索 Key。
+- **范围**：只检索关键词，不读取线索页面，不改变其他任务的搜索方式。沿用 `[api] proxy`（uv 下载也走它）。WebRouter 命令行不能从免 Key 顺序里去掉某一家，所以停用了 `exa` 或 `tavily` 时不使用 WebRouter。每批搜索共用 20 秒预算，每条至多 6 秒。没有读到材料的行保持未核。
 
 ## Key 池规则、环境变量与额度冻结
 
