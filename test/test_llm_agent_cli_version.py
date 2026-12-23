@@ -22,6 +22,7 @@ from finesub.llm.agent.local_agent import (
     DriverProbe,
     DshDriverConfig,
     CodeBuddyDriverConfig,
+    OpenCodeDriverConfig,
     driver_readiness,
 )
 
@@ -59,6 +60,7 @@ VENDOR_VERSION_LINES = {
     # The only one with no vendor name at all, which is why the shared
     # parser has to accept a bare dotted number rather than a prefix.
     CodeBuddyDriverConfig: "2.178.1",
+    OpenCodeDriverConfig: "opencode v2.3.2",
 }
 
 

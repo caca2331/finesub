@@ -42,9 +42,9 @@ def many_track_scene(tracks=MANY):
 
 def test_every_line_still_reaches_a_track_at_thirteen():
     subtitles, speakers = many_track_scene()
-    groups = group_by_speaker(subtitles, speakers)
+    groups = group_by_speaker(subtitles, speakers, lanes=False)
     assert check_completeness(subtitles, groups) == []
-    assert len(render_speaker_srts(subtitles, speakers, empty_cues=False)) == MANY
+    assert len(render_speaker_srts(subtitles, speakers, empty_cues=False, lanes=False)) == MANY
 
 
 def test_the_ass_gives_every_track_its_own_colour():
@@ -55,18 +55,17 @@ def test_the_ass_gives_every_track_its_own_colour():
     it silently undoes what the export is for.
     """
     subtitles, speakers = many_track_scene(MANY)
-    styles = [row for row in render_ass(subtitles, speakers).splitlines() if row.startswith("Style: ")]
+    styles = [row for row in render_ass(subtitles, speakers, lanes=False).splitlines() if row.startswith("Style: ")]
     assert len(styles) == MANY
-    colours = [row.split(",")[3] for row in styles]
+    colours = [row.split(",")[5] for row in styles]  # the outline: the text itself is white
     assert len(set(colours)) == MANY, f"{MANY - len(set(colours))} tracks share a colour with another"
 
 
-def test_the_first_colours_are_unchanged_for_four_tracks():
-    """Widening the palette must not restyle what Sortformer already produces."""
+def test_unnamed_tracks_take_the_palette_in_order_black_first():
     subtitles, speakers = many_track_scene(4)
-    styles = [row for row in render_ass(subtitles, speakers).splitlines() if row.startswith("Style: ")]
-    colours = [row.split(",")[3] for row in styles]
-    assert colours == ["&H00FFFFFF", "&H0080FFFF", "&H00FF8080", "&H0080FF80"]
+    styles = [row for row in render_ass(subtitles, speakers, lanes=False).splitlines() if row.startswith("Style: ")]
+    assert [row.split(",")[3] for row in styles] == ["&H00FFFFFF"] * 4
+    assert [row.split(",")[5] for row in styles] == ["&H00111111", "&H008C4E1E", "&H00993A5B", "&H003C1E8C"]
 
 
 # --- the run record ---------------------------------------------------------------------

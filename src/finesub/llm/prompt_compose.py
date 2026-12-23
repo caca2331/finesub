@@ -25,6 +25,7 @@ from .routing.config import CapabilityTier, KB_TRANSFER_MAX_ENTRIES
 from .output_protocol import correction_output_header
 from .example_builder import EXAMPLES_DIR, EXAMPLES_ZH_DIR, build_examples
 from .prompt_constants import Thresholds
+from .filler_tier import filler_texts
 from .prompt_tables import PROMPT_TEMPLATE_DIR, prompt_phrases, task_mode_texts
 from .prompt_variants import CorrectionVariant, grouped_variant, resolve_variant
 from .routing.profiles import DEFAULT_PROFILE, TranslationProfile
@@ -42,13 +43,13 @@ from .side_tracks.tracks import (
 if TYPE_CHECKING:
     from .window_speakers import WindowSpeakers
 
-PROMPT_VERSION = "zh-subtitle-correction-csv-v136"
+PROMPT_VERSION = "zh-subtitle-correction-csv-v139"
 #: Three passes' pass 2 (the correction window over lines pass 1 grouped) versions its prompt on its own, so a
 #: change to it does not void the windows single-pass tasks already delivered, nor the other way round.
-GROUPED_PROMPT_VERSION = "zh-subtitle-correction-3pass-v38"
+GROUPED_PROMPT_VERSION = "zh-subtitle-correction-3pass-v41"
 #: capableC-tracked (a single-judged task's windows, `prompt_variants._CAPABLE_C_TRACKED`): they carry their speaker material
 #: (`SubtitleWindow.speakers`), and a window record names this version (`commit.window_prompt_version`).
-TRACKED_PROMPT_VERSION = "zh-subtitle-correction-tracked-v13"
+TRACKED_PROMPT_VERSION = "zh-subtitle-correction-tracked-v16"
 
 # No session asks for a visible reasoning block: in real zero-thinking calls of capable models the thinking never
 # moved into it (docs/ledgers/llm_design_notes.md「模型回答退化的判据与重试的决策记录」), and a reasoning block asked for in the open gets Claude's
@@ -160,14 +161,19 @@ def kb_term_lines_note(mode: Mapping[str, str], *, window: bool) -> str:
 
 def mode_texts(variant: CorrectionVariant | str | None, tier: CapabilityTier = CapabilityTier.CAPABLE) -> Dict[str, str]:
     """`task_mode_texts` for a correction prompt set (`CorrectionVariant.correct_only`); a tracked set's role
-    names the speaker review besides (the mode texts' `role_title_tracked`)."""
+    names the speaker review besides (the mode texts' `role_title_tracked`), and a set that does not follow the
+    filler tier (`CorrectionVariant.follows_filler_tier`) states the grain rule from before tiers
+    (`goals_grain_rule_fixed`; empty where the mode has no such rule of its own)."""
 
     if not isinstance(variant, CorrectionVariant):
         variant = resolve_variant(variant, tier)
     texts = task_mode_texts(variant.correct_only)
     tracked_title = texts.pop("role_title_tracked")
+    fixed_grain = texts.pop("goals_grain_rule_fixed", "")
     if variant.tracked:
         texts["role_title"] = tracked_title
+    if fixed_grain and not variant.follows_filler_tier:
+        texts["goals_grain_rule"] = fixed_grain
     return texts
 
 
@@ -800,7 +806,6 @@ def _merge_holes(v: CorrectionVariant, thresholds: Thresholds) -> Dict[str, str]
         "merge_seams_rule": _hole_fragment(v.merge_seams_fragment, thresholds, mode),
         "may_merge_lead": v.may_merge_lead,
         "merge_check_seams": _hole_fragment(v.merge_check_seams_fragment, thresholds, mode),
-        "sandwich_limit_clause": Template(v.sandwich_limit_clause).substitute(thresholds.params()),
     }
 
 
@@ -854,18 +859,19 @@ def _delivery_order(v: CorrectionVariant) -> Dict[str, str]:
 
 
 def _shape_block(v: CorrectionVariant, params: Mapping[str, str], turns: bool, keyed: bool, cloud: bool,
-                 thresholds: Thresholds, track_marks: bool = False) -> str:
+                 thresholds: Thresholds, filler_tier: str | None, track_marks: bool = False) -> str:
     """capableC's section on who is speaking and which seams are one person going on, before it corrects:
-    pass 1's criteria (`shape_criteria`) worded for one call, with the `turn` column's changes of speaker as a
-    clue where the task has speaker labels. Empty for the sets without one (`CorrectionVariant.shape_fragment`).
-    capableC-tracked's reads the tracks besides, with pass 1's words on them (`_track_words`)."""
+    pass 1's criteria (`shape_criteria`, its drops at ``filler_tier``) worded for one call, with the `turn`
+    column's changes of speaker as a clue where the task has speaker labels. Empty for the sets without one
+    (`CorrectionVariant.shape_fragment`). capableC-tracked's reads the tracks besides, with pass 1's words on them
+    (`_track_words`)."""
 
     if not v.shape_fragment:
         return ""
     from .shape_criteria import shape_criteria
 
     criteria = shape_criteria("single", same_person=load_prompt_template(v.same_person_fragment).strip(),
-                              correct_only=v.correct_only, thresholds=thresholds)
+                              correct_only=v.correct_only, filler_tier=filler_tier, thresholds=thresholds)
     return load_prompt_template(
         v.shape_fragment,
         strict=True,
@@ -887,7 +893,8 @@ def _style_conflict_rule(style_block: str, extra_style: str, agentic: bool) -> s
 
     A settled selection injects either the user's styles or the factory default (`render_style_block`); an
     empty ``style_block`` is a pick still to come, which may end in either. Only the branches that can apply
-    are said, and the `[字幕长度]` line only where a style can carry one."""
+    are said, and the `[字幕长度]` line only where a style can carry one. The filler tier outranks the user's
+    styles but not ``extra_style``, which the clause then names."""
 
     from .knowledge.style import FACTORY_STYLE_NAME
 
@@ -907,6 +914,7 @@ def _style_conflict_rule(style_block: str, extra_style: str, agentic: bool) -> s
         user_styles="与".join(words[key] for key, on in ((shape, bool(shape)), ("extra", extra)) if on),
         factory_clause="" if shape == "injected" else factory,
         length_line_clause=words["length_line"] if pending or "[字幕长度]" in style_block else "",
+        extra_filler_clause=words["extra_filler"] if extra else "",
     ).strip()
 
 
@@ -944,10 +952,16 @@ def compose_correction_system(
     self_search: bool = False,
     agentic: bool = False,
     length_scale: float | None = None,
+    filler_tier: str | None = None,
     track_marks: bool = False,
     side_tracks: SideTracks | None = None,
 ) -> str:
     """Assemble the correction system prompt for a profile.
+
+    ``filler_tier``: the window's (`SubtitleWindow.filler_tier`), which whole lines of filler and backchannel
+    the shape section drops and pass 2's discard rule keeps (`filler_tier.filler_texts`; None renders `保留`). A
+    set that does not follow it (basicA, `CorrectionVariant.follows_filler_tier`) renders `保留`, a correct-only
+    set its fixed rules.
 
     ``length_scale``: the window's length ratio (`SubtitleWindow.length_scale`), which the merge thresholds the
     prompt states, its worked examples and its shape criteria follow (`prompt_constants.Thresholds`). Taken
@@ -1004,6 +1018,7 @@ def compose_correction_system(
         v = grouped_variant(v)
         turns = True
     thresholds = v.own_thresholds(thresholds)
+    filler_tier = filler_tier if v.follows_filler_tier else None
     media = judges_media(turns, side_tracks)
     mode = mode_texts(v)
     params = _with_mode(_modal_params(profile, knowledge_enabled=knowledge_enabled,
@@ -1179,12 +1194,13 @@ def compose_correction_system(
             preceding_audibility_note=params["preceding_audibility_note"],
             **mode,
         ).strip(),
-        shape_block=_shape_block(v, params, turns, keyed, cloud, thresholds, track_marks),
+        shape_block=_shape_block(v, params, turns, keyed, cloud, thresholds, filler_tier, track_marks),
         merge_block=merge_block,
         hallucination_block=load_prompt_template(
             v.hallucination_fragment,
             discard_insert_clause=params["discard_insert_clause"],
-            **mode,
+            **{**mode, "pass2_backchannels": filler_texts(filler_tier, correct_only=v.correct_only,
+                                                          cues=mode)["pass2_backchannels"]},
         ).strip()
         if v.hallucination_fragment
         else "",

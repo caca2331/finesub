@@ -924,24 +924,9 @@ def run_keyed(
             combo_phase = rate_limiter.combo_cooldown_phase(
                 _rl_endpoint, key_id=key_id
             )
-            # A *pinned* call does not let a cooldown move it. Only the daily
-            # lock does -- which is exactly the rule `_first_key_for_tier` uses
-            # to pick the upload key, and the two must agree or the call reads
-            # a file that lives in another key's project. Letting a cooldown
-            # move only the call gives 403, forget-and-re-upload, the same
-            # cooldown, the same 403: a loop that eats the window's whole retry
-            # budget. A cooldown is also the wrong reason to abandon a file --
-            # it is a soft "this combo is sore, back off for minutes", while
-            # the daily lock means the key cannot serve at all today.
-            #
-            # The PROBE claim goes the same way, and that costs something: N
-            # concurrent pinned windows can each fire their own probe, which is
-            # what `claim_combo_probe` exists to prevent. Bounded by
-            # `--parallel-windows` and only in that phase -- cheaper than the
-            # 403 loop, which is unbounded within a window's budget. The
-            # cooldown still shapes `effective_sticky_retries` below; it just
-            # does not move the key.
-            if combo_phase is ComboCooldownPhase.SKIP and not pin_first_key:
+            # A file pin fixes the key, not the model. Skip the candidate
+            # rather than rotating to a key that cannot read the file (403).
+            if combo_phase is ComboCooldownPhase.SKIP:
                 skipped_cooldown += 1
                 retry_at = rate_limiter.combo_cooldown_retry_at(
                     _rl_endpoint, key_id=key_id
@@ -950,6 +935,8 @@ def run_keyed(
                     cooldown_retry_at is None or retry_at < cooldown_retry_at
                 ):
                     cooldown_retry_at = retry_at
+                if pin_first_key:
+                    break
                 continue
             # PROBE spends one zero-retry call to test whether the combo came
             # back. Reading the phase is a pure read, so under
@@ -958,12 +945,13 @@ def run_keyed(
             # like SKIP: someone else is already asking the question.
             if (
                 combo_phase is ComboCooldownPhase.PROBE
-                and not pin_first_key
                 and not rate_limiter.claim_combo_probe(
                     _rl_endpoint, key_id=key_id
                 )
             ):
                 skipped_probing += 1
+                if pin_first_key:
+                    break
                 continue
             effective_retries = rate_limiter.effective_sticky_retries(
                 _rl_endpoint, key_id=key_id, default_retries=retries
@@ -1073,7 +1061,14 @@ def run_keyed(
                 exponential = _BACKOFF_BASE_SECONDS * (2**attempt)
                 provider_hint = parse_retry_after_seconds(exc)
                 sleep_seconds = min(max(exponential, provider_hint), _BACKOFF_CAP_SECONDS) + 1
+                started = time.monotonic()
                 time.sleep(sleep_seconds)
+                current_reporter().debug("llm api backoff", {
+                    "model": model_name, "tier": env_name, "key": key_label,
+                    "code": _status_code_from_exception(exc), "retry": attempt + 1,
+                    "provider_hint": provider_hint, "planned": sleep_seconds,
+                    "seconds": round(time.monotonic() - started, 3),
+                })
 
         if _rl_endpoint is not None:
             from .rate_limit import ComboCooldownPhase

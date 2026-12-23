@@ -181,9 +181,9 @@ class KnowledgeRepo:
             )
             repo.refresh_rendered()
         # After the import, so the styles a legacy tree brings are on the list.
-        from .base_style import seed_pending
+        from .style_migrations import record_all
 
-        seed_pending(store)
+        record_all(repo)
         with _registry_lock:
             _registry[key] = repo
         return repo

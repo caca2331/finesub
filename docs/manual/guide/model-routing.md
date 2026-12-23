@@ -46,7 +46,7 @@
 | 预设名 | 适用场景 | 默认行为 |
 | --- | --- | --- |
 | `default`（默认） | 配了 Gemini API Key | 纯 API，优先免费档，支持听音频 |
-| `agy-hybrid` | 既有 Gemini 免费 Key 又有 agy 订阅 | 先耗免费 API，用完切 agy（纯文本优先 agy Sonnet 5.5，带音视频自动落到 agy Gemini 4 Hydrogen / 4 Neon）；检索按 `--llm-retrieval` 过滤 |
+| `agy-hybrid` | 既有 Gemini 免费 Key 又有 agy 订阅 | 先耗免费 API，用完切 agy（纯文本优先 agy Sonnet 5.5，带音视频自动落到 agy Gemini Helium / 4 Hydrogen / 4 Neon）；检索按 `--llm-retrieval` 过滤 |
 | `agy` | 只想用 agy 订阅，零 API 配置 | 纯订阅（文字优先 Sonnet 5.5、音视频走 agy Gemini），**默认 `retrieval = "native"`**（不需搜索 Key，要查出处可改 `--llm-retrieval local`） |
 | `fast` / `agy-fast` | 两三小时录像快速粗纠找切片亮点 | 便宜档、纯文本、不联网、4 窗并行，速度极快 |
 

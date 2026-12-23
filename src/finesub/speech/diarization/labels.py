@@ -93,6 +93,14 @@ def relabel_cell(cell: str, labels: Mapping[int, str]) -> str:
     return _CELL_TRACK.sub(lambda found: labels.get(int(found.group(1)), found.group(0)), cell)
 
 
+def cell_lead(cell: str | None) -> str | None:
+    """The main speaker a rendered `spk` cell names, as it shows it (`s3`, `s3-Ema`, a person's name): of a judged
+    line the side before `<`, its first member, without the flags and the alternative after it. None for an empty
+    cell. The grammar's characters never occur inside a member (`cell_name`), so the split is exact."""
+    lead = (cell or "").split("<", 1)[0].split("+", 1)[0].split("(", 1)[0].rstrip(LOW_FLAG + CLOSE_FLAG + "*")
+    return lead or None
+
+
 def cell_tracks(speaker: "SegmentSpeaker") -> list[int]:
     """Every track a speaker's cell can show, in the cell's order: its listed tracks (or the one it leads), a
     filled line's guessed track, and a `low` mark's alternative."""

@@ -361,10 +361,11 @@ def test_a_correct_only_task_drops_only_hallucinations_before_correcting():
     from finesub.llm.shape_criteria import shape_criteria
 
     for words, thresholds in (("pass1", None), ("single", Thresholds.at(1.0))):
-        drop = shape_criteria(words, same_person="", correct_only=True, thresholds=thresholds)["drop"]
+        drop = shape_criteria(words, same_person="", correct_only=True, filler_tier="精简",
+                              thresholds=thresholds)["drop"]
         assert "垫词" not in drop.splitlines()[0] and drop.startswith("- 确信的 ASR 幻觉")
-        assert shape_criteria(words, same_person="", correct_only=False, thresholds=thresholds)["drop"].startswith(
-            "- 整行只有不带信息的垫词或口吃")
+        assert shape_criteria(words, same_person="", correct_only=False, filler_tier="保留",
+                              thresholds=thresholds)["drop"].startswith("- 整行只有不带信息的垫词或口吃")
     single = compose_correction_system(QUALITY, variant="capableC-polish", length_scale=1.0)
     assert "整行只有垫词或口吃的行不 drop：按「纠错与内容取舍」第 4 条写" in single
     grouped = compose_correction_system(QUALITY, variant="capableC-polish", grouped=True, length_scale=1.0)

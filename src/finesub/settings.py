@@ -159,6 +159,13 @@ class Setting:
         return self.default if value is None else value
 
 
+# --------------------------------------------------------------- the whole run
+
+#: `--accept-flawed`: whether the run goes on past what its retries could not put right -- a transcribed stretch in the
+#: wrong language, a correction window no answer passed for -- or stops there (owner 2026-12-22). Never past the
+#: network, a spent quota or a missing key.
+ACCEPT_FLAWED = Setting("run", "accept_flawed", bool, default=False, doc="docs/manual/reference/rerun-and-batch.md")
+
 # ------------------------------------------------------------------ recognition
 
 #: `--asr`: `local`, or a cloud backend (`finesub.speech.joint.CHOICES`, aliases included).
@@ -172,6 +179,9 @@ ASR_REPAIR = Setting("asr", "repair", str, default="on", doc="docs/manual/refere
 SONG_RESCUE = Setting("asr", "song_rescue", str, default="auto", doc="docs/manual/reference/cli-options.md")
 #: `--asr-rows`: where `moss-diarization-aligner` takes its lines from (`speech.joint.ROWS_BACKENDS`); no default.
 ASR_ROWS = Setting("asr", "rows", str, default=None, doc="docs/manual/reference/asr-and-diarization.md")
+#: `--asr-fallback`: who transcribes a stretch MOSS Pro or Qwen kept writing in the wrong language
+#: (`speech.joint.FALLBACK_BACKENDS`); no default.
+ASR_FALLBACK = Setting("asr", "fallback", str, default=None, doc="docs/manual/reference/rerun-and-batch.md")
 #: `--asr-overlap-cue`: a joint-ASR task joins one person's pieces around an interjection into one cue.
 ASR_OVERLAP_CUE = Setting("asr", "overlap_cue", bool, default=True, doc="docs/manual/reference/asr-and-diarization.md")
 #: MOSS Pro: the pool's last key goes on past its free hours, billed to its prepaid balance (owner 2026-11-09).
@@ -206,8 +216,21 @@ FLASH_GAP = Setting(
     "postprocess", "flash_gap_seconds", float, default=0.3,
     minimum=0.0, doc="docs/manual/guide/tuning.md",
 )
+#: The floor of a cue's minimum display (0.1 s a weighted character, 1.2 s at most; `postprocess.min_display_duration`),
+#: applied after the end pad: a shorter cue grows to it over another speaker's cue (shown at once), never over its own
+#: speaker's next one. 0 turns the rule off.
+MIN_DISPLAY = Setting(
+    "postprocess", "min_display_seconds", float, default=0.6,
+    minimum=0.0, doc="docs/manual/guide/tuning.md",
+)
 #: `--empty-cues`: a line with no text is a `""` cue in the rendered SRT instead of left out (owner 2026-11-07).
 EMPTY_CUES = Setting("postprocess", "empty_cues", bool, default=False, doc="docs/manual/reference/cli-options.md")
+#: `--ass`: an ASS beside each subtitle SRT, styled by speaker (`subtitles.ass`; owner 2026-12-17: on by default).
+ASS = Setting("postprocess", "ass", bool, default=True, doc="docs/manual/reference/cli-options.md")
+#: `--small-track-lanes`: the subtitle files (the ASS, `--speaker-tracks`) put the small tracks nobody named on
+#: 「其他」 lanes (`subtitles.speaker_styles`; owner 2026-12-18: on by default, a visual aid for people).
+SMALL_TRACK_LANES = Setting("postprocess", "small_track_lanes", bool, default=True,
+                            doc="docs/manual/reference/cli-options.md")
 
 # ------------------------------------------------------------------ LLM layer
 
@@ -230,6 +253,9 @@ STYLE = Setting("llm", "style", str, default=None, doc="docs/manual/guide/knowle
 #: `--chat-condense`: how a chat track is condensed before the windows are cut (`llm.side_tracks.condense.MODES`).
 CHAT_CONDENSE = Setting("llm", "chat_condense", str, default="auto", doc="docs/manual/guide/side-tracks.md")
 STYLE_MODE = Setting("llm", "style_mode", str, default="read", doc="docs/manual/guide/knowledge.md")
+#: `--filler-tier`: which whole lines of filler and backchannel the correction drops (`llm.filler_tier.TIERS`);
+#: the style's `[语气词]` sits between the flag and this.
+FILLER_TIER = Setting("llm", "filler_tier", str, default="标准", doc="docs/manual/guide/knowledge.md")
 EXECUTION_POLICY = Setting(
     "llm", "execution_policy", str, default="agent-text-preferred",
     doc="docs/manual/reference/routing-and-custom-models.md",

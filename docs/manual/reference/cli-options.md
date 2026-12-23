@@ -8,7 +8,7 @@
   - 同时缩放「识别分句」与「LLM 合并」的字数/时长上限（例如默认 `1.0` 时 LLM 合并上限约 20 字 / 4 秒，绝对不超过 36 字 / 7 秒；调到 `0.8` 同步缩小为八成）。最短时长下限与读速不随它缩放；**LLM 只合并、不拆长句**，原本就长的单句切不得比识别更碎（想更碎须调小该参数重跑识别对齐）。
   - **优先级**：LLM 合并依次看命令行 `--split-length-scale` → 点名或选中风格条目的 `[字幕长度]`（`偏短` 0.8 / `标准` 1.0 / `偏长` 1.25；多套叠用取点名顺序里第一套写了档位的，见 [风格条目规则](knowledge-and-sidetracks.md#风格条目的优先级自动选择与写回条件)）→ `config.toml` 的 `[segmentation] length_scale` → `1.0`。识别对齐不看风格，只看命令行与 `config.toml`。**快速模式（`--llm-fast`）自动选风格时档位不参与**，需显式 `--style` 点名或传 `--split-length-scale`。
   - **续跑锁定与重跑**：识别对齐阶段须删 `-vad.json`、`-vad-energy.npz`、`-aligned.json` 及下游才会重算；LLM 阶段的比例在纠错开工时记入 `<名字>.llm-artifacts/correction-mode.json`，续跑固定沿用（命令行换值只提示不换，改配置或风格也不换），想换须删 LLM 产物（含 `.llm-artifacts/`）或在未出成品前加 `--no-resume`。
-- **`[postprocess]` 停留时间（`end_extend_seconds` 默认 `0.3`，`flash_gap_seconds` 默认 `0.3`）**：两者均须 `≥ 0`，无上限，延长永远不会越过下一条字幕开始或音频末尾；修改后重导规则见 [完整重跑清理表](rerun-and-batch.md#完整重跑清理表)。
+- **`[postprocess]` 停留时间（`end_extend_seconds` 默认 `0.3`，`flash_gap_seconds` 默认 `0.3`，`min_display_seconds` 默认 `0.6`）**：都须 `≥ 0`，无上限；顺序是停留、最短时长、合上短空隙；停留与合空隙永远不会越过下一条字幕开始或音频末尾；最短时长一步把仍短于按字数算的时长（每加权字 `0.1` 秒，至多 `1.2` 秒，至少 `min_display_seconds`）的字幕拉到这个时长，只受同一说话人的下一条与音频末尾限制，云端一体转写带说话人时可与别人的字幕同时显示，本地任务不分人、只长进空隙（`0` 关闭；逐词的 `-raw.srt`（`--word`）不做这一步）；修改后重导规则见 [完整重跑清理表](rerun-and-batch.md#完整重跑清理表)。
 
 ## 识别侧常用选项
 
@@ -19,9 +19,11 @@
 | `--asr-transcript` | 无 | 仅配合 `moss-diarization-aligner`，喂入已有 `<名字>-cloud/` 目录或对应 JSON（不再调云端 API；批量写在 manifest 行的 `asr_transcript`） |
 | `--asr-overlap-cue` / `--no-asr-overlap-cue` | 开 | 一体转写（`--asr` 不是 `local`）：将同一个人被插话切开的几句合成一条字幕，插话与它同时显示（`[asr] overlap_cue`） |
 | `--asr-aligner` | `auto` | MOSS / Qwen 长段与 `gemini-transcribe` 每个字的本机强制对齐；想省时跳过写 `off`，不限语种且英语也修写 `on`（`[asr] aligner`） |
-| `--asr-repair` | `on` | 云端转写自动补漏转与裁复读；想关闭写 `off`（`gemini-transcribe` 不花额度的本地修补照做），`gemini-transcribe` 允许耗每日额度重问写 `quota`（`[asr] repair`） |
+| `--asr-repair` | `on` | 云端转写自动补漏转、裁复读，`mai2` 还补回被打成星号的词；想关闭写 `off`（`gemini-transcribe` 不花额度的本地修补照做），`gemini-transcribe` 允许耗每日额度重问写 `quota`（`[asr] repair`） |
 | `[asr] moss_pro_paid` / `gemini_transcribe_paid`（`config.toml`） | 开 / 关 | 云端转写免费额度用完后是否付费接着转：MOSS Pro 从池里最后一把 Key 的余额扣，Gemini 改用 `GEMINI_PAID` 的 Key；不想扣费把前者设为 `false`，想让 Gemini 付费接着转把后者设为 `true`，规则见 [云端转写限速、402 与缓存规则](asr-and-diarization.md#云端转写限速402-与缓存规则) |
 | `--song-rescue` | `auto` | 一体转写遇 10 秒以上空档时启用唱歌检测（2.4 MB）尝试补回漏掉的歌；不需要补歌写 `off`（`[asr] song_rescue`） |
+| `--asr-fallback` | 无 | 仅用于 `moss-pro` / `qwen-asr` 且传了 `--language` 时：重试后仍写成别的语言的那一段，改由 `mai2` / `scribe` / `gemini-transcribe` 转写（`[asr] fallback`），见 [重试用尽之后](rerun-and-batch.md#重试用尽之后) |
+| `--accept-flawed` / `--no-accept-flawed` | 关 | 重试用尽仍有一小段不能用时，带着它继续而不是停下（`[run] accept_flawed`）；停下的任务也可以加上它重跑。管哪些失败见 [重试用尽之后](rerun-and-batch.md#重试用尽之后) |
 | `--model` | `large-v3-turbo` | 换用其他 Whisper 模型（支持别名、HF 仓库 ID 或本地目录），见 [模型一览与选型](../guide/models.md) |
 | `--asr-decode-batch` | `auto` | 使用 `large-v3` 级大模型时填 `8` 可提速约 1.4–1.6 倍；默认模型不用改 |
 | `--qwen-verify` | `auto` | 第二模型二次校验；关闭（`off`）可略省时间，但会同时停用坍缩修复、漏句补全与漏字补全的 `auto` 模式 |
@@ -38,6 +40,8 @@
 | `--diarize-split` / `--no-diarize-split` | 开 | 开启 `--diarize` 时对日语行内明显换人处拆行；续跑锁定首次写 `-diar-rows.json` 时的选择 |
 | `--speaker-tracks` | `off` | 按说话人导出识别原文分轨（`srt` / `ass` / `both`） |
 | `--word` / `-w` | 关 | 将 `-raw.srt` 写成逐词时间轴（不影响成品中文字幕） |
+| `--ass` / `--no-ass` | 开 | 在 `-raw.srt` 与成品 `.srt` 旁各写一份同名 `.ass`：同样的字幕，白字、按说话人描边，见 [ASS 字幕](../guide/outputs.md#ass-字幕)（`[postprocess] ass`） |
+| `--small-track-lanes` / `--no-small-track-lanes` | 开 | 字幕文件（`.ass` 与 `--speaker-tracks` 分轨）里把没有名字的小轨（说话不到 20 秒且不到全片 5%）并成几组灰色的 `其他1`、`其他2`……，便于整组移到对的人；关掉时各自保留、只变灰。`spk` 列不受影响，见 [ASS 字幕](../guide/outputs.md#ass-字幕)（`[postprocess] small_track_lanes`） |
 | `--empty-cues` / `--no-empty-cues` | 关 | 是否在 `-raw.srt` 与分轨 SRT 中保留空文字占位条（`[postprocess] empty_cues`） |
 | `--gap` | `0.3` | 送入解码器的合成静音间隔秒数（核心标定参数，不建议修改） |
 
@@ -62,6 +66,7 @@
 | `--extra-info-file` | 无 | 从文件读取较长的背景设定（等同 `--extra-info`） |
 | `--task-summary` | 无 | 传给 `--knowledge update` 的任务说明（例如指示调整风格条目的字幕长度档位） |
 | `--style-mode` | `read` | 本次对风格条目的读写方式（`read` / `update` / `none`，对应 `[llm] style_mode`） |
+| `--filler-tier` | `标准` | 整行只有语气词、附和的字幕留多少（`保留` / `标准` / `精简`，对应 `[llm] filler_tier`，压过风格的 `[语气词]`）；只管翻译任务，`efficiency` 档始终按 `保留`，中文只纠错不受影响；任务开工时锁定，见 [风格条目规则](knowledge-and-sidetracks.md#风格条目的优先级自动选择与写回条件) |
 | `--knowledge-root` | 共用目录 | 本次临时读写另一个知识库目录 |
 | `--task-artifact-dir` / `--task-id` | 自动派生 | 分别覆盖 LLM 过程记录目录（`.llm-artifacts/`）与任务稳定 ID（批量时须写在 manifest 行内） |
 | `[llm] api_timeout_overhead_seconds` / `api_timeout_floor_tokens_per_second` / `api_soft_timeout_fraction`（`config.toml`） | `180` / `25` / `0.5` | API 硬超时与静默软超时备份请求参数；慢模型频繁断开时调小第二项，思考久易误发备份时调大第三项 |
@@ -70,4 +75,4 @@
 ## 分块上限覆盖与窗口失败边界
 
 - **`config.toml` 的 `[chunking]`**：支持 `max_window_subtitle_tokens`（纠错单窗字幕 token 上限）与 `research_transcript_max_tokens`（准备任务分块 token 上限），用于覆盖模型规划上限，写 `0` 表示关闭该上限（窗口随模型输出上限变大，可能让纠错变粗）。
-- **重试与对半拆窗**：`--max-retries-per-window` 与 `--max-replacements-per-window` 针对**输出格式校验失败**；若单窗仍过长或无法完成回答，FineSub 会把该窗**对半拆分后重试（最多拆一次，不可配置）**，拆后仍失败就停止任务并指明窗口，避免无限空耗配额。
+- **重试与对半拆窗**：`--max-retries-per-window` 与 `--max-replacements-per-window` 针对**输出格式校验失败**；若单窗仍过长或无法完成回答，FineSub 会把该窗**对半拆分后重试（最多拆一次，不可配置）**，拆后仍失败就停止任务并指明窗口，避免无限空耗配额；带 `--accept-flawed` 则留下能用的行继续（见 [重试用尽之后](rerun-and-batch.md#重试用尽之后)）。

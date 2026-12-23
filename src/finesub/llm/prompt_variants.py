@@ -101,8 +101,6 @@ class CorrectionVariant:
     merge_seams_fragment: str = ""
     merge_check_seams_fragment: str = ""
     may_merge_lead: str = ""
-    # A `${thr_*}` template: the sandwich's bounds follow the window's length ratio.
-    sandwich_limit_clause: str = ""
     # The worked bad-output example's word for a merge past the source cap.
     over_cap_sources_words: str = "四源以上"
     # How many sources a row may merge before the validator warns (a soft cap, never rejected); None is
@@ -119,6 +117,10 @@ class CorrectionVariant:
     # included) and validation stay at the standard tier's whatever the task's ratio (efficiency is unaffected
     # by the length tier, docs/llm_harness_behavior/window-io-and-thresholds.md「合并门槛与任务长度比例」).
     follows_length_scale: bool = True
+    # Whether the set's drop rules follow the task's filler tier (`filler_tier`). basicA states the rule from
+    # before tiers whatever the task's (efficiency is unaffected by the tier, as by the length tier): its prompt
+    # renders `保留` and its grain rule `goals_grain_rule_fixed` (`prompt_compose.mode_texts`).
+    follows_filler_tier: bool = True
 
     def own_thresholds(self, thresholds: Thresholds) -> Thresholds:
         """The thresholds this set renders and validates at: the window's ``thresholds`` (taken first by the
@@ -176,6 +178,7 @@ _BASIC_A = CorrectionVariant(
     user_template="correction_user_nosingles_v1.md",
     output_has_start=True,
     follows_length_scale=False,
+    follows_filler_tier=False,
     **_clauses("basicA"),
 )
 
@@ -185,8 +188,8 @@ _BASIC_A = CorrectionVariant(
 # pass 1's criteria (`shape_fragment`, `shape_criteria`), then corrects, translates and merges by pass 2's
 # merge rules, whose holes say the seams are its own calls: a `join` seam merges, a `may_join` seam merges by
 # pause, length and translation style, no other seam does. Pass 1's drops become `discard` rows, so the
-# single pass hallucination section is left out. A row may merge up to `fused_max_sources` raw lines (the
-# filler sandwich is one shape of it), and a merged row past the absolute threshold goes back for repair
+# single pass hallucination section is left out. A row may merge up to `fused_max_sources` raw lines, and a
+# merged row past the absolute threshold goes back for repair
 # (`rejects_long_merges`). Six columns, no `#` comments, as pass 2 (owner 2026-10-23).
 #
 # The C first meant "with comments". The name stays while the capable sets drop the comments and the guide
@@ -210,7 +213,6 @@ _CAPABLE_C = CorrectionVariant(
     merge_scope_fragment="fragment_merge_scope_single_v1.md",
     merge_seams_fragment="fragment_merge_seams_single_v1.md",
     merge_check_seams_fragment="fragment_merge_check_seams_single_v1.md",
-    sandwich_limit_clause="",
     max_merged_sources=BASE["fused_max_sources"],
     rejects_long_merges=True,
     **_clauses("capableC"),
@@ -220,7 +222,9 @@ _CAPABLE_C = CorrectionVariant(
 # Its merge rules, contract and user template are capableC's, their holes filled with the grouped wording;
 # its `turn` column also reads 可并, and pass 1 has dropped the lines it would discard, so its hallucination
 # section is its own. Pass 1 did the speaker calls, so it has no shape section, and its sources are grouped
-# lines: two at most, three for a filler sandwich. Six columns, the reason for running past the usual length
+# lines: up to `fused_max_sources` of them, as capableC's raw lines (owner 2026-12-18, the filler sandwich no
+# longer a case of its own); the soft cap counts the original lines (`grouping.over_cap`), and a merged row past
+# the absolute threshold goes back for repair, as capableC's. Six columns, the reason for running past the usual length
 # in the row's note (docs/llm_harness_behavior/window-io-and-thresholds.md「各变体输出契约」). It shows capableC's worked examples, in
 # their grouped overlay where they have one. The window, not the cell, says its lines are grouped
 # (`SubtitleWindow.grouped`): keyed by the cell's variant, named on its own so a window record says which set
@@ -245,6 +249,8 @@ _CAPABLE_C_GROUPED = CorrectionVariant(
     merge_scope_fragment="fragment_merge_scope_grouped_v1.md",
     merge_seams_fragment="fragment_merge_seams_grouped_v1.md",
     merge_check_seams_fragment="fragment_merge_check_seams_grouped_v1.md",
+    max_merged_sources=BASE["fused_max_sources"],
+    rejects_long_merges=True,
     base=_CAPABLE_C.name,
     **_clauses("capableC-grouped"),
 )

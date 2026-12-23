@@ -110,7 +110,7 @@ BACKEND_PROVIDER_TIERS = {
     "gemini_rest": frozenset({"GEMINI_FREE", "GEMINI_PAID"}),
     # One backend, one driver per tier: the tier is what selects the CLI.
     "local_agent": frozenset(
-        {"LOCAL_CODEX", "LOCAL_CLAUDE", "LOCAL_AGY", "LOCAL_DSH", "LOCAL_CODEBUDDY"}
+        {"LOCAL_CODEX", "LOCAL_CLAUDE", "LOCAL_AGY", "LOCAL_DSH", "LOCAL_CODEBUDDY", "LOCAL_OPENCODE"}
     ),
     CONVERSATIONAL_BACKEND: frozenset({"LOCAL_CONVERSATIONAL"}),
 }
@@ -392,8 +392,8 @@ def _preferred_bindings(
     **target** (the cell rebinds to a synthesised single-member group). Both
     REPLACE the bound chain — no fallback behind the pin (owner decision
     2026-08-28): a call the pinned model cannot serve fails loudly instead of
-    silently routing elsewhere; `-mm` load-time member checks still run on the
-    rebound bindings and warn at startup.
+    silently routing elsewhere, and a run whose media switch it cannot serve is
+    refused before ASR (`capabilities.refuse_unmet_capabilities`).
 
     A group and a target-named-after-a-model sharing a name resolve to the
     group, as preset bindings do: a model added to the catalog never takes over
@@ -783,8 +783,10 @@ class ModelRouteCatalog:
 
         Warnings, not errors: they flag configurations that run but deserve a
         look -- a member under the task group's floor, a member that drags the
-        planning envelope down, an -mm cell whose member cannot hear. The
-        shipped default preset must return [] (tested).
+        planning envelope down. The shipped presets must return [] (tested).
+        An -mm cell nothing in can hear is not one: this checks every cell,
+        used or not, and a run that needs it is refused before ASR
+        (`capabilities.refuse_unmet_capabilities`; owner 2026-12-22).
         """
 
         messages: list[str] = []
@@ -819,16 +821,6 @@ class ModelRouteCatalog:
                             ),
                             owner=f"{task_group_id}/{difficulty}",
                         )
-                    )
-                # Only a media cell nothing in can hear: a text-only member is
-                # skipped for free, and a single hearing member is a choice, not
-                # a fault -- warning about its depth was noise (owner 2026-11-23).
-                if task_group_id.endswith("-mm") and not any(
-                    fact.supports_audio for fact in facts
-                ):
-                    messages.append(
-                        f"{task_group_id}/{difficulty}: 组内没有成员支持音频"
-                        f"（{', '.join(fact.fact_id for fact in facts)}），带媒体的调用会在能力过滤后无候选可用"
                     )
                 if group.id not in seen_groups:
                     seen_groups.add(group.id)
@@ -1488,7 +1480,7 @@ def load_model_routes(
         # parse -- the overlay keys that used to live here put "which models
         # answer" in two places at once. Whether the *active* policy leaves the
         # *active* preset with a usable candidate is checked at startup by
-        # `capabilities.validate_profile_capabilities`, which is the only place
+        # `capabilities.refuse_unmet_capabilities`, which is the only place
         # that knows both.
         policies[policy_id] = RoutePolicy(policy_id, frozenset(raw_backends))
     if not policies:

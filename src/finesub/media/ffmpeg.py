@@ -22,8 +22,10 @@ AUDIO_CODEC_ARGS = ["-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "32k"]
 # match `finesub.llm.routing.profiles.VIDEO_SAMPLE_FPS`; media may not import llm, so a test
 # pins the two together rather than a shared import.
 VIDEO_SAMPLE_FPS = 0.25
+# `round=up`: the frame at 4n s is what is on screen at 4n s. `near` gives the one
+# just before 4n+2, so the picture ran 2 s ahead of the sound.
 VIDEO_FILTER = (
-    f"fps=fps={VIDEO_SAMPLE_FPS:g}:start_time=0:round=near,"
+    f"fps=fps={VIDEO_SAMPLE_FPS:g}:start_time=0:round=up,"
     f"scale=-2:720:flags=lanczos,setpts=N/({VIDEO_SAMPLE_FPS:g}*TB)"
 )
 AUDIO_FILTER = "aresample=16000:async=1:first_pts=0,asetpts=N/SR/TB"
@@ -147,6 +149,19 @@ def probe_media_duration(
     if not text:
         raise RuntimeError(f"ffprobe returned no duration for {media_path}")
     return float(text)
+
+
+def probe_video_size(media_path: str | Path, *, ffprobe: str | None = None) -> tuple[int, int]:
+    """Width and height of the first video stream."""
+    result = run_capture(
+        [ffprobe or resolve_ffprobe(), "-v", "error", "-select_streams", "v:0", "-show_entries",
+         "stream=width,height", "-of", "csv=p=0:s=x", str(media_path)]
+    )
+    try:
+        width, height = (result.stdout or "").strip().splitlines()[0].rstrip("x").split("x")
+        return int(width), int(height)
+    except (IndexError, ValueError):
+        raise RuntimeError(f"ffprobe returned no picture size for {media_path}") from None
 
 
 def media_has_video_stream(
@@ -511,7 +526,7 @@ def _decode_pcm(ffmpeg_bin: str, source: Path):
     return np.frombuffer(decode_pcm16k(source, ffmpeg=ffmpeg_bin), dtype=np.int16).astype(np.float32)
 
 
-def agy_audio_cuts(
+def audio_cuts(
     samples,
     *,
     speech: Sequence[tuple[float, float]] = (),
@@ -563,13 +578,13 @@ def agy_media_cuts(
     speech: Sequence[tuple[float, float]] = (),
     ffmpeg: str | None = None,
 ) -> list[float]:
-    """Where agy's driver cuts this media (`agy_audio_cuts` on its decoded
+    """Where agy's driver cuts this media (`audio_cuts` on its decoded
     audio); none when it fits one attachment or has no audio (a silent video
     goes whole, and past five minutes agy may still take only its start)."""
 
     if not media_has_audio_stream(input_path):
         return []
-    return agy_audio_cuts(_decode_pcm(ffmpeg or resolve_ffmpeg(), Path(input_path)), speech=speech,
+    return audio_cuts(_decode_pcm(ffmpeg or resolve_ffmpeg(), Path(input_path)), speech=speech,
                           piece=AGY_AUDIO_PIECE_SECONDS, search=AGY_AUDIO_CUT_SEARCH_SECONDS)
 
 
@@ -579,29 +594,36 @@ def split_video_for_agy(
     stem: str,
     cuts: Sequence[float],
     *,
+    original: tuple[str | Path, float] | None = None,
     ffmpeg: str | None = None,
 ) -> list[tuple[Path, float, float]]:
     """The video as pieces between `cuts` (from `agy_media_cuts`), each
     transcoded to agy's 0.25 fps envelope as `transcode_video_for_agy` does.
+    ``original``: the video a window clip was cut out of and the clip's start in
+    it, where the pictures are then taken from. The clip keeps one frame in four
+    seconds, and a cut off that grid would sample it up to 4 s late.
     Returns (piece, start, end) in seconds of the whole, measured by decoding
-    each piece's audio. The last piece runs to the end of the video: a picture
-    that outlasts the sound is not capped (production's window clips are cut
-    to one length for both)."""
+    each piece's audio. Without ``original`` the last piece runs to the end of
+    the video: a picture that outlasts the sound is not capped."""
 
     ffmpeg_bin = ffmpeg or resolve_ffmpeg()
     source = Path(input_path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
+    end = probe_media_duration(source) if original else None
     pieces, start = [], 0.0
-    for k, (low, high) in enumerate(zip([0.0, *cuts], [*cuts, None]), 1):
+    for k, (low, high) in enumerate(zip([0.0, *cuts], [*cuts, end]), 1):
         target = out / f"{stem}-p{k}.mp4"
-        span = ["-ss", f"{low:.3f}", *(["-t", f"{high - low:.3f}"] if high is not None else [])]
-        _run_ffmpeg([ffmpeg_bin, "-y", "-nostdin", *span, "-i", str(source), "-map", "0:v:0", "-map", "0:a:0?",
+        length = ["-t", f"{high - low:.3f}"] if high is not None else []
+        inputs = ["-ss", f"{low:.3f}", *length, "-i", str(source)]
+        if original:
+            inputs += ["-ss", f"{original[1] + low:.3f}", *length, "-i", str(original[0])]
+        _run_ffmpeg([ffmpeg_bin, "-y", "-nostdin", *inputs, "-map", "1:v:0" if original else "0:v:0", "-map", "0:a:0?",
                      "-vf", VIDEO_FILTER, "-af", AUDIO_FILTER, *VIDEO_ENCODER_ARGS, *AUDIO_CODEC_ARGS,
                      "-movflags", "+faststart", str(target)])
-        length = len(_decode_pcm(ffmpeg_bin, target)) / _PCM_RATE
-        pieces.append((target, start, start + length))
-        start += length
+        heard = len(_decode_pcm(ffmpeg_bin, target)) / _PCM_RATE
+        pieces.append((target, start, start + heard))
+        start += heard
     return pieces
 
 
@@ -616,7 +638,7 @@ def split_audio_for_agy(
     """The audio as MP4 pieces at most AGY_AUDIO_PIECE_SECONDS long, each with a
     video track of one black frame lasting one second (billed as audio; the
     video track is what keeps the model's clock right). Cuts as
-    `agy_audio_cuts`, on AAC frame boundaries (the stream is copied, not
+    `audio_cuts`, on AAC frame boundaries (the stream is copied, not
     re-encoded). Returns (piece, start, end) in seconds of the whole audio,
     measured by decoding each piece."""
 
@@ -648,6 +670,59 @@ def split_audio_for_agy(
                      "-c:a", "copy", "-movflags", "+faststart", str(target)])
         raw.unlink()
         pieces.append((target, start, start + length))
+        start += length
+    return pieces
+
+
+def containerize_audio_for_codex(
+    input_path: str | Path,
+    out_path: str | Path,
+    *,
+    ffmpeg: str | None = None,
+) -> Path:
+    """An audio clip, or a video clip's sound, as M4A. Codex drops a bare ADTS
+    file (the window clips) without a word and takes the same stream in a
+    container, so ours are copied, not re-encoded; anything else is encoded like
+    a window clip."""
+
+    source, out = Path(input_path), Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    codec = ["-c:a", "copy"] if source.suffix.lower() in (".aac", ".mp4") else AUDIO_CODEC_ARGS
+    _run_ffmpeg([ffmpeg or resolve_ffmpeg(), "-y", "-nostdin", "-i", str(source), "-map", "0:a:0", "-vn", *codec,
+                 "-movflags", "+faststart", str(out)])
+    return out
+
+
+#: Codex refuses a recording over 20 minutes (1200.06 s was, 1200.00 s was not; 2026-12-22).
+CODEX_AUDIO_PIECE_SECONDS = 1190.0
+
+
+def split_audio_for_codex(
+    input_path: str | Path,
+    out_dir: str | Path,
+    stem: str,
+    *,
+    speech: Sequence[tuple[float, float]] = (),
+    ffmpeg: str | None = None,
+) -> list[tuple[Path, float, float]]:
+    """The sound as M4A (`containerize_audio_for_codex`), in pieces when it is longer than Codex takes in one
+    recording: cut as `audio_cuts`, the stream copied. Returns (piece, start, end) in seconds of the whole."""
+
+    ffmpeg_bin = ffmpeg or resolve_ffmpeg()
+    whole = containerize_audio_for_codex(input_path, Path(out_dir) / f"{stem}.m4a", ffmpeg=ffmpeg_bin)
+    seconds = probe_media_duration(whole)
+    if seconds <= CODEX_AUDIO_PIECE_SECONDS:
+        return [(whole, 0.0, seconds)]
+    cuts = audio_cuts(_decode_pcm(ffmpeg_bin, whole), speech=speech, piece=CODEX_AUDIO_PIECE_SECONDS)
+    _run_ffmpeg([ffmpeg_bin, "-y", "-nostdin", "-i", str(whole), "-c", "copy", "-f", "segment",
+                 "-segment_times", ",".join(f"{cut:.3f}" for cut in cuts), "-segment_start_number", "1",
+                 "-reset_timestamps", "1", str(whole.with_name(f"{stem}-p%d.m4a"))])
+    whole.unlink()
+    pieces, start = [], 0.0
+    for k in range(1, len(cuts) + 2):
+        piece = whole.with_name(f"{stem}-p{k}.m4a")
+        length = len(_decode_pcm(ffmpeg_bin, piece)) / _PCM_RATE
+        pieces.append((piece, start, start + length))
         start += length
     return pieces
 

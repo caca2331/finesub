@@ -267,6 +267,19 @@ def test_prepare_task_retries_a_missed_pick_and_fails_when_it_runs_out(tmp_path,
         )
 
 
+def test_accept_flawed_takes_a_delivery_whose_only_fault_is_its_pick(tmp_path) -> None:
+    root = _store(tmp_path)
+    kwargs = dict(
+        transcript=TRANSCRIPT, knowledge_root=root, knowledge_enabled=False, max_parse_retries=0, task_id="t",
+        profile=resolve_profile("text", "none", "quality"), style_catalog=load_style_catalog(root), accept_flawed=True,
+    )
+    payload = run_prepare_task(client=RecordingClient([_delivery("没有这个组")]), task_artifact_dir=tmp_path / "a", **kwargs)
+    assert "style_selection" not in payload and payload["flawed"] == {"reasons": ["style_pick"]}
+    assert payload["context_pack"]["general_context"]  # the background it did write is kept
+    with pytest.raises(RuntimeError, match="could not be parsed"):
+        run_prepare_task(client=RecordingClient(["nonsense"]), task_artifact_dir=tmp_path / "b", **kwargs)
+
+
 def test_without_a_default_an_explicit_empty_pick_means_no_style(tmp_path, reported) -> None:
     root = _store(tmp_path)
     maintain_main(["--root", str(root), "retire", "style/default_style"])

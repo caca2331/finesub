@@ -49,6 +49,7 @@ REMOVABLE_SUFFIXES = (
     # nothing reads it, and the aligned JSON holds the result.
     "-moss-diar.json",
     "-raw.srt",
+    "-raw.ass",
     "-translated.srt",
     "-metadata.json",
     # Only catches the case where the source media and the subtitle share a

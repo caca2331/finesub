@@ -178,6 +178,19 @@ def test_decide_fast_mode_auto_falls_back_when_over_subtitle_cap(tmp_path) -> No
     assert meta["subtitle_input_tokens"] > 1
 
 
+def test_decide_fast_mode_falls_back_when_the_audio_is_more_than_a_call_holds(tmp_path) -> None:
+    from dataclasses import replace
+
+    from finesub.llm.routing.config import DEFAULT_LIMITS
+
+    decision = decide_fast_mode(
+        stable_json=_stable_json(tmp_path), fast="auto", profile=resolve_profile("audio", "local", "quality"),
+        knowledge_root=tmp_path / "kb", token_counter=FakeTokenCounter(),
+        limits=replace(DEFAULT_LIMITS, max_audio_seconds=1),
+    )
+    assert not decision.enabled and "the 1 s a call holds" in decision.reason
+
+
 def test_decide_fast_mode_subtitle_cap_zero_disables_the_gate(tmp_path) -> None:
     decision = decide_fast_mode(
         stable_json=_stable_json(tmp_path),

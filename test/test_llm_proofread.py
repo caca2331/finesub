@@ -478,6 +478,19 @@ def test_a_pass_3_that_cannot_answer_leaves_pass_2_as_the_final_products(tmp_pat
     assert next(item["payload"] for item in artifacts if item["kind"] == "proofread")["status"] == "failed"
 
 
+@pytest.mark.parametrize("edit", [False, True])
+def test_a_rerun_finishing_pass_3_keeps_a_hand_edit_of_the_subtitles_pass_2_left(tmp_path, monkeypatch, edit):
+    result, _, _ = correct_and_proofread(tmp_path, monkeypatch, lambda messages: "no block")
+    left = result.read_text(encoding="utf-8").replace("不过", "可是") if edit else None
+    if edit:
+        result.write_text(left, encoding="utf-8")
+    correct_and_proofread(tmp_path, monkeypatch, lambda messages: "<proofread>\n2|1|でもさ|可是啊|语气\n</proofread>")
+    assert "可是啊" in result.read_text(encoding="utf-8")
+    copies = list(tmp_path.glob("out.2*"))
+    # Pass 2's own subtitles are in `-pass2.srt` already: only an edit of them is kept.
+    assert [copy.read_text(encoding="utf-8") for copy in copies] == ([left] if edit else [])
+
+
 def test_without_pass_3_there_are_no_pass_2_products(tmp_path, monkeypatch):
     _, seen, artifacts = correct_and_proofread(tmp_path, monkeypatch, lambda messages: "", proofread=False)
     assert not seen and not list(tmp_path.glob("out-pass2*"))

@@ -55,8 +55,6 @@ LITERAL_MIN_CHARS, LITERAL_MIN_RUN = 4, 3
 #: A comment whose longest common substring with an earlier kept one covers this share of the shorter of the two is
 #: a near-copy and skipped, before any bar.
 ALIKE_LIMIT = 0.8
-#: A Decisions probability is clipped to this range before it is ranked.
-PROBABILITY_FLOOR, PROBABILITY_CEILING = 0.01, 0.99
 
 
 @dataclass(frozen=True)
@@ -79,10 +77,14 @@ class LiteralBar:
     floor: int
 
 
-#: Fitted for 150 characters a bucket on the dev slices (the held-out six: about 147 a bucket), by the grid of
-#: `chat4b3/readout/ladder_full.py` (a from 0, cap lifted); frozen in `chat4b3/frozen-ladder.json` (owner 2026-11-23:
-#: no floor and no cap).
-DECISIONS_LADDER = Ladder(a=0.0, b=0.018, floor=0)
+#: Fitted on `gemini-decision-2` for 150 characters a bucket on all nine slices of round 3, the three dev slices
+#: and the six held-out ones (fitted on the dev three alone, the bar left the held-out six about 107 a bucket), by
+#: the grid of `explore/side_track_ab/chat4b3_d2.py` (a from 0, cap lifted; owner 2026-11-23: no floor and no cap);
+#: frozen in `chat4b3/pooled-d2.json`. Each slice under the bar fitted on the other eight: 77-212, about 158 a
+#: bucket on average.
+DECISIONS_LADDER = Ladder(a=0.09, b=0.004, floor=0)
+#: The model `DECISIONS_LADDER` is fitted on; another one (gemini-decision-1 included) is told it is not.
+CALIBRATED_MODEL = "gemini-decision-2"
 #: `chat4b3/frozen.json`'s `M@150`.
 LITERAL_BAR = LiteralBar(theta=Fraction(1, 3), share=Fraction(1, 2), floor=3)
 
@@ -174,10 +176,6 @@ def literal_scores(bucket: Sequence[Comment], lines: Sequence[Line]) -> Dict[int
             for c in open_comments(bucket)}
 
 
-def clipped(probability: float) -> float:
-    return min(PROBABILITY_CEILING, max(PROBABILITY_FLOOR, float(probability)))
-
-
 # --- the order and the bars ---------------------------------------------------------------------------------
 
 
@@ -229,9 +227,9 @@ def literal_count(order: Sequence[Comment], scores: Mapping[int, Fraction], bar:
 
 
 def decisions_kept(bucket: Sequence[Comment], probabilities: Mapping[int, float]) -> List[Comment]:
-    """What Decisions keeps of a bucket's open comments, in its order: ranked by the clipped probabilities, without
+    """What Decisions keeps of a bucket's open comments, in its order: ranked by the probabilities, without
     near-copies, the first `ladder_count`."""
-    scores = {number: clipped(p) for number, p in probabilities.items()}
+    scores = {number: float(p) for number, p in probabilities.items()}
     order = deduped(ranked(bucket, scores))
     return order[:ladder_count(order, scores)]
 
@@ -414,10 +412,11 @@ SCHEMA_VERSION = 1
 #: over this many input tokens is split by question into that many parts, rounded up: the free tier takes 50k a
 #: minute, and a request over that comes back 429 every time.
 SPLIT_TOKENS = 35_000
-#: What Gemini bills per question beyond its text and criteria (measured on `gemini-decision-1`, 2026-11-23: a
-#: request's input is the estimate above plus about this many a question). Only for the rate limiter's reservation
-#: and the time estimate; the split stays on the estimate above, as the experiment's thresholds were set.
-QUESTION_OVERHEAD = 49
+#: What Gemini bills per question beyond its text and criteria (measured on `gemini-decision-2`, 2026-12-16: the
+#: same 284 requests came to 22.6 tokens a question fewer than `gemini-decision-1`'s 49, each request between 22.3
+#: and 23.7). Only for the rate limiter's reservation and the time estimate; the split stays on the estimate above,
+#: as the experiment's thresholds were set.
+QUESTION_OVERHEAD = 26
 #: Condensation reports its progress inside the correction's stage.
 STAGE = "translated-srt"
 #: General LLM requests in flight at once (the API's rate limiter keeps them under the row's limits; on the
@@ -725,7 +724,7 @@ def _decisions_record(asker: _Asker, track: str, index: int, bucket: Sequence[Co
     model = asker.last.model if request.questions else ""
     return BucketRecord(track, index, digest(bucket), ROUTE_DECISIONS,
                         kept=tuple(k for k, c in enumerate(bucket) if c.number in kept),
-                        scores=tuple(None if c.paid or c.number not in probabilities else clipped(probabilities[c.number])
+                        scores=tuple(None if c.paid or c.number not in probabilities else float(probabilities[c.number])
                                      for c in bucket),
                         model=model, prompt_version=asker.prompt.version)
 
@@ -889,7 +888,6 @@ def _route(mode: str, client: Callable[[], Any]) -> tuple[str, Any, List[Any]]:
 
 def _notes(route: str, targets: Sequence[Any]) -> None:
     from ..routing.config import GEMINI_FREE_TIER
-    from ..routing.model_catalog import DECISION_GEMINI_KIND
 
     first = targets[0]
     if first.endpoint.provider_tier == GEMINI_FREE_TIER:
@@ -897,14 +895,14 @@ def _notes(route: str, targets: Sequence[Any]) -> None:
             "chat-condense-free-tier",
             "弹幕浓缩走 Gemini 免费档：免费档的数据会被 Google 用来改进产品，这里送去的是转写与观众的弹幕；不想送就 "
             f"--chat-condense literal，或去掉免费档的 key、改 chat-condense-{route} 的绑定")
-    if route == ROUTE_DECISIONS and first.fact.provider_kind != DECISION_GEMINI_KIND:
+    if route == ROUTE_DECISIONS and first.endpoint.api_model_id != CALIBRATED_MODEL:
         _note_uncalibrated(first.endpoint.api_model_id)
 
 
 def _note_uncalibrated(model: str) -> None:
     current_reporter().note(
         "chat-condense-uncalibrated",
-        f"弹幕浓缩用的 Decisions 模型 {model} 没有标定过：门槛线是按 Gemini 定的，每分钟留下的弹幕字数可能偏离目标")
+        f"弹幕浓缩用的 Decisions 模型 {model} 没有标定过：门槛线是按 {CALIBRATED_MODEL} 定的，每分钟留下的弹幕字数可能偏离目标")
 
 
 def _estimate_minutes(asker: _Asker, requests: Sequence[BucketRequest], target: Any) -> int:
@@ -967,7 +965,6 @@ def run(tracks: SideTracks, lines: Sequence[Line], *, stable_json: str | Path, m
     (`model_routes.LITERAL_MEMBER`, owner 2026-11-24), said once at the end (a complete record is never retried);
     without it the record is kept and the task stops, a resume does the rest. ``client`` builds the `RoleClient`
     when one is needed. The general LLM route asks nothing for a `settled` bucket."""
-    from ..routing.model_catalog import DECISION_GEMINI_KIND
     from ..routing.model_routes import CHAT_CONDENSE_DECISIONS, CHAT_CONDENSE_LLM, LITERAL_MEMBER
 
     reporter = current_reporter()
@@ -1035,7 +1032,7 @@ def run(tracks: SideTracks, lines: Sequence[Line], *, stable_json: str | Path, m
     else:
         make = lambda track, index, bucket: _literal_record(track, index, bucket, lines)  # noqa: E731
     reporter.progress(STAGE, completed=0, total=len(todo), unit="桶弹幕", detail=detail)
-    noted_uncalibrated = bool(targets) and targets[0].fact.provider_kind != DECISION_GEMINI_KIND
+    noted_uncalibrated = bool(targets) and targets[0].endpoint.api_model_id != CALIBRATED_MODEL
     fallbacks: Dict[str, int] = {}
     done = 0
     try:
@@ -1045,7 +1042,7 @@ def run(tracks: SideTracks, lines: Sequence[Line], *, stable_json: str | Path, m
                 fallbacks[str(made)] = fallbacks.get(str(made), 0) + 1
                 made = _literal_record(track, index, bucket, lines, fallback=str(made))
             if (asker is not None and not noted_uncalibrated and asker.last is not None
-                    and asker.last.provider_kind != DECISION_GEMINI_KIND):
+                    and asker.last.model != CALIBRATED_MODEL):
                 _note_uncalibrated(asker.last.model)
                 noted_uncalibrated = True
             record.buckets[(track, index)] = made

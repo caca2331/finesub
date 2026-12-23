@@ -333,7 +333,7 @@ def test_a_polish_set_patches_a_filler_line_with_its_polished_cell_empty() -> No
 
 
 def test_a_placeholder_answer_is_rewritten_not_patched() -> None:
-    # Every row passes its own checks; the window as a whole is refused (`output_protocol._with_placeholder`).
+    # Every row passes its own checks; the window as a whole is refused (`output_protocol.with_placeholder`).
     window = _window()
     _result, base = _base(_answer([f"sub|{index}|text|text|high|" for index in range(1, 7)]), window)
     assert base is None

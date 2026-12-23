@@ -36,6 +36,7 @@
 | 字幕太长或太碎 | 调整 `--split-length-scale`（如 `0.8` 变短），见 [参数调优](tuning.md#调整字幕长短) |
 | 专有名词、人名反复听错 | 在 `--extra-info` 写清背景、拉取[游戏专名表](knowledge.md#游戏专名列表)或收录进[知识库](knowledge.md) |
 | 语言判错（整段被当成另一种语言） | 显式传 `--language`；混语素材尝试 `--lang-redecode on`，见 [命令行选项全表](../reference/cli-options.md#识别侧常用选项) |
+| **云端转写报 `kept answering in a script that is not …`** | 某一段被写成了别的语言。原命令再跑一次会重试那一段；报错引的文字若就是原话，加 `--accept-flawed` 照收；不是就加 `--asr-fallback gemini-transcribe` 换一家补那一段，见 [重试用尽之后](../reference/rerun-and-batch.md#重试用尽之后) |
 | 幻觉、复读没被清掉 | 检查稳定化档位 `--asr-stabilize-profile` 或云端补漏转 `--asr-repair`，见 [命令行选项全表](../reference/cli-options.md#识别侧常用选项) |
 | **改了参数重跑，结果一模一样** | FineSub 按产物是否存在跳过已完成阶段，必须先删掉对应阶段和下游产物，见 [完整重跑清理表](../reference/rerun-and-batch.md#完整重跑清理表) |
 | 想快速核对模型改了什么、哪些行没把握 | 打开 `-annotated.csv` 筛选 `conf` 为 `median` / `low` 的行，见 [核对指南](outputs.md#用--annotatedcsv-抽查低置信行) |
@@ -48,7 +49,7 @@
 | 启动时打了几条路由告警 | 检查模型组候选过滤、Key 与代理状态，见 [一次调用是怎么选出模型的](../reference/routing-and-custom-models.md#一次调用是怎么选出模型的) |
 | 连不上 Google / 429 额度耗尽 | 大陆网络在 `config.toml` 配 `[api] proxy`；免费额度用尽可等次日续跑、换 `--llm-difficulty efficiency`、或改用 [本机 AI 订阅](agent.md) |
 | 充值/换号后 Key 仍被跳过 | 跑 `finesub quota` 查看冷却项，用 `finesub quota thaw --all` 提前解冻 |
-| 某窗口反复失败导致任务停止 | 重试与对半拆窗（最多拆一次）都用尽后才会停止；可换更强模型或调大 `--llm-output-scale` 切小窗口，见 [命令行选项全表](../reference/cli-options.md#llm-侧常用选项) |
+| 某窗口反复失败导致任务停止 | 重试与对半拆窗（最多拆一次）都用尽后才会停止；可换更强模型或调大 `--llm-output-scale` 切小窗口，见 [命令行选项全表](../reference/cli-options.md#llm-侧常用选项)；不想为这一窗停下，加 `--accept-flawed` 重跑，见 [重试用尽之后](../reference/rerun-and-batch.md#重试用尽之后) |
 | 本机 Agent 无法启动、报 hook 错误或残留现场文件 | 跑 `finesub agent-ping` 探测、`finesub agent-clean` 清理现场，详见 [各工具补充边界、探测与现场清理](../reference/agent-and-runtime.md#各工具补充边界探测与现场清理) |
 
 ## 知识库、批量与配置

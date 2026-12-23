@@ -30,6 +30,7 @@ from finesub.llm.chunking import SubtitleSegment, plan_correction_windows
 from finesub.llm.client import LLMCallResult
 from finesub.llm.correction_translation import _writable_style_names
 from finesub.llm.knowledge.style import StyleSelection, load_style_catalog
+from finesub.llm.prompt_variants import correct_only_name
 from finesub.llm.routing.config import KB_WINDOW_TOTAL_ENTRIES, LLMRole
 from finesub.llm.routing.profiles import resolve_profile
 from finesub.llm.stages import task_graph
@@ -70,13 +71,14 @@ class _Client:
 
     script: list = []
     calls: list = []
+    variant = ""  # a correct-only run's set, reported as the real client does
 
     def __init__(self, *a, **k) -> None:
         pass
 
     def complete(self, role, messages, **kwargs):
         if callable(messages):
-            messages = messages("capableC")
+            messages = messages(type(self).variant or "capableC")
         type(self).calls.append(([dict(m) for m in messages], kwargs))
         item = type(self).script.pop(0)
         if isinstance(item, BaseException):
@@ -84,6 +86,7 @@ class _Client:
         text, reads = item if isinstance(item, tuple) else (item, None)
         return LLMCallResult(
             content=text, role=role, model="fake", fallback_used=False, raw_response=STOP,
+            variant=type(self).variant,
             execution_attempts=[{"kb_reads": list(reads)}] if reads is not None else [],
         )
 
@@ -102,7 +105,7 @@ def _artifacts(art: Path) -> list[dict]:
 
 def _run(
     tmp_path, monkeypatch, script, *, retrieval="none", strategy="batched", catalog=None,
-    root=None, stable=None, max_retries=1,
+    root=None, stable=None, max_retries=1, accept_flawed=False, correct_only=False,
 ):
     root = root if root is not None else _store(tmp_path)
     catalog = catalog if catalog is not None else load_style_catalog(root)
@@ -115,12 +118,13 @@ def _run(
     monkeypatch.setattr(task_graph, "resolve_execution_strategy", lambda profile, **kw: (strategy, "t"))
     _Client.script = list(script)
     _Client.calls = []
+    _Client.variant = correct_only_name("capableC") if correct_only else ""
     setattr_correction(monkeypatch, "RoleClient", _Client)
     art = tmp_path / "art"
     execute_correction_windows(
         stable_json=stable,
         output_path=tmp_path / "out.srt",
-        profile=resolve_profile("text", retrieval, "quality"),
+        profile=resolve_profile("text", retrieval, "quality", correct_only=correct_only),
         knowledge_root=root,
         knowledge_enabled=False,
         search_client=_Search(),
@@ -128,7 +132,7 @@ def _run(
         max_retries_per_window=max_retries,
         max_replacements_per_window=0,
         resume=False,
-        style_catalog=catalog,
+        style_catalog=catalog, accept_flawed=accept_flawed,
         length_scale=1.0,
     )
     return root, catalog, art
@@ -323,6 +327,68 @@ def test_an_agentic_window_that_never_picks_fails_the_task(tmp_path, monkeypatch
     with pytest.raises(RuntimeError, match="failed validation"):
         _run(tmp_path, monkeypatch, [(_delivered(), [])] * 2, strategy="agentic")
     assert not [a for a in _artifacts(tmp_path / "art") if a["kind"] == "style_selection"]
+
+
+@pytest.mark.parametrize("strategy, script", [
+    ("batched", [DIRECT_DELIVERY] * (REQUEST_TURN_FORMAT_RETRIES + 1)),
+    ("batched", [_request(pick="乙组", queries="游戏B")] * (REQUEST_TURN_FORMAT_RETRIES + 1) + [DIRECT_DELIVERY]),
+    ("agentic", [(_delivered(), [])] * 2),
+], ids=["direct", "requests", "agentic"])
+def test_accept_flawed_goes_on_without_a_pick_and_records_none(tmp_path, monkeypatch, strategy, script) -> None:
+    """The answer itself is good, so it is used; no choice is recorded, so a later run may still pick."""
+
+    _run(tmp_path, monkeypatch, script, strategy=strategy, accept_flawed=True,
+         retrieval="local" if len(script) > REQUEST_TURN_FORMAT_RETRIES + 1 else "none")
+    assert len(_Client.calls) == len(script)
+    assert (tmp_path / "out.srt").exists()
+    kinds = [a["kind"] for a in _artifacts(tmp_path / "art")]
+    assert "style_selection" not in kinds
+    flawed = [a["payload"] for a in _artifacts(tmp_path / "art") if a["kind"] == "correction_window_flawed"]
+    assert [(one["uncorrected"]) for one in flawed] == ([[]] if strategy == "agentic" else [])
+
+
+def _asks_for_a_pick(messages) -> bool:
+    text = "\n".join(str(m["content"]) for m in messages)
+    return "style_selection" in text or "不能直接交付终稿" in text
+
+
+@pytest.mark.parametrize("correct_only", [False, True])
+@pytest.mark.parametrize("retrieval", ["none", "local"])
+@pytest.mark.parametrize("case", ["blocked", "bad_delivery"])
+def test_without_a_pick_the_delivery_shows_the_default_style_and_asks_for_none(
+        tmp_path, monkeypatch, retrieval, case, correct_only) -> None:
+    """No fill turn carries the style then: the opening does, and no longer says the first reply may only pick. A
+    correct-only task has no default style, and is not asked to pick either."""
+
+    from finesub.llm.content_filter import ContentFilterExhaustedError
+    from finesub.llm.stages.correction import request_turn
+
+    good = _delivered().replace("|translation|", "|polished|" if correct_only else "|translation|")
+    if case == "blocked":
+        def blocked(*, stage, **kwargs):
+            raise ContentFilterExhaustedError(stage, 3, model="fake")
+
+        monkeypatch.setattr(request_turn, "run_injection_ladder", blocked)
+        script, turns = [good], 0
+    else:  # the last of the turn's replies is the first delivery; its row is bad, so the window is asked again
+        turns = REQUEST_TURN_FORMAT_RETRIES + 1
+        script = [good] * (turns - 1) + [good.replace("sub|1|", "sub|7|"), good]
+    _run(tmp_path, monkeypatch, script, retrieval=retrieval, accept_flawed=True, correct_only=correct_only)
+    assert len(_Client.calls) == len(script)
+    assert all(_asks_for_a_pick(messages) for messages, _ in _Client.calls[:turns])
+    delivery = _Client.calls[-1][0]
+    assert not _asks_for_a_pick(delivery)
+    assert sum(str(m["content"]).count("<style name=") for m in delivery) == (0 if correct_only else 1)
+    assert ("<search_queries>" in str(delivery[0]["content"])) is (retrieval == "local")
+    assert not [a for a in _artifacts(tmp_path / "art") if a["kind"] in ("style_selection", "correction_window_flawed")]
+
+
+def test_entries_asked_for_in_a_turn_that_only_picks_are_not_served(tmp_path, monkeypatch) -> None:
+    stray = _request() + "\n<requested_entries>\n甲组\n</requested_entries>"
+    monkeypatch.setattr("finesub.llm.stages.correction.request_turn.load_entry_texts",
+                        lambda *a, **k: pytest.fail("the base was read"))
+    _run(tmp_path, monkeypatch, [stray] * (REQUEST_TURN_FORMAT_RETRIES + 1) + [_delivered()], accept_flawed=True)
+    assert (tmp_path / "out.srt").exists()
 
 
 def test_the_first_valid_pick_pins_the_style_across_a_split(tmp_path, monkeypatch) -> None:

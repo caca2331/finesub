@@ -37,23 +37,21 @@ def test_the_standard_ratio_gives_todays_numbers_as_they_were_rendered() -> None
     assert dict(standard.values) == dict(BASE) and standard.values == PASS1.values
     assert standard.params() == {
         "thr_hard_chars": "20", "thr_hard_seconds": "4", "thr_absolute_chars": "36", "thr_absolute_seconds": "7",
-        "thr_filler_max_chars": "3", "thr_sandwich_max_chars": "16", "thr_sandwich_max_seconds": "4",
         "thr_splice_max_seconds": "7", "thr_splice_max_gap_seconds": "0.3", "thr_fused_max_sources": "4",
     }
 
 
-@pytest.mark.parametrize("scale, hard, absolute, sandwich", [
-    (0.8, (16, "3.2"), (29, "5.6"), (13, "3.2")),  # 28.8 -> 29, 12.8 -> 13
-    (1.25, (25, "5"), (45, "8.8"), (20, "5")),  # 8.75 -> 8.8 (half up), 5.0 renders as 5
+@pytest.mark.parametrize("scale, hard, absolute", [
+    (0.8, (16, "3.2"), (29, "5.6")),  # 28.8 -> 29
+    (1.25, (25, "5"), (45, "8.8")),  # 8.75 -> 8.8 (half up), 5.0 renders as 5
 ])
-def test_the_three_tiers_scale_the_merged_lines_bounds_only(scale, hard, absolute, sandwich) -> None:
+def test_the_three_tiers_scale_the_merged_lines_bounds_only(scale, hard, absolute) -> None:
     tier = Thresholds.at(scale)
     params = tier.params()
     assert (tier.hard_chars, params["thr_hard_seconds"]) == hard
     assert (tier.absolute_chars, params["thr_absolute_seconds"]) == absolute
-    assert (tier.sandwich_max_chars, params["thr_sandwich_max_seconds"]) == sandwich
-    # what a thing is does not scale: a filler, a splice, the source cap
-    for name in ("filler_max_chars", "splice_max_seconds", "splice_max_gap_seconds", "fused_max_sources"):
+    # what a thing is does not scale: a splice, the source cap
+    for name in ("splice_max_seconds", "splice_max_gap_seconds", "fused_max_sources"):
         assert tier.values[name] == BASE[name], name
 
 
@@ -80,7 +78,7 @@ def test_the_prompt_states_the_windows_thresholds() -> None:
     # the single pass's own shape criteria follow the window too
     assert "大约 3.2 秒以内" in short and "大约 4 秒以内" in standard
     grouped = compose_correction_system(QUALITY, variant="capableC", grouped=True, length_scale=0.8)
-    assert "跨度 ≤3.2 秒且合并后 ≤13 字" in grouped and "越过 29 字/5.6 秒绝对门槛" in grouped
+    assert "越过 29 字/5.6 秒绝对门槛" in grouped
     user = compose_correction_user(
         QUALITY, variant="capableC", general_context_json="{}", window_context="", entry_details="",
         previous_advice="", pre_round_notes="", search_results="", preceding_context_csv="",
@@ -130,11 +128,11 @@ def test_basica_validates_at_the_standard_tiers_thresholds() -> None:
 
 def test_pass_1s_criteria_are_the_standard_tiers_at_every_ratio() -> None:
     same = "同一个人"
-    assert "大约 4 秒以内" in shape_criteria("pass1", same_person=same, correct_only=False)["join"]
+    assert "大约 4 秒以内" in shape_criteria("pass1", same_person=same, correct_only=False, filler_tier=None)["join"]
     with pytest.raises(ValueError):
-        shape_criteria("pass1", same_person=same, correct_only=False, thresholds=Thresholds.at(0.8))
+        shape_criteria("pass1", same_person=same, correct_only=False, filler_tier=None, thresholds=Thresholds.at(0.8))
     with pytest.raises(ValueError):
-        shape_criteria("single", same_person=same, correct_only=False)
+        shape_criteria("single", same_person=same, correct_only=False, filler_tier=None)
 
 
 # --- the validator -------------------------------------------------------------------------------------------
@@ -162,11 +160,13 @@ def test_the_single_pass_rejects_a_merge_past_its_windows_absolute_threshold(sca
         assert "(5.6s / 29 chars)" in result.errors[0]
 
 
-def test_pass_2_still_rejects_no_merge_for_its_length() -> None:
-    # three passes' pass 2 (the variant's grouped set) leans on pass 1's checks, at every ratio
-    result = validate_correction_window_output(MERGED, _window(0.8, *SPANS, grouped=True),
-                                               variant=resolve_variant("capableC"))
-    assert result.ok, result.errors
+def test_pass_2_rejects_a_merge_past_its_windows_absolute_threshold_too() -> None:
+    # owner 2026-12-18: with up to four sources, three passes' pass 2 holds the absolute threshold as the single
+    # pass does, at the window's ratio
+    for scale, ok in ((0.8, False), (1.0, True)):
+        result = validate_correction_window_output(MERGED, _window(scale, *SPANS, grouped=True),
+                                                   variant=resolve_variant("capableC"))
+        assert result.ok is ok, (scale, result.errors)
 
 
 def test_the_agent_manifest_carries_the_ratio() -> None:

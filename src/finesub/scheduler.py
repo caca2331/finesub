@@ -427,7 +427,8 @@ def run_batch(
     ``retry_failed`` retries a FAILED STAGE that many times before the item is
     given up on (None = ``DEFAULT_RETRY_FAILED``). The stage, not the item: whatever ran before it
     already left its artifacts and would be skipped on existence, so a retry
-    costs only the part that failed. ``asr_queue_size`` None = ``DEFAULT_ASR_QUEUE_SIZE``.
+    costs only the part that failed. An exception whose ``retryable`` is false is not retried: the stage says
+    that asking again at once would only spend more. ``asr_queue_size`` None = ``DEFAULT_ASR_QUEUE_SIZE``.
 
     ``item_reporter`` builds one item's reporter from its label (default: the
     prefixed line-mode one several items can share); ``on_item_error`` is
@@ -549,7 +550,7 @@ def run_batch(
             # everything else (reviewer 2026-08-31 P1). A real interrupt
             # reaches the main thread, which is where the batch is stopped.
             except BaseException as exc:  # noqa: BLE001 -- see above
-                if attempt < attempts and not stop.is_set():
+                if attempt < attempts and not stop.is_set() and getattr(exc, "retryable", True):
                     # Retrying the STAGE, not the item: the stages before it
                     # already produced their artifacts and would be skipped on
                     # existence anyway, so this is the cheap half of a rerun.

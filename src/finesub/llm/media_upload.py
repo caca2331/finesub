@@ -70,6 +70,10 @@ class UploadedFileRef:
     # caller knows them: agy's driver cuts long audio into pieces and puts the
     # cuts between rows (``split_audio_for_agy``). Empty: cut on loudness only.
     speech_spans: tuple[tuple[float, float], ...] = ()
+    # What a video clip was cut out of: (path, the clip's start in it, seconds).
+    # Codex's driver cuts single frames from there, at any moment and at full
+    # size, which the clip (0.25 fps, 720p) no longer holds.
+    source_video: tuple[str, float] | None = None
     # Which key uploaded this Files object -- a fact about the file, because
     # the object lives in that key's project and any other key 403s on it.
     #
@@ -128,6 +132,14 @@ def with_speech_spans(ref: UploadedFileRef, spans) -> UploadedFileRef:
     """Record where the rows of a clip the caller cut itself speak."""
 
     return replace(ref, speech_spans=tuple((float(start), float(end)) for start, end in spans))
+
+
+def with_source_video(ref: UploadedFileRef, path: str | Path, start: float) -> UploadedFileRef:
+    """Record what a video clip the caller cut itself was cut out of."""
+
+    if not ref.is_video:
+        return ref
+    return replace(ref, source_video=(str(Path(path).expanduser().resolve()), float(start)))
 
 
 def mark_agy_prepared_video(ref: UploadedFileRef) -> UploadedFileRef:

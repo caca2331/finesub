@@ -27,7 +27,7 @@
 | `finesub knowledge repair [--subject <条目>] --execute --apply` | 用 AI 整理过长或杂乱的条目 |
 | `finesub knowledge split <条目> <节名> --intro "简介"` | 确定性地把 `common` 条目的某一节拆成子条目「条目·节名」（不调 AI；主播和风格条目不能拆） |
 | `finesub knowledge retire <条目>` | 归档不再使用的旧条目（可用 `restore <local_id>` 恢复） |
-| `finesub knowledge adopt-base-style [--subject <风格>] --execute --apply` | 把出厂默认风格补进旧版自定义风格（只追加、不改已有行；请先不加 `--apply` 预览，不满意可用 `revert <修订号>` 撤销） |
+| `finesub knowledge migrate-style [--subject <风格>] --execute --apply` | 把旧版写的自定义风格跟上现在的规则：补进出厂默认风格（只追加、不改已有行）；约定里自己写的 `[语气词]` 改成[语气词档位](#风格条目的优先级自动选择与写回条件)（只动这一行、它的例子与档案节的档位）。请先不加 `--apply` 预览，不满意可用 `revert <修订号>` 撤销 |
 | `finesub knowledge report [--subject <条目或风格名>]` | 离线只读查看命中与精修对照统计（不花额度） |
 | `finesub knowledge verify [--limit <条数>] --execute --apply` | 单独联网核查未核中文定名 |
 | `finesub knowledge glossary fetch <游戏名>` | 拉取或更新官方游戏专名表（安装版自动装约 105 MB / 展开 330 MB 的 `kb-phonetic`，源码用 `pip install -e ".[kb-phonetic]"`；已跑过准备任务的旧任务续跑用不上新名单，须重头跑；`--llm-fast` 续跑可用） |
@@ -46,6 +46,8 @@
 ### 风格条目的优先级、自动选择与写回条件
 
 - **`[字幕长度]` 优先级与锁定**：档位只管 LLM 合并（不管识别分句），任务开工时锁定；完整优先级链、`--llm-fast` 例外与重跑办法见 [字幕长短与停留时间的锁定规则](cli-options.md#字幕长短与停留时间的锁定规则)。
+- **`[语气词]` 优先级与锁定**：依次看命令行 `--filler-tier` → 风格的 `[语气词]`（多套叠用、`--llm-fast` 自动选风格时的规则同 `[字幕长度]`）→ `config.toml` 的 `[llm] filler_tier` → `标准`。档位在纠错开工时记入 `<名字>.llm-artifacts/correction-mode.json`，续跑沿用（命令行换值只提示不换）；想换须删 LLM 产物重跑，走三个 pass 的任务（`quality` 档）连 `-speaker-judge.json` 一起删：说话人裁判那一步已按旧档删过行。`efficiency` 档的提示词不分档、始终按 `保留`；中文只纠错按自己的固定规则，给了 `--filler-tier` 只提示一行。`--extra-style` 里明确写的语气词要求压过档位，但 `quality` 档的说话人裁判不读它、已按档位删掉的行补不回来：要整行都留用 `--filler-tier 保留`。
+- **约定里自己写的 `[语气词]`**：加入档位之前建的风格若从出厂默认拷了约定节那行 `[语气词]`，第一次打开知识库时原样一致的那行会自动删掉（新增一个版本，`knowledge revert` 可撤）；改写过的原样保留，用到这套风格的纠错提示一次，冲突处按档位；`knowledge migrate-style` 用 AI 把那一行里对整行的要求写成档位、其余留在约定，也可以自己在档案节写档位（想按旧习惯整行保留附和就写 `[语气词] 保留`）。
 - **`[背景媒体台词]` 边界**：只影响成品 `.srt` 与 `-translated.srt`，`-annotated.csv` 与 `-corrected.srt` 仍保留原行；叠用多套风格时按点名顺序取第一套写了这一行的。
 - **自动选风格与出厂默认**：未写 `--style` 默认等同 `--style auto`（按 `[适用范围]` 挑一套，对不上选 `default_style` 或不用自定义风格；结果记在任务产物 `style_selection`，续跑锁定沿用）。**出厂默认风格**只在未用自定义风格（含 `efficiency` 档）时注入；用了自定义风格时不注入。
 - **`efficiency` 档的风格限制**：强制只用出厂默认风格，**命令行显式给 `--style-mode update` 或 `--style <名>`（含 `auto`）直接报错**（`--style ""` 与 `--style-mode none` 接受）；`config.toml` 里常设的 `style_mode = "update"` 在 `efficiency` 档按 `read` 处理不报错。

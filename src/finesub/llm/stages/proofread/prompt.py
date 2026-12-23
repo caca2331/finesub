@@ -4,6 +4,8 @@ A line reads `序号|时长|字/秒|识别原文|纠错文|译文|把握|备注`
 after the timeline's padding: what a viewer reads by), the translation's weighted characters over them, the ASR
 text only where it differs from the corrected text (`=` otherwise, compared without punctuation, symbols and
 spaces), the corrected text, the translation, the doubt the correction marked (`low` / `median`) and its note.
+In a window where the script marked rows for a second look (`marks`), a `标记` column
+follows the number and the system message says what each mark there asks; without, neither shows.
 The window's lines are the correction window's own (`windows_of`), with up to `NEIGHBOUR_ROWS` read-only lines
 on each side. What production adds to the trial: the knowledge base's names and terms the correction used in
 that window, and the task's own style block.
@@ -13,6 +15,7 @@ from __future__ import annotations
 
 import unicodedata
 from dataclasses import dataclass
+from string import Template
 from typing import Any, Mapping, Sequence
 
 from ....subtitles.metrics import weighted_char_count
@@ -20,6 +23,8 @@ from ...text_cells import encode_text_cell
 from ...prompt_compose import load_prompt_template, side_tracks_trust_rules
 from ...general_context import USER_REQUEST_MARK
 from ...prompt_tables import prompt_phrases
+from .answers import BREAK_CATEGORY, CATEGORIES
+from .marks import MERGE, MOVE, Limits
 from ..speaker_judge.run import general_blocks, listed, summary_of
 
 SYSTEM_TEMPLATE = "proofread_system_v1.md"
@@ -30,6 +35,7 @@ BEFORE_TEMPLATE = "proofread_before_v1.md"
 AFTER_TEMPLATE = "proofread_after_v1.md"
 EXTRA_STYLE_TEMPLATE = "fragment_extra_style_v1.md"
 USER_REQUESTS_TEMPLATE = "proofread_user_requests_v1.md"
+MARKED_BREAKS_TEMPLATE = "fragment_proofread_marked_breaks_v1.md"
 WINDOW_CONTEXT_TEMPLATE = "proofread_window_context_v1.md"
 SIDE_TRACKS_TEMPLATE = "fragment_proofread_side_tracks_v1.md"
 
@@ -50,6 +56,8 @@ class Line:
     translation: str
     conf: str | None = None
     note: str = ""
+    #: why the script asks for a second look (`marks`), mostly empty
+    mark: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,11 +104,11 @@ def bare(text: str) -> str:
     return "".join(c for c in text if not unicodedata.category(c).startswith(("P", "Z", "S")))
 
 
-def line_cells(number: int, line: Line) -> str:
+def line_cells(number: int, line: Line, marked: bool = False) -> str:
     speed = f"{weighted_char_count(line.translation) / line.seconds:.1f}" if line.seconds > 0 else ""
     asr = "=" if bare(line.asr) == bare(line.corrected) else line.asr
     doubt = line.conf if line.conf in DOUBTS else ""
-    return "|".join([str(number), f"{line.seconds:.1f}", speed, encode_text_cell(asr), encode_text_cell(line.corrected),
+    return "|".join([str(number), *([line.mark] if marked else []), f"{line.seconds:.1f}", speed, encode_text_cell(asr), encode_text_cell(line.corrected),
                      encode_text_cell(line.translation), doubt, encode_text_cell(line.note)])
 
 
@@ -125,10 +133,12 @@ def style_text(style_block: str, extra_style: str) -> str:
 
 
 def proofread_prompt(window: Window, lines: Sequence[Line], *, title: str, context_pack: Any, style: str,
-                     kb_terms: str = "", side_tracks: str = "") -> tuple[str, str]:
+                     kb_terms: str = "", side_tracks: str = "", limits: Limits | None = None) -> tuple[str, str]:
     """`(system, user)` for one window. `style` is `style_text`'s; `kb_terms` the names and terms of the
     knowledge entries the correction used in this window, `side_tracks` the media tracks its correction window
-    was shown (`run.side_track_text`; each empty: its block is left out)."""
+    was shown (`run.side_track_text`; each empty: its block is left out). `limits`: a joined row's bounds, for a
+    window with marked rows."""
+    marks = frozenset(filter(None, (lines[index].mark for index in window.rows)))
     get = lambda item, key: str(item.get(key) or "").strip()  # noqa: E731
     ids = window.source_ids
     speakers = _listed(listed(context_pack, "speakers", ids),
@@ -158,10 +168,10 @@ def proofread_prompt(window: Window, lines: Sequence[Line], *, title: str, conte
         if window.before else "",
         after=load_prompt_template(AFTER_TEMPLATE, strict=True, rows=neighbours(window.after))
         if window.after else "",
-        rows="\n".join(line_cells(number, lines[index]) for number, index in enumerate(window.rows, start=1)),
-        count=len(window.rows),
+        rows="\n".join(line_cells(number, lines[index], bool(marks)) for number, index in enumerate(window.rows, start=1)),
+        count=len(window.rows), mark_column=prompt_phrases("proofread_marks")["column"] if marks else "",
     )
-    return system_prompt(), user
+    return system_prompt(marks, limits), user
 
 
 def window_context_of(context_pack: Any, source_ids: Sequence[str]) -> str:
@@ -196,16 +206,34 @@ def _user_requests(context_pack: Any, style: str, window_context: str) -> str:
     ).strip() + "\n\n"
 
 
-def system_prompt() -> str:
+def system_prompt(marks: frozenset[str] = frozenset(), limits: Limits | None = None) -> str:
     """Pass 3's system message. Its style rule always applies: a task without a user style has the factory
-    default (owner 2026-10-31)."""
-    return load_prompt_template(SYSTEM_TEMPLATE, strict=True, criteria=criteria())
+    default (owner 2026-10-31). `marks`: the kinds the window's rows carry."""
+    words = prompt_phrases("proofread_marks")
+    return load_prompt_template(
+        SYSTEM_TEMPLATE, strict=True, criteria=criteria(marks, limits), categories=BREAK_CATEGORY if marks else CATEGORIES[-1],
+        split_lead=words["split_lead" if MERGE in marks else "split_lead_plain"],
+        mark_column=words["column"] if marks else "", mark_item=words["item"] if marks else "",
+        mark_output=(words["output_merge"] if MERGE in marks else "") + (words["output_move"] if marks else ""),
+        mark_example=(words["example_merge"] if MERGE in marks else "") + (words["example_move"] if marks else ""))
 
 
-def criteria() -> str:
+def criteria(marks: frozenset[str] = frozenset(), limits: Limits | None = None) -> str:
     """What pass 3 changes and leaves alone (「改什么」「不改」), shared with the correction window's own proofread
-    turn (`finesub.llm.inline_proofread`), which states how its terms map onto the window's columns."""
-    return load_prompt_template(CRITERIA_TEMPLATE, strict=True).strip()
+    turn (`finesub.llm.inline_proofread`), which states how its terms map onto the window's columns and has no marks."""
+    words = prompt_phrases("proofread_marks")
+    items = ""
+    if marks:
+        if limits is None:
+            raise ValueError("a window with marked rows needs the bounds of a joined row")
+        ways = [Template(words[key]).substitute(seconds=f"{limits.seconds:g}", chars=f"{limits.chars:g}")
+                for mark, key in ((MERGE, "way_merge"), (MOVE, "way_move")) if mark in marks]
+        kinds = "或".join(f"「{mark}」" for mark in (MERGE, MOVE) if mark in marks)
+        items = load_prompt_template(MARKED_BREAKS_TEMPLATE, strict=True, kinds=kinds, ways="\n".join(ways))
+    return load_prompt_template(
+        CRITERIA_TEMPLATE, strict=True, marked_items=items,
+        split_rule=words["split_rule" if MERGE in marks else "split_rule_plain"],
+        longer_items=words["longer_items" if marks else "longer_items_plain"]).strip()
 
 
 def entry_terms(entries: Mapping[str, str]) -> str:

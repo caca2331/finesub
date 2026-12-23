@@ -50,12 +50,15 @@ WORDS: Dict[str, Dict[str, str | None]] = {
 
 
 def shape_criteria(
-    words: str, *, same_person: str, correct_only: bool, thresholds: Thresholds | None = None
+    words: str, *, same_person: str, correct_only: bool, filler_tier: str | None,
+    thresholds: Thresholds | None = None,
 ) -> Dict[str, str]:
     """The criteria, rendered for `words` (`pass1` or `single`), each stripped. ``same_person`` is the sentence
     that says how this prompt tells one person from another (with or without the acoustic tracks).
     ``correct_only``: the task's mode, which picks the language of the cue words the criteria quote (a
     connective a line stops on, a filler, a backchannel) from `prompt_templates/mode_texts_v1.toml`.
+    ``filler_tier``: the task's (`filler_tier`), which whole lines of filler and backchannel the drop criteria
+    drop; a correct-only task keeps its own fixed rules whatever it is.
     ``thresholds``: the single pass's, the window's (required there). Pass 1's prompt is the same at every
     length ratio, at the standard tier's numbers (`prompt_constants.PASS1`): the script's checks before pass 2
     follow the task's ratio instead (`grouping.group_lines`)."""
@@ -67,13 +70,16 @@ def shape_criteria(
     elif thresholds is None:
         raise ValueError(f"the {words!r} criteria follow the window's length ratio: pass its thresholds")
 
+    from .filler_tier import filler_texts
     from .prompt_compose import load_prompt_template, task_mode_texts  # that module composes the single pass from these
 
     def phrase(name: str | None) -> str:
         return load_prompt_template(name).strip() if name else ""
 
+    modes = task_mode_texts(correct_only)
     values = {
-        **task_mode_texts(correct_only),
+        **modes,
+        **filler_texts(filler_tier, correct_only=correct_only, cues=modes),
         **{key: str(value) for key, value in thresholds.values.items()},
         **{key: phrase(name) for key, name in WORDS[words].items()},
         "same_person": same_person,

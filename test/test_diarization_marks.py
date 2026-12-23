@@ -291,7 +291,7 @@ def test_low_sources_that_disagree_on_the_alternative_show_none():
 def test_a_filled_line_goes_to_its_track_in_the_exports():
     lines = [{"start": 0.0, "end": 1.0, "text": "a"}, {"start": 1.0, "end": 2.0, "text": "b"},
              {"start": 2.0, "end": 3.0, "text": "c"}]
-    groups = group_by_speaker(lines, [plain(0), filled(4), SegmentSpeaker()])
+    groups = group_by_speaker(lines, [plain(0), filled(4), SegmentSpeaker()], lanes=False)
     assert [line["text"] for line in groups["s4"]] == ["b"]
     assert [line["text"] for line in groups[FALLBACK_TRACK]] == ["c"]
 
@@ -330,6 +330,6 @@ def test_a_file_whose_only_labels_are_filled_still_gets_its_split_tracks(tmp_pat
         {"start": 1.0, "end": 2.0, "text": "b", "speaker": filled(4).to_dict()}]}), encoding="utf-8")
     seen = []
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False,
-                              announce=lambda *args, **kwargs: seen.append(args))
+                              announce=lambda *args, **kwargs: seen.append(args), lanes=False)
     assert (tmp_path / "clip-speakers" / "clip-speakers-s1.srt").exists(), "the guessed track reads s1"
     assert ("speaker-tracks", "skipped") not in [args[:2] for args in seen]

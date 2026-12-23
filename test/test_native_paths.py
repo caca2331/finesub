@@ -9,6 +9,7 @@ file objects rather than path strings.
 
 from __future__ import annotations
 
+import importlib.util
 import locale
 import sys
 from pathlib import Path
@@ -126,7 +127,10 @@ def test_silero_is_loaded_through_the_file_object_helper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     torch = _torch()
-    pytest.importorskip("silero_vad")
+    # Looked up, not imported: the import itself sets one thread, for the check at the end and for every
+    # later test in this process.
+    if importlib.util.find_spec("silero_vad") is None:
+        pytest.skip("silero_vad is not installed")
     from finesub.speech.preprocessing import silero_ghost
 
     loaded: list[Path] = []

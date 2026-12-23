@@ -87,6 +87,15 @@ def take_tally(root: str | Path) -> dict[str, dict[str, float]]:
             for provider, entry in sorted(tally.items()) if any(entry.values())}
 
 
+def fold_tally(root: str | Path, into: str | Path) -> None:
+    """The counts of the caches under `root` added to those under `into`: a cache kept inside a task's."""
+    with _TALLY_LOCK:
+        for provider, entry in _TALLIES.pop(_tally_key(root), {}).items():
+            whole = _TALLIES.setdefault(_tally_key(into), {}).setdefault(provider, {})
+            for field, amount in entry.items():
+                whole[field] = whole.get(field, 0) + amount
+
+
 class CallCache:
     def __init__(self, root: str | Path, provider: str, *, identity: Mapping[str, Any], offline: bool = False):
         self.dir = Path(root) / provider

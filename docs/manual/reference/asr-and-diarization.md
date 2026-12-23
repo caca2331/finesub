@@ -36,7 +36,8 @@
 
 - **做什么与额外费用**：自动补转云端漏掉的片段、裁掉失控复读；`scribe` 还会重转时间挤坏或粘成一词的长段（粘词重转失败时保留本地拆分但说话人不可信）。`mai2` 约多花 6% 费用，`qwen-asr` 约多花 3%。
 - **`gemini-transcribe` 档位差异**：`on` 走 Transcribe Live 重听（**不占每天的请求数**）；传 `quota` 允许耗每日请求数重问漏段、复读或无说话人窗（每源最多 4 次）。
-- **`off` 关闭范围与例外**：`off` 关闭补漏转，但不适用于 `moss-pro` / `moss-local`。`gemini-transcribe` 的本地修补不花请求数，`off` 也照做。另外，Qwen 开说话人识别时服务端不看语种提示，混语素材偶尔出现误译段，本机会靠相邻窗重叠检测并单独付费重转——**即使设了 `--asr-repair off` 也会执行**（素材头尾几分钟及短于约 5 分钟的单窗素材没有重叠可比）。
+- **`mai2` 补回打成星号的词**：经 Vercel 转写时，被微软当成脏话的字会变成星号。有星号才把它们前后的音频（每段最长 3 分钟）经 Vercel 发给 Fish Audio（`fish-audio/transcribe-2-pro`，2026-12 标价 0）补字；只有前后文与字数都对得上才填，其余留星号并打一行 `Warning:`。Vercel 限每分钟 5 次，星号多的素材会多等一两分钟。回答缓存在 `<名字>-cloud/mai2-masks/`，续跑不重发。
+- **`off` 关闭范围与例外**：`off` 关闭补漏转与补星号，但不适用于 `moss-pro` / `moss-local`。`gemini-transcribe` 的本地修补不花请求数，`off` 也照做。另外，Qwen 开说话人识别时服务端不看语种提示，混语素材偶尔出现误译段，本机会靠相邻窗重叠检测并单独付费重转——**即使设了 `--asr-repair off` 也会执行**（素材头尾几分钟及短于约 5 分钟的单窗素材没有重叠可比）。
 - **失败后的续跑**：某处补转失败只打 `Warning:` 并照常交付字幕，普通续跑不再补；额度恢复后想补跑，保留 `<名字>-cloud/`，删掉 `-aligned.json` 及下游重跑。
 
 ### 本地强制对齐（`--asr-aligner` / `[asr] aligner`，默认 `auto`）
@@ -79,7 +80,8 @@ finesub input.mp4 --asr moss-diarization-aligner --asr-rows gemini-transcribe --
 
 ### 编号、名字来源与置信标边界
 
-- **编号与名字**：编号在写 `spk` 列与分轨时按出场先后现编（裁判改判后的轨在前，只在 `<` 右边出现的声学轨排后），`-diar.json`、`-diar-rows.json` 与 `-speaker-judge.json` 里记的是内部编号，两者对不上；重跑裁判后同一人的编号也可能变。名字只接在裁判整份只认作一人的轨上（不同窗口被认成两人则只留编号；在三份一体转写素材、真值候选人物偏乐观条件下，整份逐窗判带名轨无错、带名行约 97% 对，单窗不接力时错名轨占 2.5%–13.8%，错的多是混了人的轨，仍建议抽查）。
+- **编号与名字**：编号在写 `spk` 列与分轨时现编：裁判改判后行上出现的轨在前，其中小轨（当主说话人的行不到 20 秒且不到全片 5%）排在其余之后，各按出场先后；只在 `<` 右边出现的声学轨排最后。`-diar.json`、`-diar-rows.json` 与 `-speaker-judge.json` 里记的是内部编号，两者对不上；重跑裁判后同一人的编号也可能变。名字只接在裁判整份只认作一人的轨上（不同窗口被认成两人则只留编号；在三份一体转写素材、真值候选人物偏乐观条件下，整份逐窗判带名轨无错、带名行约 97% 对，单窗不接力时错名轨占 2.5%–13.8%，错的多是混了人的轨，仍建议抽查）。
+- **字幕文件与 `spk` 列的差别**（agent 读产物时注意）：`.ass` 与 `--speaker-tracks` 分轨会把小轨变灰，并默认把没有名字的小轨并进 `其他1`、`其他2`……（样式名或文件名；ASS 里这些行的 Name 栏是原轨号），颜色同名同色、一分钟后回收；这些只是给人看的视觉整理，`--no-small-track-lanes` 关掉并组。`-annotated.csv` 的 `spk` 列始终是一条条轨，`其他N` 不是轨号；判断或改写说话人以 `spk` 列为准。
 - **置信标边界与 Excel 筛选**：逐行置信标只在日语上拟合过，且原文去标点 ≤ 4 字的行不打 `?`（中文 4 字短句不拿低标）；无记号不代表零错误（相近声音被并轨时声学仍显得有把握）。Excel 查找/筛选 `?`、`*`、`~` 须写 `~?`、`~*`、`~~`。
 - **手工在 `-diar-rows.json` 标真人名字**：目前没有整轨改名命令，可在 `-diar-rows.json` 里逐行给 `speaker.labels` 添加 `{"role": "streamer", "conf": "high", "src": "human", "name": "Aki"}`（`role` 取 `streamer/guest/other/unknown`，`conf` 取 `high/median/low`）。改完带 `--speaker-tracks` 重跑会立刻更新分轨文件，但**已生成的 `-annotated.csv` 不会随之改写**——最省的做法是带 `--diarize acoustics` 先跑到 `--stage raw-srt`，标名后再跑 `final-srt`。
 
@@ -112,7 +114,7 @@ finesub input.mp4 --asr moss-diarization-aligner --asr-rows gemini-transcribe --
 
 1. **Pass 1 · 说话人裁判与定形状**：通读窗口，修正声学层挂错的说话人标签，决定合并与丢行（被丢掉的填充词/幻听行见 `.llm-artifacts/task-report.md` 的 Speaker Judge 一节）。选 `judge-audio` 时还能在换人处把一行拆成两行（CSV 行号加 `b`，如 `12b`）或补上漏掉的半句/整句（行号加 `i`，如 `12i`）。一体转写任务的这一步还会合并被插话隔开的同人两行（合进去的那行不再单独出现），或把自动合成的重叠字幕拆回（后几段行号加 `b`、`b2`…）；这两种改动 `-raw.srt` 看不到，纠错、`-annotated.csv` 与分轨导出都看得到。
 2. **Pass 2 · 按人纠错与翻译**：带着确切的分轨与合并边界做纠错翻译。
-3. **Pass 3 · 成品校对**：对译文通读润色，只改措辞、不动分行和时间轴（校对前版本保留在 `-pass2-*` 供对比）。
+3. **Pass 3 · 成品校对**：对译文通读润色，改措辞；同一个人紧接着说的两条如果断在词组中间等奇怪的地方，会尽量并成一条，太长并不下就在两条之间挪几个词。其余分行和时间轴不动（校对前版本保留在 `-pass2-*` 供对比）。
 
 - **一体转写任务（`--asr` 非 `local`）**：`off` 与 `acoustics` 效果相同（见 [一体转写的说话人与重叠字幕](#一体转写的说话人与重叠字幕)）；开裁判后一律走三个 pass（即使 `intermediate` 档也走三个 pass）。裁判会结合声纹相似度把跨窗拆碎的同人轨合并，并在窗口间传递一张人物表——该表仅在按顺序判（`--llm-continuity serial`，默认）时往下传，并行跑窗口时无法跨窗接力。
 - **`-speaker-judge.json` 字段说明**：`results` 只列挪过与判断不了（`abstain`）的行（`status` 非 `success` 的窗保留原轨，所以没出现 `<` 不代表裁判一定同意）；`names` 是裁判猜的人名，不写进 `spk` 列。
@@ -121,6 +123,6 @@ finesub input.mp4 --asr moss-diarization-aligner --asr-rows gemini-transcribe --
 
 在 `intermediate` 档手动传 `--diarize judge-text` 或 `judge-audio`（本机识别且 prompt 支持）时，不单独跑裁判，由纠错窗口在同一次调用里顺带认人并写入 `-speaker-judge.json`（没有 `judge-audio` 的拆行/补句能力）：
 
-- **听不听音频跟 `--llm-media` 走**：默认 `audio` 会边听音频边认人（不一定比纯文本更准，会提示一行）；若想纠错听音频而认人走纯文本，改用 `--llm-difficulty quality --diarize judge-text`。
+- **听不听音频跟 `--llm-media` 走**：默认 `audio` 会边听音频边认人（除 GPT-6.3 Astra 外不一定比纯文本更准，会提示一行）；若想纠错听音频而认人走纯文本，改用 `--llm-difficulty quality --diarize judge-text`。
 - **已有旧裁判文件会拒跑**：若目录里已有三个 pass 或单独裁判留下的 `-speaker-judge.json`，开工前会报错不覆盖——删掉它，或改用 `--llm-difficulty quality` 复用它。
 - **重判需重做纠错**：不能只删 `-speaker-judge.json` 单独补判，须连纠错一起重做（最少删成品 `.srt`、`-translated.srt`、`.llm-artifacts/` 与旧 `-speaker-judge.json`，完整清单见 [完整重跑清理表「只重做 LLM 纠错翻译」](rerun-and-batch.md#完整重跑清理表)；未出成品时也可只加 `--no-resume`）。

@@ -1,4 +1,4 @@
-# agy（Antigravity CLI）：唯一具备多模态能力的 agent
+# agy（Antigravity CLI）：能看视频的 agent
 
 > 本文从 [`llm_local_agent.md`](llm_local_agent.md) 拆出（2026-08-16，原文 2,198 行），
 > **章节号已按本文重编、从 1 起**——每份文档独立编号，才能在中间插入新节。跨文档引用
@@ -25,11 +25,13 @@
 - **Gemini 4 Hydrogen**（2026-11-12 接线，对标 Flash 系列）：fact `local-agy-gemini-4-hydrogen`，target 同名，窗口、输出上限与媒体能力照 3.8 Flash 填（没单独核实），
   能力档「中」，thinking 映射与 3.8 Flash 相同（`medium,medium,low`，同档比较）。agy 1.4.11 的模型表列出 `gemini-4-hydrogen-low|medium|high|xhigh`，
   `--model gemini-4-hydrogen --effort medium` 实测能答。`/usage` 里没有它自己的一组，所以额度池记作 `AGY_GEMINI`（与 3.8 Flash 同池，没用请求核实过）。
-  2026-11-13 起每个出厂 agy 组（含 `agy`、`agy-fast` 两个预设的 `test_target`）里 agy 的 Gemini 都是它，代替 3.8 Flash；AI Studio 免费档那一行 `gemini-free-4-hydrogen` 另在出厂的三个 capable 组里
+  2026-11-13 起它在每个出厂 agy 组里代替 3.8 Flash，也是 `agy`、`agy-fast` 两个预设的 `test_target`；2026-12-21 起组里排在 Helium 后面，当它的次选；AI Studio 免费档那一行 `gemini-free-4-hydrogen` 另在出厂的三个 capable 组里
   （理由都在 `docs/ledgers/llm_design_notes.md`「Gemini 4 Hydrogen 进出厂模型组的决策记录」）。
+- **Gemini Helium**（2026-12-18 接线，与 Hydrogen 同定位、整体能力小幅高于它）：fact `local-agy-gemini-helium`，target 同名；agy 的模型表列出 `gemini-helium-low|medium|high|xhigh`（base id 没有代号「4」，AI Studio 上是 `gemini-4-helium`）。
+  能力档、thinking 映射、窗口、媒体能力与额度池（`AGY_GEMINI`）都照 Hydrogen 填，没单独核实。每个出厂 agy 组里 agy 的 Gemini 由它打头，后面依次是 Hydrogen、Neon（owner 2026-12-21）。
 - **Gemini 4 Neon**（2026-11-23 接线）：fact `local-agy-gemini-4-neon`，target 同名，能力档「高」，窗口与媒体能力照 Hydrogen 填（没单独核实），
   thinking 映射与 Hydrogen 相同，`medium,medium,low`（owner 2026-11-23）。agy 的模型表列出 `gemini-4-neon-low|medium|high|xhigh`；`/usage` 里它在「Gemini Models」组，额度池 `AGY_GEMINI`。
-  每个出厂 agy 组里紧跟 Hydrogen，当它的故障替补（超时、不可用、限速与其他临时失败；owner 2026-11-23），不是额度替补：agy 用尽额度时的报错不明说，FineSub 分不出它与临时失败，所以 Gemini 那份用完时 Hydrogen 与 Neon 通常各失败一次、再探一次才冻结整份。
+  每个出厂 agy 组里排在 Helium 与 Hydrogen 之后，当它们的故障替补（超时、不可用、限速与其他临时失败；owner 2026-11-23），不是额度替补：agy 用尽额度时的报错不明说，FineSub 分不出它与临时失败，所以 Gemini 那份用完时三个通常各失败一次、再探一次才冻结整份。
 - **2026-09-02：接线从 3.7 Flash 整体换成 3.8 Flash**（`agy models` 里 3.8 已上，3.7 仍在）。
   owner 同日决定**不做复测就换**：同尺寸的新一代 Flash 默认更好，同素材 A/B 也不指望测出显著
   差别。下面各节的实测数字**全部取自 3.7 Flash**，没有在 3.8 上复测过——形态结论（MIME 拦截、
@@ -40,8 +42,8 @@
   得到，只是不再进任何出厂模型组。于是上一条的注意事项**反过来不再成立**：各节的 3.7 数字重新
   就是主力路径的记录。3.8 那一行另外把 thinking 映射封在 `medium,medium,low`（见
   `docs/manual/guide/custom-models.md` 的 `thinking` 列）。
-- **它是唯一 `supports_audio=true` / `supports_video=true` 的 agent 行**，且要额外声明"只有高
-  分辨率媒体档"（见 16.3）。Codex 与 Claude Code 都是纯文本。这直接改变一条现有行为：`agent-only` + 媒体开关此前必然"无可用 target"
+- **它是 `supports_video=true` 的 agent 行**，且要额外声明"只有高
+  分辨率媒体档"（见 16.3）。另一个能收音频、视频的 agent 是 Codex 的 GPT-6.3 Astra（2026-12-21，见 [`llm_local_agent.md`](llm_local_agent.md)），Claude Code 是纯文本。这直接改变一条现有行为：`agent-only` + 媒体开关此前必然"无可用 target"
   （`test_agent_only_media_call_never_falls_through_to_api` 正是钉这个），加入 agy 后该前提
   不再成立，测试要按新语义改写。
 - 配额列填 `-1`（与 Codex/Claude 行一致）：本地 agent 由订阅计量，不由我们做 RPM/TPM 限流。
@@ -90,7 +92,7 @@ ffmpeg -y -f lavfi -i color=c=black:s=16x16:r=0.05 -i input.flac \
 
 ## 3 视频：分辨率不可调，现有 token 公式失真
 
-**超过 5 分钟的视频也切段**（owner 2026-11-02，与音频一致）：截断按视频轨的长度算，所以长视频同样只给前一部分。driver 用同样的切点（`agy_media_cuts`：在音轨上找，优先落在两行字幕之间）把视频切成不超过 295 秒的几段，每段照常转成 0.25 fps（`split_video_for_agy`），后面跟一句说明（模板 `agy_video_pieces_v1.md`）：每个附件是整段的哪一截，时间按整段算。2026-11-03 在 agy 3.8 Flash 上验过：音频验收那段 11 分钟的录音配上印着时钟的画面，预采样成 0.25 fps 交给 driver，切在 208、426 秒（与音频相同），12 个时间点的话都听到、位置对（与音频验收相当），画面上离这些时间点最近一帧的时钟读数差 0–1 秒；一次调用未缓存输入约 6.9 万。不到 5 分钟、或没有音轨的视频照旧一个附件（没有音轨的超过 5 分钟时，后面那部分仍可能收不到：切点要从声音里找）。agy 哪天整段收下长附件了，音频与视频的切段一起撤掉（owner 2026-11-02），见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md) 的「agy 整段收下长附件之后撤掉切段」。
+**超过 5 分钟的视频也切段**（owner 2026-11-02，与音频一致）：截断按视频轨的长度算，所以长视频同样只给前一部分。driver 用同样的切点（`agy_media_cuts`：在音轨上找，优先落在两行字幕之间）把视频切成不超过 295 秒的几段，每段照常转成 0.25 fps（`split_video_for_agy`；画面从原视频取，不从已是 0.25 fps 的窗口剪辑再抽一遍：切点不落在 4 秒格上时，再抽一遍会让后面几段的画面落后最多 4 秒），后面跟一句说明（模板 `agy_video_pieces_v1.md`）：每个附件是整段的哪一截，时间按整段算。2026-11-03 在 agy 3.8 Flash 上验过：音频验收那段 11 分钟的录音配上印着时钟的画面，预采样成 0.25 fps 交给 driver，切在 208、426 秒（与音频相同），12 个时间点的话都听到、位置对（与音频验收相当），画面上离这些时间点最近一帧的时钟读数差 0–1 秒（那时还是抽两遍、`round=near`；改成现在的做法后只离线量过帧的时刻，没再真机跑）；一次调用未缓存输入约 6.9 万。不到 5 分钟、或没有音轨的视频照旧一个附件（没有音轨的超过 5 分钟时，后面那部分仍可能收不到：切点要从声音里找）。agy 哪天整段收下长附件了，音频与视频的切段一起撤掉（owner 2026-11-02），见 [`ledgers/llm_followups.md`](ledgers/llm_followups.md) 的「agy 整段收下长附件之后撤掉切段」。
 
 报告里的 258 tok/帧**不是新常量**：owner 判定仓库预设的 `VIDEO_TOKENS_PER_FRAME_HIGH = 269`
 才是对的，258 是非整数视频时长造成的抖动。所以 agy 不需要新的 token 档，它就是**现有的
@@ -102,8 +104,9 @@ HIGH 档**——差别只在于走 Gemini REST 时我们主动买了便宜档，
 | 采样 FPS | 0.25，经 `videoMetadata.fps` 下发 | 工具参数不可设，但**剪辑是我们自己压的**（见下） |
 | tokens/秒 | `71 × 0.25 = 17.75` | `269 × 0.25 = 67.25`（FPS 对齐后） |
 
-**FPS 可以 hack**：把视频本身压成 0.25 fps 即可，代价是要重压一遍。两个坑：
+**FPS 可以 hack**：把视频本身压成 0.25 fps 即可，代价是要重压一遍。三个坑：
 
+- ffmpeg 的 `fps` 滤镜要用 `round=up`：标 4n 秒的帧才是 4n 秒那一刻的画面；默认的 `near` 取的是约 4n+2 秒的，画面比声音早 2 秒（2026-12-22 查出）。
 - 抽帧位置**吸附到整秒**，不是均匀分布——0.4 fps 取到的是 `t=0,3,5,8` 而不是
   `t=0,2.5,5,7.5`。视频档本来就是给时间轴/画面线索用的，取样点偏移要在质量侧评估。
 - 重压是额外的 ffmpeg 成本，且与音频容器化那步可以合并做，别分两趟。
@@ -344,7 +347,7 @@ hook 收到的 `Path` 是普通字符串（经 FineSub driver 的真机调用核
 `~/.gemini/antigravity-cli/conversations/<id>.db` 的 `gen_metadata` 表最后一行解出，脚本在 `explore/`）：
 
 - 请求里没有全局规则与那几段；工具会话的 `call_mcp_tool` 还在。`mcp_servers` 段也随默认组件一起没了，但 agent 文档自己点名 `finesub` 服务器，
-  工具会话首次交付照常：3.8 Flash 10/10，生产默认的 Hydrogen 4/4（2 窗纠错加校对，请求里同样没有这一段，owner 2026-11-14 定保留这个键）。native 文档的工具表里有 `search_web`；带 18 s 音频的媒体调用照常转写。
+  工具会话首次交付照常：3.8 Flash 10/10，当时生产默认的 Hydrogen 4/4（2 窗纠错加校对，请求里同样没有这一段，owner 2026-11-14 定保留这个键）。native 文档的工具表里有 `search_web`；带 18 s 音频的媒体调用照常转写。
 - hook：在工具会话与媒体两种 project 上让模型 `read_file` 一个 project 外的绝对路径，都被拒，理由是 guard 的原文
   （「FineSub read_file requires one absolute path under a root this call listed.」「…inside its controlled project.」）。
   拒绝只记在 agy 的会话库里（`denied by pre-tool hook: <理由>`），FineSub 的事件流里没有，核对要去那里找。

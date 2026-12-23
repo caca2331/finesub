@@ -848,9 +848,10 @@ def test_a_tool_session_asks_for_exit_on_accept_from_the_driver_config(
     [
         # owner 2026-09-30: Codex reports usage once, at the end, so `auto`
         # leaves it off; the drivers that can rebuild usage turn it on.
-        ("auto", {"codex": False, "claude_code": True, "codebuddy": True, "agy": True, "dsh": False}),
-        ("on", {"codex": True, "claude_code": True, "codebuddy": True, "agy": True, "dsh": True}),
-        ("off", {"codex": False, "claude_code": False, "codebuddy": False, "agy": False, "dsh": False}),
+        ("auto", {"codex": False, "claude_code": True, "codebuddy": True, "agy": True, "dsh": False,
+                  "opencode": False}),
+        ("on", {"codex": True, "claude_code": True, "codebuddy": True, "agy": True, "dsh": True, "opencode": True}),
+        ("off", {"codex": False, "claude_code": False, "codebuddy": False, "agy": False, "dsh": False, "opencode": False}),
     ],
 )
 def test_exit_on_accept_resolves_per_driver(mode, expected) -> None:
@@ -1478,6 +1479,7 @@ def test_each_driver_says_what_its_opening_carries() -> None:
     assert opening(local_agent.CodeBuddyDriverConfig) == "inline"
     assert opening(local_agent.AgyDriverConfig) == "agent_document"
     assert opening(local_agent.DshDriverConfig) == ""
+    assert opening(local_agent.OpenCodeDriverConfig) == "inline"
 
 
 def test_a_replayed_claim_and_booking_of_one_attempt_change_nothing(tmp_path) -> None:

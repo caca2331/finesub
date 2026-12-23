@@ -184,7 +184,7 @@ def test_the_speaker_exports_read_the_same_lines(both):
 
     out = []
     for path in both:
-        _run_speaker_export_stage(SimpleNamespace(stable_json=path), speaker_tracks="srt", empty_cues=False, announce=lambda *a, **k: None)
+        _run_speaker_export_stage(SimpleNamespace(stable_json=path), speaker_tracks="srt", empty_cues=False, announce=lambda *a, **k: None, lanes=False)
         folder = path.with_name("clip-speakers")
         out.append({p.name: p.read_text(encoding="utf-8") for p in sorted(folder.iterdir())})
     assert out[0] == out[1] and out[0]

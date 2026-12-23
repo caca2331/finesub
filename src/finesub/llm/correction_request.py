@@ -197,6 +197,8 @@ class CorrectionRequest:
     max_retries_per_window: int | None = None
     #: None = `[llm] max_replacements_per_window`, then the registry default.
     max_replacements_per_window: int | None = None
+    #: `--accept-flawed`: go on with what the retries left instead of stopping. None = `[run] accept_flawed`, then off.
+    accept_flawed: bool | None = None
     #: None = stop at the translated SRT; an int = that final postprocess.
     postprocess_profile: int | None = DEFAULT_POSTPROCESS_PROFILE
     #: None = `[chunking] max_window_subtitle_tokens`, then the planning cap.
@@ -205,6 +207,10 @@ class CorrectionRequest:
     #: length tier, then `[segmentation] length_scale`, then 1.0 (`length_tier.task_length_scale`, after the
     #: style is settled); a resumed task keeps the ratio it recorded.
     split_length_scale: float | None = None
+    #: The task's filler tier (`--filler-tier`, `filler_tier.TIERS`). None = the style's `[语气词]`, then
+    #: `[llm] filler_tier`, then 标准 (`filler_tier.task_filler_tier`, after the style is settled); a resumed task
+    #: keeps the tier it recorded, a correct-only task has none.
+    filler_tier: str | None = None
     #: The LLM speaker judge (`stages/speaker_judge`): `off`, or the modality it judges in -- `text` /
     #: `audio` (pipeline: `--diarize judge-text` / `judge-audio`). Needs speaker labels on the stable.
     speaker_judge: str = "off"
@@ -332,6 +338,10 @@ def resolved_request(request: CorrectionRequest) -> CorrectionRequest:
             settings.SPLIT_LENGTH_SCALE.check(
                 request.split_length_scale, origin=" (explicit value: a command-line flag, a manifest row or a caller)"
             )
+        if request.filler_tier is not None:
+            from .filler_tier import checked
+
+            checked(request.filler_tier, origin=" (explicit value: a command-line flag, a manifest row or a caller)")
     except ValueError as exc:
         raise CorrectionRequestError(str(exc)) from exc
     return replace(
@@ -341,5 +351,6 @@ def resolved_request(request: CorrectionRequest) -> CorrectionRequest:
         max_window_subtitle_tokens=window_cap,
         max_retries_per_window=retries,
         max_replacements_per_window=replacements,
+        accept_flawed=settings.ACCEPT_FLAWED.resolve(request.accept_flawed),
         chat_condense=chat_condense,
     )

@@ -14,7 +14,7 @@ $output_start_clause$spk_column_item
 $text_column_items
    - `conf`：只填 `high`、`median`、`low`，依次表示很有把握、大致正确、需人工核对。
    - `note`：纯输出元数据——短结论（如"词中接回""口播碎片成一句"）和检查项$insert_note_clause，无事可留空。不要在 note 里写推理过程。$note_gap_clause
-4. **覆盖**：只能引用本窗源序号；同一源序号只能出现一次（void 后可重用）；各行按源顺序。每个源必须被某一行覆盖（单独成行或并入相邻合并行）或以 `discard|<源序号>` 显式丢弃——不得静默省略。**长度**按两个量估：加权字数（$weighted_char_count_rule）与跨度（首源开始到末源结束，由输入的 `start`、`duration` 算出）。合并后加权字数一般在 ${thr_hard_chars} 字、跨度 ${thr_hard_seconds} 秒左右以内；同一个人的同一句话确实连着时可以稍长，并在该行 note 里用一句短结论写明理由（如「同一句，拆开会断在词中」）。加权字数 >${thr_absolute_chars} 或跨度 >${thr_absolute_seconds} 秒是**绝对门槛**，任何情况都必须拒绝。$sandwich_limit_clause`<preceding_context>` 不属于本窗口，不得输出。
+4. **覆盖**：只能引用本窗源序号；同一源序号只能出现一次（void 后可重用）；各行按源顺序。每个源必须被某一行覆盖（单独成行或并入相邻合并行）或以 `discard|<源序号>` 显式丢弃——不得静默省略。**长度**按两个量估：加权字数（$weighted_char_count_rule）与跨度（首源开始到末源结束，由输入的 `start`、`duration` 算出）。合并后加权字数一般在 ${thr_hard_chars} 字、跨度 ${thr_hard_seconds} 秒左右以内；同一个人的同一句话确实连着时可以稍长，并在该行 note 里用一句短结论写明理由（如「同一句，拆开会断在词中」）。加权字数 >${thr_absolute_chars} 或跨度 >${thr_absolute_seconds} 秒是**绝对门槛**，任何情况都必须拒绝。`<preceding_context>` 不属于本窗口，不得输出。
 5. 每条记录只能占一个物理行。$text_cells 中的 `|` 改用全角 `｜`。
 6. `conf` 必须符合格式；`type` 和 `position` 不得含 `|`。
 7. 不要输出 SRT 编号或时间戳，也不要输出时长、间隔或字数的列；理由只写 note。

@@ -12,7 +12,7 @@ out/reference/<id>/            # reference_ingest；管线直跑为 out/<stem>/
   <id>.srt                     # 最终成品（与管线直跑 <stem>.srt 同约定）
   <id>-translated.srt          # 模型直出（后处理前）
   <id>-annotated.csv           # 10 列: type|position|duration|gap|corrected|translation|conf|char_count|spk|note
-  <id>-pass2-annotated.csv     # 三个 pass 且开着 pass 3 时 pass 2 的成品（-pass2*.srt 同理）；与上面那份对照即 pass 3 改了什么
+  <id>-pass2-annotated.csv     # 三个 pass 且开着 pass 3 时 pass 2 的成品（-pass2*.srt 同理）；与上面那份对照即 pass 3 改了什么；校对会把断得不自然的两条并成一条，行数可能变少，按 `position` 对，别按行号
   <id>-speaker-judge.json      # 说话人裁判；三个 pass 时也是 pass 1：每窗的 acts 记 join / may_join / drop 与理由
   <id>-stable.json             # ASR 对齐产物（时间轴事实来源），写成后不再改
   <id>-diar-rows.json          # --diarize 时每行的说话人与拆行；split.chosen 为 true 时带 split 的行读作两行（finesub.subtitles.stable_rows.read_rows），annotated.csv 的行号按展开后数
@@ -23,7 +23,7 @@ out/reference/<id>/            # reference_ingest；管线直跑为 out/<stem>/
     session-checkpoints.jsonl  # 准备任务两条回复 / 每窗请求回合的已验证 session 输出
     correction-windows.jsonl   # 每窗口最终提交的输出（resume 缓存）；三个 pass 时 pass1: missing = 该窗回退单 pass
     correction-mode.json       # 这个任务走一个 pass 还是三个 pass、开不开 pass 3
-    proofread.json             # pass 3 逐窗的改动（序号、类别、改后文字、理由）与状态 done / failed；存的是模型原样写的回答，没改的格可能是 `=`，写回时还原（还原后的改动看 artifact `proofread` 的 `changes`）
+    proofread.json             # pass 3 逐窗的改动（序号、类别、改后文字、理由）与状态 done / failed；存的是模型原样写的回答，没改的格可能是 `=`，写回时还原（还原后的改动看 artifact `proofread` 的 `changes`）；带 `through` 的是把序号到 `through` 的几行并成一条（`changes` 里记 `joined`）
     exchanges/NNN-<session>.md # 每次 LLM 调用的完整 prompt+response（人类可读）；
                                # 纠错窗为 NNN-MM-<session>.md（NNN=按窗口序预领的
                                # block 号，MM=窗内调用序号，跨 run 确定）

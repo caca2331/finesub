@@ -42,7 +42,7 @@ def test_prefetched_ref_says_where_the_rows_speak_in_clip_seconds(tmp_path) -> N
         ref = prefetcher.get_ref(window)
     finally:
         prefetcher.shutdown()
-    assert ref.duration_seconds == 100.0
+    assert ref.duration_seconds == 100.0 and ref.source_video is None
     assert ref.speech_spans == ((0.0, 2.0), (10.0, 20.0), (21.0, 50.0), (95.0, 100.0))
 
 

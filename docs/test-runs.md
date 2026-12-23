@@ -9,7 +9,7 @@
 | --- | --- |
 | 改完一个文件，还在改 | 它对应的测试文件，`-n 0`（秒级）；怎么找见[改动对应的测试](#改动对应的测试) |
 | 一批改动做完（合并或交给 owner 之前），一批只跑一次；同一批里中间的提交只跑改到的文件对应的测试 | `python -m compileall -q src test && ruff check && python -m pytest -q && git status --short` |
-| 只改了文档（改动全是 `src/`、`test/` 之外的 `.md`），提交前 | 文档守卫：`python -m pytest -q test/test_doc_links.py test/test_doc_facts.py test/test_doc_style.py test/test_publish_filter.py test/test_settings.py test/test_packaging.py test/test_llm_coldread_scripts.py`，再加 `git grep -l <被改文件名> -- test` 找到的测试；然后 `git status --short` |
+| 只改了文档（改动全是 `src/`、`test/` 之外的 `.md`），提交前 | 文档守卫：`python -m pytest -q test/test_doc_links.py test/test_doc_facts.py test/test_doc_style.py test/test_publish_filter.py test/test_settings.py test/test_packaging.py test/test_llm_coldread_scripts.py test/test_quality_compare_gate.py`，再加 `git grep -l <被改文件名> -- test` 找到的测试；然后 `git status --short` |
 | 增删改名 `src/finesub/` 顶层模块，或动发布契约（`build-wheel.ps1` 的清单） | 全量 **+ `python -m pytest -q cli/tests`**：根套件收集不到 `cli/tests`，而 wheel 的清单守卫在根套件的 `test_packaging.py`、壳的行为在 `cli/tests` |
 | 动设备解析那一族（`speech/runtime/device.py`、`resources.py`、裁判放置、分离器设备） | 全量**两遍**：`pytest -q` 与 `CUDA_VISIBLE_DEVICES=-1 pytest -q`。为什么见 [testing.md「设备解析」](testing.md#设备解析两条只能这样验的手法) |
 | 换 CT2 wheel / 动 VAD-ASR 核心 / 动分离器性能 | 全量 + [两条重资源测试](#ci-跑不到只能本机跑的)。重资源测试按 `AGENTS.md` 的护栏只在用户明确要求时跑，所以先问 |

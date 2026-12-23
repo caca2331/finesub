@@ -180,6 +180,7 @@ def build_correction_fill_message(
     knowledge_input = (
         "\n" + _load_prompt_template(
             "fragment_entry_details_input_v1.md",
+            strict=True,
             entry_details_label=_load_prompt_template(
                 "fragment_entry_details_label_fill_slimmed_v1.md"
                 if entries_slimmed
@@ -188,6 +189,7 @@ def build_correction_fill_message(
             entry_details=entry_details.strip() or words["no_entries"],
             # the first message of the same conversation says how a correct-only task reads term lines
             kb_term_lines_note="",
+            unchecked_search_clause="",  # no request is left in this turn to search with
         )
         if requested_entries
         else ""

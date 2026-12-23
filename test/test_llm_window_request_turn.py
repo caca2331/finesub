@@ -152,6 +152,7 @@ def test_fill_turn_continues_the_same_conversation() -> None:
     fill = messages[3]["content"]
     assert "<search_results>" in fill and "恐怖游戏" in fill
     assert "<entry_details>" in fill and "主播资料" in fill
+    assert "$" not in fill  # every slot filled
     assert "本轮不能再提出任何请求" in fill
     assert "<next_advice>" in fill  # serial trailing blocks are still owed
 
@@ -488,7 +489,8 @@ def test_fast_local_under_the_task_flow_is_one_window_task(tmp_path, monkeypatch
             test_profile=True,
         )
     )
-    assert executed["plan"].windows == [window] and executed["plan"].fast
+    # the task's filler tier written in as its length ratio is (no style here: the default)
+    assert executed["plan"].windows == [dataclass_replace(window, filler_tier="标准")] and executed["plan"].fast
     assert "seed_query_results" not in executed and "entry_details" not in executed
     graph = next(
         json.loads(line)

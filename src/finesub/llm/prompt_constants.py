@@ -8,9 +8,9 @@ callers take a :class:`Thresholds`, prompt fragments and example material
 reference it through ``${thr_<name>}`` / ``{thr:<name>}`` placeholders.
 
 What a merged line may run to follows the task's length ratio (`length_tier`: ``--split-length-scale``,
-the style's length tier, ``config.toml``): :meth:`Thresholds.at` scales the hard, absolute and
-filler-sandwich bounds, and at 1.0 gives the values below exactly. What a thing *is*
-(how short a filler is, a splice, how many sources a row may merge) does not scale.
+the style's length tier, ``config.toml``): :meth:`Thresholds.at` scales the hard and absolute bounds, and at
+1.0 gives the values below exactly. What a thing *is* (a splice, how many sources a row may merge) does not
+scale.
 
 Adding a threshold means adding a name to :data:`BASE` and deciding whether it
 scales (:data:`SCALED_CHARS` / :data:`SCALED_SECONDS`), not another literal.
@@ -33,23 +33,18 @@ BASE: Mapping[str, float] = MappingProxyType({
     # that is already long is emitted as it stands.
     "absolute_chars": 36,
     "absolute_seconds": 7,
-    # The filler sandwich: the one legal three-source shape (two sentence fragments around a pure
-    # interjection). Stricter than the hard threshold and not eligible for the absolute-threshold relaxation.
-    "filler_max_chars": 3,
-    "sandwich_max_chars": 16,
-    "sandwich_max_seconds": 4,
     # BasicA's single allowance: a word cut across two sources, spliced back -- the two adjacent, so the gap
     # before the second one is at most this.
     "splice_max_seconds": 7,
     "splice_max_gap_seconds": 0.3,
-    # The single pass capableC judges who is speaking itself and merges raw ASR lines: a subtitle may join
-    # up to this many, as many as three passes' pass 2 can reach (a two-line join plus a mergeable seam).
+    # How many lines a subtitle may join: the single pass capableC's raw ASR lines, three passes' pass 2's
+    # grouped lines (its soft cap and pass 1's joins counting the original lines, `grouping`).
     "fused_max_sources": 4,
 })
 
 #: The bounds that follow the ratio: characters round half up to a whole number, seconds to 0.1.
-SCALED_CHARS = frozenset({"hard_chars", "absolute_chars", "sandwich_max_chars"})
-SCALED_SECONDS = frozenset({"hard_seconds", "absolute_seconds", "sandwich_max_seconds"})
+SCALED_CHARS = frozenset({"hard_chars", "absolute_chars"})
+SCALED_SECONDS = frozenset({"hard_seconds", "absolute_seconds"})
 
 
 def _scaled(value: float, ratio: float, quantum: str) -> float:

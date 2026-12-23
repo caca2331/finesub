@@ -691,6 +691,7 @@ def build_correction_csv_messages(
         self_search=self_search,
         agentic=agentic,
         length_scale=window.length_scale,
+        filler_tier=window.filler_tier,
         side_tracks=window.side_tracks,
         track_marks=window.speakers is not None and window.speakers.marked(window.source_ids),
     )

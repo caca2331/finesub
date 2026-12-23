@@ -87,7 +87,9 @@ _ALLOWED: dict[str, int] = {
     # (`_proofread`, `--llm-proofread-inline`), and the window validator asks a tool session for it.
     # 705 not 703 since 2026-11-19: the window's blocked model rides on the block error and its avoided set on
     # the ladder (content-filter model switch, owner 2026-11-19).
-    "finesub/llm/stages/correction/attempts.py:run_window_attempts": 682,
+    # 694 not 682 since 2026-12-22: under `--accept-flawed` the four places that stop the task for one window go through
+    # `out_of_tries`, and the failed answers it picks from are kept; what it does is `_accept_flawed`.
+    "finesub/llm/stages/correction/attempts.py:run_window_attempts": 694,
     # 624 not 619 since 2026-11-19: the chunk's avoided-model set, handed to its calls, ladder and proposal
     # repair, and the blocked model on the block error (content-filter model switch, owner 2026-11-19).
     # 600 not 599 since 2026-11-28, merging side tracks: the update's inputs say when a chunk's windows read side
@@ -111,13 +113,16 @@ _ALLOWED: dict[str, int] = {
     # 547 not 548 since 2026-11-20, merging side tracks: their display switch (+1), the media check on correction
     # windows gone with K (-2).
     # 545 not 547 since 2026-12-15: the source order is the product's `reading_order()` (-2).
-    "finesub/llm/stages/correction/run.py:execute_correction_windows": 545,
+    # 536 not 545 since 2026-12-18: the raw SRT, now written only when missing, moved to `_write_missing_raw_srt`.
+    # 538 not 536 since 2026-12-22: `accept_flawed`, the parameter and its one resolution.
+    "finesub/llm/stages/correction/run.py:execute_correction_windows": 538,
     # 557 not 555 since 2026-09-04: one line at each of the two
     # `_call_and_parse` call sites, handing down the run's `--output-scale`
     # so the non-correction context reserve scales with it.
     # 479 not 522 since 2026-10-30: the asr bin's queue (bounded put, sentinels, re-key) moved into
     # `_AsrLanes` when the bin got its second lane (cloud ASR), which left the lane choice here.
-    "finesub/scheduler.py:run_batch": 476,
+    # 477 not 476 since 2026-12-22: a failure that says a rerun cannot help (`retryable`) is not retried.
+    "finesub/scheduler.py:run_batch": 477,
     # 499 not 498 since 2026-09-04: one call line. A CLI that may hand the
     # session to a different model mid-run made "who was asked" and "who
     # answered" two different facts, and the attempt has to carry both or the
@@ -184,7 +189,11 @@ _ALLOWED: dict[str, int] = {
     # to `_download_input` (-17).
     # 436 not 435 since 2026-12-10: `--song-rescue`'s parameter (its pass-down fits the existing line).
     # 437 not 436 since 2026-12-16: the ASR partial named after the final aligned, not the per-run temporary.
-    "finesub/stages.py:run_pipeline": 437,
+    # 442 not 437 since 2026-12-18: `--small-track-lanes`' parameter with its comment and its one resolution (+3),
+    # and the two speaker-export calls taking a second line to pass it down (+2).
+    # 449 not 442 since 2026-12-22: `accept_flawed`, handed to the joint ASR and the LLM stage, and `asr_fallback`, each
+    # with its comment.
+    "finesub/stages.py:run_pipeline": 449,
     # 429 not 414 since 2026-09-03: `--separate/--no-separate`. This function is
     # a flat list of `add_argument` calls, so every new user-facing option costs
     # it a block and no split makes it smaller -- splitting by topic would just
@@ -229,7 +238,10 @@ _ALLOWED: dict[str, int] = {
     # 470 not 471 since 2026-12-13: the research diarization backends were removed, and with them the
     # help line pointing at the manual before choosing one; 468 the same day, `--diarize-backend` hidden
     # (one value left), its help text gone.
-    "finesub/pipeline.py:build_parser": 468,
+    # 452 not 468 since 2026-12-17: `--word` and `--empty-cues`, with the new `--ass`, moved to
+    # `_add_subtitle_file_options`.
+    # 457 not 444 since 2026-12-22: `--accept-flawed`.
+    "finesub/pipeline.py:build_parser": 457,
     # 395 not 403 since 2026-09-16: naming every failed call and keeping calls
     # that bill nobody out of the provider table would have made this +21. The
     # booking and the bullet went out to `_book_provider_call` and
@@ -241,7 +253,8 @@ _ALLOWED: dict[str, int] = {
     # 333 not 324 since 2026-11-10: capableC-tracked's `spk` column (the check itself is `SpkCheck`).
     # 315 not 329 since 2026-11-28, merging side tracks: `media` rows (+4), a row's cell-count error moved to
     # `_cell_count_error` (-18).
-    "finesub/llm/output_protocol.py:validate_translated_csv_text": 305,
+    # 307 not 305 since 2026-12-22: `long_merge_over`, the parameter and its line of the docstring.
+    "finesub/llm/output_protocol.py:validate_translated_csv_text": 307,
     # 375 not 377 since 2026-11-07: each block trims by the padding it read, so the merge no longer takes the pad.
     # 377 not 375 since 2026-11-13: the separator's real placement is read back off the wrapper after the build
     # (Intel GPU support, PR #16), and a run that lands on the CPU asks the block plan for one worker -- two lines
@@ -264,7 +277,8 @@ _ALLOWED: dict[str, int] = {
     # sets sticky exhaustion nor starts a combo cooldown.
     # 327 not 346 since 2026-11-07: shrinkage that had gone unrecorded while the check was only `<=`.
     # 316 since 2026-11-08: its replay check is the ledger's (`ResumeLedger.replay`), shared with serial.
-    "finesub/llm/stages/correction/parallel.py:run_parallel_windows": 316,
+    # 320 not 316 since 2026-12-22: under `--accept-flawed` a spent chain does not count and a mostly flawed batch aborts.
+    "finesub/llm/stages/correction/parallel.py:run_parallel_windows": 320,
     # 341 not 338 since 2026-09-04: the CLI path was passing no `limits=` to
     # `decide_fast_mode`, so it planned the fused window against
     # DEFAULT_LIMITS whatever group was bound. Three lines to fix a wrong

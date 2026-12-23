@@ -237,7 +237,7 @@ def implausible(text: str, voiced: float, language: str | None, *, script: bool 
     """Why a text that came back for a spot is not used, or None; the script is checked only with `script`.
     `voiced`: Silero's seconds on the mix there; `sung()`: the seconds of voice there with the singing, asked only when the text is
     too dense for `voiced` (a song: the mix's Silero hears a fifth of it, music-bench C2 English 15.9 of 80.2 s)."""
-    from .mosspro import wrong_script
+    from .wrongscript import wrong_script
 
     if not key(text):
         return "empty"

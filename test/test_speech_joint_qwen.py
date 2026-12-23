@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from finesub import api_keys
-from finesub.speech.joint import QWEN, qwen, resolve_backend
+from finesub.speech.joint import QWEN, qwen, resolve_backend, wrongscript
 from finesub.speech.joint.model import UNKNOWN_SPEAKER, Unit, turns_from_units
 from finesub.speech.joint.mosspro import KEY_FIELD, SpeechSpans
 
@@ -236,7 +236,7 @@ class NoVoices:
 
 
 def windows_run(tmp_path, monkeypatch, answer, *, total, spans, offline=False, language="ja", repair="off",
-                fallback=None):
+                fallback=None, flaws=wrongscript.STOP):
     """`qwen.transcribe` over `total` s with Silero's `spans`, `answer(lo, hi)` the window's answer (window-relative),
     `fallback(lo, hi)` FALLBACK_MODEL's; -> (transcript, the spans asked, the fallback's marked "3.0")."""
     asked = []
@@ -259,7 +259,7 @@ def windows_run(tmp_path, monkeypatch, answer, *, total, spans, offline=False, l
     monkeypatch.setattr(qwen, "audio_fingerprint", lambda p: "fp")
     import finesub.speech.joint.cache as cache_mod
     monkeypatch.setattr(cache_mod, "audio_fingerprint", lambda p: "fp")
-    t = qwen.transcribe("src.flac", cache_root=tmp_path, language=language, repair=repair, caller=call,
+    t = qwen.transcribe("src.flac", cache_root=tmp_path, language=language, repair=repair, caller=call, flaws=flaws,
                         fallback=call30 if fallback else None, duration=total, speech=speech,
                         voiceprints=NoVoices(), offline=offline)
     return t, asked
@@ -291,10 +291,15 @@ def test_a_long_source_goes_in_windows_cut_at_pauses_and_a_rerun_asks_nothing(tm
     assert again == []
 
 
-def test_a_window_in_the_wrong_script_is_asked_once_more_then_stops(tmp_path, monkeypatch):
+def test_a_window_in_the_wrong_script_is_asked_once_more_then_stops_or_is_kept(tmp_path, monkeypatch):
     latin = lambda lo, hi: {"output": {"sentences": [sentence(0, [(" hello there", 0, 2000)])]}}
-    with pytest.raises(qwen.QwenAsrError, match="twice in a script"):
-        windows_run(tmp_path, monkeypatch, latin, total=100.0, spans=[(0.0, 100.0)])
+    for _ in range(2):  # the rerun asks once more
+        with pytest.raises(wrongscript.WrongScriptError, match="hello there"):
+            windows_run(tmp_path, monkeypatch, latin, total=100.0, spans=[(0.0, 100.0)])
+    assert len(list((tmp_path / QWEN).glob("w-*-retry*.raw.json"))) == 2
+    t, asked = windows_run(tmp_path, monkeypatch, latin, total=100.0, spans=[(0.0, 100.0)],
+                           flaws=wrongscript.Flaws(accept=True))
+    assert asked == [] and {"flawed": [0.0, 100.0], "why": "wrong_script"} in t.log
     answers = iter([latin(0, 0), qs(("はい", 0))])
     t, asked = windows_run(tmp_path / "b", monkeypatch, lambda lo, hi: next(answers), total=100.0, spans=[(0.0, 100.0)])
     assert len(asked) == 2 and {"wrong_script": [0.0, 100.0]} in t.log
@@ -304,6 +309,19 @@ def test_a_window_in_the_wrong_script_is_asked_once_more_then_stops(tmp_path, mo
     t, again = windows_run(tmp_path / "b", monkeypatch, lambda lo, hi: pytest.fail("asked again"), total=100.0,
                            spans=[(0.0, 100.0)])
     assert again == [] and [s.text for turn in t.turns for s in turn.units] == ["はい"]
+
+
+def test_a_long_window_in_the_wrong_script_is_asked_again_in_halves_parted_at_a_pause(tmp_path, monkeypatch):
+    def answer(lo, hi):
+        latin = {"output": {"sentences": [sentence(0, [(" hello there", 0, 2000)])]}}
+        return latin if hi - lo > 200 else qs(("はい", 1000))
+
+    spans = [(0.0, 120.0), (124.0, 280.0)]
+    t, asked = windows_run(tmp_path, monkeypatch, answer, total=280.0, spans=spans)
+    assert asked == [(0.0, 280.0), (0.0, 122.0), (122.0, 280.0)]
+    assert [s.start for turn in t.turns for s in turn.units] == [1.0, 123.0]
+    _, again = windows_run(tmp_path, monkeypatch, answer, total=280.0, spans=[], offline=True)  # the cached cut stands
+    assert again == []
 
 
 # --- repair ---------------------------------------------------------------------------------------------------

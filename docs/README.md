@@ -75,7 +75,7 @@
 | `manual/guide/models.md` | 模型一览与选型：Whisper / 分离器 / 说话人 / 本地 MOSS / 各 LLM 后端使用体验 | 规范 |
 | `manual/guide/model-routing.md` | 模型路由与代理：常用配方、出厂预设、难度档与核心开关、`[api] proxy` | 规范 |
 | `manual/guide/custom-models.md` | 接入自定义模型与端点：`model_catalog.toml` 与 OpenAI/Anthropic 兼容端点的最小闭环 | 规范 |
-| `manual/guide/agent.md` | 用本机 AI 订阅跑：Antigravity / Codex / Claude Code / dsh / CodeBuddy 启用、防自动扣费与清理 | 规范 |
+| `manual/guide/agent.md` | 用本机 AI 订阅跑：Antigravity / Codex / Claude Code / dsh / CodeBuddy / OpenCode 启用、防自动扣费与清理 | 规范 |
 | `manual/guide/tuning.md` | 参数调优参考：字幕长短、停留时间、直接传视频链接与耗时参考 | 规范 |
 | `manual/guide/env.md` | 环境变量与 API Key 详解：`.env` 账户加密、key 池、各家 Key 申请与 `finesub quota` 解冻 | 规范 |
 | `manual/guide/resources.md` | 硬件、磁盘与维护：显卡支持与五档位、搬盘、`config.toml` 配置节总表、升级清理与卸载 | 规范 |
@@ -135,8 +135,8 @@
 | `llm_harness_behavior.md` | LLM 运行时 canonical 总入口，是一页索引：跨主题硬红线，加「触发词 → 主题文件 → 代码入口」表。主题文件平铺在 `llm_harness_behavior/`，由索引页链到，不在这里逐个登记 | 规范 |
 | `llm_harness_routing.md` | 路由 dev 侧：模型事实/池/路由链、thinking 档位换算、模型配置与限流。使用者向见 `manual/guide/model-routing.md`、`manual/reference/routing-and-custom-models.md` | 规范 |
 | `llm_harness_research.md` | 本地检索代理（Exa→Gemma4 grounded→Tavily 降级链）、准备任务（一条对话，按轴收放请求通道；取代了旧的 r1/r2 两轮）、超长素材分块调查 | 规范 |
-| `llm_local_agent.md` | Agent 执行后端唯一入口：五家 one-shot transport 契约、durable task 协议、tier 冻结、会话档位接线（[§12.1 会话形态](llm_local_agent.md#121-会话形态四档已决定什么还差什么接在哪)） | 规范 |
-| `llm_agent_tool_protocol.md` | agent 工具化协议现行规格：工具表与 request id、必读块台账、审计包、五家 driver 接线 | 规范 |
+| `llm_local_agent.md` | Agent 执行后端唯一入口：各家 one-shot transport 契约、durable task 协议、tier 冻结、会话档位接线（[§12.1 会话形态](llm_local_agent.md#121-会话形态四档已决定什么还差什么接在哪)） | 规范 |
+| `llm_agent_tool_protocol.md` | agent 工具化协议现行规格：工具表与 request id、必读块台账、审计包、各家 driver 接线 | 规范 |
 | `experiments/llm_local_agent_experiments.md` | 长驻会话准则与实测：会话复用 A/B、缓存写入门槛成因与复测、Claude Code 反向信号 | 实验记录 |
 | `llm_local_agent_runtime.md` | 执行环境卫生：episode 落点、capsule 是一次性 episode、滚动上限 20 与清理 | 规范 |
 | `llm_local_agent_agy.md` | agy 专属：catalog 行、音频必须容器化、视频分辨率不可调、`read_file` 准入硬门 | 规范 |
@@ -167,7 +167,7 @@
 `$PrivatePaths` 从每次公开快照里剥掉，公开 clone 里没有，**因此不进上面的地图**，公开文档也不点名、
 不链接里面的文件（`test_doc_links.py` 既不扫它们的链接、也不要求它们进地图）。
 
-- `plans/` 放进行中的计划与三份私有台账（外部对照的证据、重构押后项、已结案计划的去处），索引在仓库根的 `AGENTS.local.md`。
+- `plans/` 放进行中的计划与四份私有台账（外部对照的证据、重构押后项、已结案计划的去处、随发版要做的事），索引在仓库根的 `AGENTS.local.md`。
   计划结案时先蒸馏，再删掉，原文从 git 历史取回；只有原文本身还要回查的（例如 owner 原话锚点仍是裁决依据）才挪进
   `archive/`，并在开头写明为什么留、现在该读哪里。
 - `archive/` 是退出日常指导、但原文还有回查价值的旧材料，`reports/` 是调研与实验报告原件。

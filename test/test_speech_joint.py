@@ -14,7 +14,7 @@ import pytest
 
 from finesub.api_keys import ApiKeyEntry
 from finesub.speech import joint
-from finesub.speech.joint import gemini_transcribe, mai2, mosspro, stage
+from finesub.speech.joint import gemini_transcribe, mai2, mosspro, stage, wrongscript
 from finesub.speech.joint.cache import CacheMiss, CallCache
 from finesub.speech.joint.model import UNKNOWN_SPEAKER, Unit, turns_from_units
 from finesub.speech.joint.quota import BEIJING, PACIFIC, KeyLedger, NoKeyConfigured, QuotaExhausted, pick_key, quota_day
@@ -524,8 +524,10 @@ def test_moss_rerun_finds_the_main_calls_among_retries_capped_pieces_and_gaps(so
     keys = entries("a", "b", "c")
     for key, room in zip(keys, (1200, 2500, 2000)):
         ledger.record(key, ROOM - room)
-    script = {(0.0, 1200.0): [moss_answer([(0, 1190, "日本語の訳文です", "S01")]),  # wrong script: retried
-                              moss_answer([(0, 500, "first part", "S01"), (600, 0, "bro ken", "S02")], tokens=16384)],
+    script = {(0.0, 1200.0): [moss_answer([(0, 500, "日本語の訳文です", "S01"), (600, 0, "壊 れ た", "S02")], tokens=16384)],
+              # the wrong script: what it reached is asked again in halves
+              (0.0, 250.0): [moss_answer([(0, 240, "first part", "S01")])],
+              (250.0, 500.0): [moss_answer([(0, 240, "and a half", "S01")])],
               # the output cap at 500 s: the next piece starts there, whole on b
               (500.0, 2800.0): [moss_answer([(0, 300, "second part", "S01"), (700, 2290, "fourth part", "S01")])],
               (800.0, 1200.0): [moss_answer([(100, 150, "third part", "S02")])]}  # the gap, Silero hears speech
@@ -537,12 +539,12 @@ def test_moss_rerun_finds_the_main_calls_among_retries_capped_pieces_and_gaps(so
                                   speech=speech, voiceprints=FakeVoiceprints(available=False), **kw)
 
     t = run(fill_caller(ledger, keys, server, paid=False))
-    assert server.calls == [(0.0, 1200.0, "key-a"), (0.0, 1200.0, "key-c"), (500.0, 2800.0, "key-b"),
-                            (800.0, 1200.0, "key-c")]
-    texts = ["first part", "second part", "third part", "fourth part"]
+    assert [call[:2] for call in server.calls] == [(0.0, 1200.0), (0.0, 250.0), (250.0, 500.0), (500.0, 2800.0),
+                                                   (800.0, 1200.0)]
+    texts = ["first part", "and a half", "second part", "third part", "fourth part"]
     assert [u.text for u in t.units()] == texts
-    keys_log = [["s-0.0-1200.0", "a"], ["s-0.0-1200.0-retry", "c"], ["s-500.0-2800.0", "b"],
-                ["s-800.0-1200.0", "c"]]
+    names = ["s-0.0-1200.0", "h-0.0-250.0", "h-250.0-500.0", "s-500.0-2800.0", "s-800.0-1200.0"]
+    keys_log = [[name, call[2].removeprefix("key-")] for name, call in zip(names, server.calls)]
     assert {"keys": keys_log} in t.log
     # the next day, other room: online and offline alike take every call from the cache and spend nothing
     fresh = KeyLedger("m", "m", BEIJING, state_path=tmp_path / "other-state")
@@ -1080,7 +1082,7 @@ def test_mai2_windows_are_cut_at_silero_pauses(source, tmp_path):
     mp = pytest.MonkeyPatch()
     mp.setattr(CallCache, "fetch", fetch)
     try:
-        t = mai2.transcribe(source, cache_root=tmp_path, language="en", via="openrouter", repair="off", caller=object(),
+        t = mai2.transcribe(source, cache_root=tmp_path, language="en", via="vercel", repair="off", caller=object(),
                             duration=9000.0, speech=mosspro.SpeechSpans(source, [(0.0, 7119.0), (7121.0, 9000.0)]))
     finally:
         mp.undo()
@@ -1100,7 +1102,7 @@ def test_mai2_the_next_window_starts_at_a_pause_the_words_before_break_at(source
     try:
         # pauses at 7120 s (the end), 7035 s (1 s) and 7045 s (0.4 s, after the word ending a sentence at 7044.5 s)
         spans = [(0.0, 7034.5), (7035.5, 7044.8), (7045.2, 7119.0), (7121.0, 9000.0)]
-        t = mai2.transcribe(source, cache_root=tmp_path, language="en", via="openrouter", repair="off", caller=object(),
+        t = mai2.transcribe(source, cache_root=tmp_path, language="en", via="vercel", repair="off", caller=object(),
                             duration=9000.0, speech=mosspro.SpeechSpans(source, spans))
     finally:
         mp.undo()
@@ -1486,15 +1488,128 @@ def test_the_voice_merge_holds_no_model_once_it_is_released(monkeypatch):
     assert models[0]() is None
 
 
-def test_moss_wrong_script_is_asked_once_more_then_stops(source, tmp_path):
-    japanese = moss_answer([(0, 590, "これは日本語の訳文です", "S01")])
-    english = moss_answer([(0, 590, "this is the English transcript", "S01")])
-    t, calls = transcribe_moss(source, tmp_path, {"s-0.0-600.0": japanese, "s-0.0-600.0-retry": english}, 600.0,
-                               language="en")
-    assert calls == ["s-0.0-600.0", "s-0.0-600.0-retry"] and t.units()[0].text.startswith("this")
-    with pytest.raises(mosspro.MossProError):
-        transcribe_moss(source, tmp_path, {"s-0.0-600.0": japanese, "s-0.0-600.0-retry": japanese}, 600.0,
-                        language="en")
+JA, EN = "これは日本語の訳文です", "this is the English transcript"
+
+
+def wrong_moss(source, tmp_path, answers, total, *, cached=(), language="en", **flaws):
+    """A MOSS Pro run over `answers`, of which `cached` were made by earlier runs; the calls it made."""
+    calls = []
+
+    def fetch(self, name, call, *, seconds):
+        assert name in answers, f"unexpected call {name}"
+        if name not in cached:
+            calls.append(name)
+        return answers[name]
+
+    class Planner:  # one piece, the whole source, on no key in particular
+        ledger = type("Ledger", (), {"refund": lambda *a, **k: None})()
+
+        def reserve_piece(self, whole, starts, pauses):
+            return mosspro.Reservation(None, "", mosspro.fill.Piece(0.0, whole, 0, 0.0))
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(CallCache, "fetch", fetch)
+        mp.setattr(CallCache, "names", lambda self: list(cached))
+        try:
+            return mosspro.transcribe(
+                source, cache_root=tmp_path / "cloud", language=language, caller=Planner(), duration=total,
+                speech=mosspro.SpeechSpans(source, [(0.0, total)]), voiceprints=FakeVoiceprints(available=False),
+                flaws=wrongscript.Flaws(**flaws)), calls
+        except wrongscript.WrongScriptError as error:
+            return error, calls
+
+
+def test_a_long_moss_piece_in_the_wrong_script_is_asked_again_in_halves(source, tmp_path):
+    answers = {"s-0.0-600.0": moss_answer([(0, 590, JA, "S01")]),
+               "h-0.0-300.0": moss_answer([(0, 290, EN, "S01")]), "h-300.0-600.0": moss_answer([(5, 290, EN, "S01")])}
+    t, calls = wrong_moss(source, tmp_path, answers, 600.0)
+    assert calls == ["s-0.0-600.0", "h-0.0-300.0", "h-300.0-600.0"]
+    assert [(u.start, u.text, u.speaker) for u in t.units()] == [(0, EN, "h1:S01"), (305, EN, "h2:S01")]
+
+
+def test_a_rerun_asks_each_part_still_wrong_once_more_and_the_right_half_not_at_all(source, tmp_path):
+    answers = {"s-0.0-600.0": moss_answer([(0, 590, JA, "S01")]), "h-0.0-300.0": moss_answer([(0, 290, EN, "S01")]),
+               **{f"h-300.0-600.0{again}": moss_answer([(0, 290, JA, "S01")]) for again in ("", "-retry", "-retry2")},
+               "h-300.0-600.0-retry3": moss_answer([(0, 290, EN, "S01")])}
+    cached = ["s-0.0-600.0", "h-0.0-300.0"]
+    for again in ("", "-retry", "-retry2"):  # each run one request, whatever the runs before it got
+        stopped, calls = wrong_moss(source, tmp_path, answers, 600.0, cached=cached)
+        assert calls == ["h-300.0-600.0" + again] and stopped.retryable is False
+        assert "05:00-10:00" in str(stopped) and JA in str(stopped) and "--accept-flawed" in str(stopped)
+        cached += calls
+    t, calls = wrong_moss(source, tmp_path, answers, 600.0, cached=cached)
+    assert calls == ["h-300.0-600.0-retry3"] and [u.text for u in t.units()] == [EN, EN]
+
+
+def test_a_short_moss_piece_from_before_the_halves_is_asked_a_third_time_or_kept(source, tmp_path):
+    # the reported task: 50 s, both cached answers wrong, every rerun the same error without a request
+    answers = {"s-0.0-50.0": moss_answer([(0, 45, EN, "S01")]), "s-0.0-50.0-retry": moss_answer([(0, 45, "second " + EN, "S01")]),
+               "s-0.0-50.0-retry2": moss_answer([(0, 45, JA, "S01")])}
+    cached = ["s-0.0-50.0", "s-0.0-50.0-retry"]
+    t, calls = wrong_moss(source, tmp_path, answers, 50.0, cached=cached, language="ja")
+    assert calls == ["s-0.0-50.0-retry2"] and [u.text for u in t.units()] == [JA]
+    t, calls = wrong_moss(source, tmp_path, answers, 50.0, cached=cached, language="ja", accept=True)
+    assert calls == [] and [(u.text, u.speaker) for u in t.units()] == [(EN, "S01")]
+    assert {"flawed": [0.0, 50.0], "why": "wrong_script"} in t.log
+
+
+def test_an_old_whole_retry_is_used_when_right_and_not_halved_when_the_flag_is_given(source, tmp_path):
+    whole = {"s-0.0-600.0": moss_answer([(0, 590, JA, "S01")]), "s-0.0-600.0-retry": moss_answer([(0, 590, EN, "S01")])}
+    t, calls = wrong_moss(source, tmp_path, whole, 600.0, cached=list(whole))
+    assert calls == [] and [(u.text, u.speaker) for u in t.units()] == [(EN, "S01")]
+    whole["s-0.0-600.0-retry"] = whole["s-0.0-600.0"]
+    t, calls = wrong_moss(source, tmp_path, whole, 600.0, cached=list(whole), accept=True)
+    assert calls == [] and [u.text for u in t.units()] == [JA]
+
+
+def test_the_flag_from_the_start_retries_once_then_goes_on(source, tmp_path):
+    answers = {"s-0.0-600.0": moss_answer([(0, 590, JA, "S01")]), "h-0.0-300.0": moss_answer([(0, 290, JA, "S01")]),
+               "h-300.0-600.0": moss_answer([(0, 290, EN, "S01")])}
+    t, calls = wrong_moss(source, tmp_path, answers, 600.0, accept=True)
+    assert len(calls) == 3 and [u.text for u in t.units()] == [JA, EN]
+    assert [e for e in t.log if "flawed" in e] == [{"flawed": [0.0, 300.0], "why": "wrong_script"}]
+
+
+def test_a_gap_answered_in_the_wrong_script_is_given_up_whatever_the_flag(source, tmp_path):
+    answers = {"s-0.0-600.0": moss_answer([(0, 100, EN, "S01"), (400, 590, EN, "S01")]),
+               "s-100.0-400.0": moss_answer([(0, 290, JA, "S01")]), "s-100.0-400.0-retry": moss_answer([(0, 290, JA, "S01")])}
+    for accept in (False, True):
+        t, calls = wrong_moss(source, tmp_path, answers, 600.0, cached=list(answers), accept=accept)
+        assert calls == [] and [u.text for u in t.units()] == [EN, EN]
+
+
+def test_the_fallback_engine_fills_only_the_part_still_wrong(source, tmp_path):
+    answers = {"s-0.0-600.0": moss_answer([(0, 590, JA, "S01")]), "h-0.0-300.0": moss_answer([(0, 290, EN, "S01")]),
+               "h-300.0-600.0": moss_answer([(0, 290, JA, "S01")])}
+    heard = []
+
+    def other(text):
+        def fallback(lo, hi):
+            heard.append((lo, hi))
+            return [{"start": lo + 1, "end": hi - 1, "text": text, "speaker": "A"}] if text else []
+        return fallback
+
+    t, _ = wrong_moss(source, tmp_path, answers, 600.0, fallback=other("the other engine"), engine="Scribe")
+    assert heard == [(300.0, 600.0)] and [(u.text, u.speaker) for u in t.units()] == [
+        (EN, "h1:S01"), ("the other engine", "h2:A")]
+    # both engines write the same script: that is what is said there, and nothing is flawed
+    t, _ = wrong_moss(source, tmp_path, answers, 600.0, fallback=other("別の言葉です"), engine="Scribe")
+    assert [u.text for u in t.units()] == [EN, JA] and not any("flawed" in e for e in t.log)
+    # nothing written is no answer: the part is never emptied
+    stopped, _ = wrong_moss(source, tmp_path, answers, 600.0, fallback=other(""), engine="Scribe")
+    assert isinstance(stopped, wrongscript.WrongScriptError)
+    t, _ = wrong_moss(source, tmp_path, answers, 600.0, fallback=other(""), engine="Scribe", accept=True)
+    assert [u.text for u in t.units()] == [EN, JA]
+
+
+def test_a_short_answer_cut_off_by_the_output_cap_is_filled_only_as_far_as_it_went():
+    """The next piece starts where the answer stopped (100 s of a 600 s piece): the fallback hears no more than that."""
+    wrong, heard = [{"start": 0.0, "end": 100.0, "text": JA, "speaker": "S01"}], []
+    log: list[dict] = []
+    wrongscript.settle(wrong, 0.0, 600.0, 100.0, name="s-0.0-600.0", engine="MOSS Pro", language="en",
+                       flaws=wrongscript.Flaws(accept=True, fallback=lambda lo, hi: heard.append((lo, hi)) or []),
+                       ask=lambda name, lo, hi: wrong, cached=(), pauses=lambda: [], log=log)
+    assert heard == [(0.0, 100.0)] and [e["flawed"] for e in log if "flawed" in e] == [[0.0, 100.0]]
 
 
 def test_moss_segments_without_a_speaker_get_a_key(source, tmp_path):
@@ -1562,7 +1677,51 @@ def test_mai2_keeps_the_window_its_cached_answers_were_cut_with(source, tmp_path
     assert [(u.start, u.text) for u in again.units()] == [(u.start, u.text) for u in asked.units()]
 
 
-def test_mai2_long_source_is_windowed_and_stitched(source, tmp_path):
+def test_mai2_changed_to_openrouter_part_way_cuts_only_the_rest_shorter(source, tmp_path):
+    azure = {"phrases": [{"speaker": 0, "words": [{"text": "hi", "offsetMilliseconds": 1000, "durationMilliseconds": 200}]}]}
+    asked = []
+
+    def run(via, answers):
+        def caller(clip, locale):
+            if len(asked) == answers:
+                raise mai2.Mai2Error("HTTP 402", status=402)
+            asked.append(via)
+            return azure
+
+        return mai2.transcribe(source, cache_root=tmp_path, language="en", via=via, repair="off", caller=caller,
+                               duration=14000.0, speech=silent(source))
+
+    with pytest.raises(mai2.Mai2Error):
+        run("vercel", 1)
+    with pytest.raises(mai2.Mai2Error):
+        run("openrouter", 2)
+    first = [[0.0, 7140.0], [7080.0, 10080.0]]
+    # back on Vercel: both routes' answers are read back, and only the rest is asked for
+    assert run("vercel", 3).log == [{"windows": [*first, [10020.0, 14000.0]]}]
+    assert asked == ["vercel", "openrouter", "vercel"]
+    assert run("openrouter", 3).log == [{"windows": [*first, [10020.0, 14000.0]]}]
+
+
+def test_mai2_asks_for_unmasked_words_where_the_route_takes_the_option(tmp_path):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"mp3")
+    assert mai2.azure_definition("ja")["profanityFilterMode"] == "None"
+    assert mai2.openrouter_body(audio, "ja")["provider"]["options"]["azure"]["profanityFilterMode"] == "None"
+    # the gateway answers 400 to an Azure option it does not know
+    assert "profanityFilterMode" not in mai2.vercel_body(audio, "ja")["providerOptions"]["azure"]
+
+
+def test_mai2_openrouter_window_fits_its_request_body(tmp_path):
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(bytes(int(mai2.route_window("openrouter") * 64000 / 8)))  # `extract_upload_mp3`'s 64 kbps
+    assert len(json.dumps(mai2.openrouter_body(audio, "ja"))) < 0.8 * 50 * 2**20
+
+
+@pytest.mark.parametrize("via, windows", [
+    ("vercel", [[0.0, 7140.0], [7080.0, 9000.0]]),
+    ("openrouter", [[0.0, 3000.0], [2940.0, 5940.0], [5880.0, 8880.0], [8820.0, 9000.0]]),
+])
+def test_mai2_long_source_is_windowed_and_stitched(source, tmp_path, via, windows):
     def fetch(self, name, call, *, seconds):
         _, a, b = name.split("-")
         a, b = float(a), float(b)
@@ -1572,13 +1731,13 @@ def test_mai2_long_source_is_windowed_and_stitched(source, tmp_path):
     mp = pytest.MonkeyPatch()
     mp.setattr(CallCache, "fetch", fetch)
     try:
-        t = mai2.transcribe(source, cache_root=tmp_path, language="en", via="openrouter", repair="off", caller=object(),
+        t = mai2.transcribe(source, cache_root=tmp_path, language="en", via=via, repair="off", caller=object(),
                             duration=9000.0, speech=silent(source))
     finally:
         mp.undo()
     texts = [u.text for u in t.units()]
     assert len(texts) == len(set(texts)) and texts == sorted(texts, key=lambda s: int(s[1:]))
-    assert t.log == [{"windows": [[0.0, 7140.0], [7080.0, 9000.0]]}]
+    assert t.log == [{"windows": windows}]
 
 
 def test_mai2_window_failing_is_not_halved_or_cached(source, tmp_path):
@@ -1730,8 +1889,9 @@ def test_mai2_does_not_retry_a_413_or_wait_an_hour(tmp_path):
     for answers in ([FakeResponse(413, text="too large")], [FakeResponse(429, text="later", headers={"Retry-After": "3600"})]):
         caller = mai2.Caller("openrouter", "k", sleep=lambda s: pytest.fail("waited"))
         object.__setattr__(caller, "_once", lambda audio, locale, answers=answers: answers.pop(0))
-        with pytest.raises(mai2.Mai2Error):
+        with pytest.raises(mai2.Mai2Error) as error:
             caller(audio, locale=None)
+        assert (mai2.VERCEL_KEY_ENV in str(error.value)) == (error.value.status == 413)  # another route to take
 
 
 def test_mai2_retries_a_dropped_connection(tmp_path):

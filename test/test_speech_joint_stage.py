@@ -25,6 +25,7 @@ from .support.fakes import WarningCodeRecorder
 PARAMS = seg.split_params_for_length_scale(1.0)
 #: Bound at import, before any fixture swaps it for a stand-in.
 _REAL_SBD_LOADED = sbd.loaded
+_REAL_TRANSCRIBE = joint_stage.transcribe
 
 def unit(start, end, text, speaker="A"):
     return {"start": start, "end": end, "text": text, "speaker": speaker}
@@ -188,7 +189,9 @@ MAI2_WORDS = [
 
 def test_mai2_comes_out_unchanged_across_the_overlap_rules(tmp_path):
     """MAI2's words never overlap, so the per-speaker passes must leave its products as the code before the overlap
-    rules (24cc1c1d) wrote them: the stable lines and both raw SRTs below are that code's output."""
+    rules (24cc1c1d) wrote them: the stable lines and both raw SRTs below are that code's output -- but for the
+    minimum display (`[postprocess] min_display_seconds`), which holds the short last line "Yes." to 0.6 s; the
+    word SRT is left without it."""
     from finesub import stages
     from finesub.speech.postprocessing import stabilization
     from finesub.subtitles.model import parse_srt
@@ -217,7 +220,7 @@ def test_mai2_comes_out_unchanged_across_the_overlap_rules(tmp_path):
         return [(c.start, c.end, c.text) for c in parse_srt(paths.raw_srt.read_text(encoding="utf-8"))]
 
     assert raw(False) == [(0.0, 1.53, "Hello there my friend."), (1.53, 2.42, "Hi how are you?"),
-                          (2.42, 3.5, "Fine, thanks."), (5.0, 6.02, "Good to hear."), (6.02, 6.6, "Yes.")]
+                          (2.42, 3.5, "Fine, thanks."), (5.0, 6.02, "Good to hear."), (6.02, 6.62, "Yes.")]
     assert raw(True) == [
         (0.0, 0.45, "Hello"), (0.45, 0.85, "there"), (0.85, 1.05, "my"), (1.05, 1.53, "friend."), (1.53, 1.75, "Hi"),
         (1.75, 1.9, "how"), (1.9, 1.95, "are"), (1.95, 2.42, "you?"), (2.42, 2.75, "Fine,"), (2.75, 3.5, "thanks."),
@@ -687,7 +690,7 @@ def test_a_cloud_tasks_speaker_ass_shows_two_people_at_once(tmp_path):
         {"id": "2", "start": 2.0, "end": 3.0, "text": "うん", "line_speaker": "S02"},
     ]}), encoding="utf-8")
     write_joint_rows(stable, backend="moss-pro", model="m")
-    _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="ass", empty_cues=False, announce=lambda *a, **k: None)
+    _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="ass", empty_cues=False, announce=lambda *a, **k: None, lanes=False)
     ass = (tmp_path / "x-speakers" / "x-speakers.ass").read_text(encoding="utf-8")
     assert "Style: s1," in ass and "Style: s2," in ass
     assert "Dialogue: 0,0:00:00.00,0:00:10.00,s1," in ass
@@ -1065,6 +1068,33 @@ def test_moss_pro_and_its_line_timing_decode_the_source_once(tmp_path, monkeypat
     assert decodes == [source]
     record = json.loads(out.read_text(encoding="utf-8"))["metadata"][joint_stage.METADATA_KEY]
     assert record.get("clause_bonus") == (L.CLAUSE_BONUS if language == "zh" else None)
+
+
+@pytest.mark.parametrize("backend, module", [("moss-pro", "mosspro"), ("qwen-asr", "qwen")])
+@pytest.mark.parametrize("given", [None, True])
+def test_accept_flawed_reaches_the_engines_that_check_the_script(backend, module, given, cloud_source, tmp_path,
+                                                                 monkeypatch):
+    """From `run_pipeline` down to the engine: the flag the engine reads is the one the user gave."""
+    import importlib
+
+    from finesub.media import ffmpeg
+    from finesub.stages import run_pipeline
+
+    engine = importlib.import_module(f"finesub.speech.joint.{module}")
+    monkeypatch.setattr(joint_stage, "transcribe", _REAL_TRANSCRIBE)
+    monkeypatch.setattr(engine, "Caller", lambda **_: object())
+    seen = []
+
+    def transcribe(source, *, flaws, duration, **_):
+        seen.append(flaws.accept)
+        return Transcript(backend, "m", duration, "segment", turns_from_units([Unit(0.5, 3.0, "hello there.", "S01")]))
+
+    monkeypatch.setattr(engine, "transcribe", transcribe)
+    monkeypatch.setattr(ffmpeg, "decode_pcm16k", lambda src, **_: bytes(8 * 16000 * 2))
+    monkeypatch.setattr(T, "frame_probabilities", lambda pcm, tail=False: np.full(len(pcm) // T.HOP, 0.9, np.float32))
+    run_pipeline(cloud_source[0], output_path=tmp_path / "out" / "talk.srt", stage="aligned", asr=backend,
+                 language="en", asr_aligner="off", accept_flawed=given)
+    assert seen == [bool(given)]
 
 
 def test_mai2_route_is_the_first_configured_vercel_openrouter_azure(monkeypatch):

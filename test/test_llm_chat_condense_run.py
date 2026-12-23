@@ -23,8 +23,8 @@ from finesub.llm.side_tracks.tracks import KIND_CHAT, SideItem, SideTrack, SideT
 from finesub.llm.task_report import render_task_report
 
 FREE = SimpleNamespace(
-    target_id="gemini-free-decision-1", group_id="decisions-default",
-    endpoint=SimpleNamespace(provider_tier="GEMINI_FREE", api_model_id="gemini-decision-1"),
+    target_id="gemini-free-decision-2", group_id="decisions-default",
+    endpoint=SimpleNamespace(provider_tier="GEMINI_FREE", api_model_id="gemini-decision-2"),
     fact=SimpleNamespace(provider_kind="decision_gemini", max_questions=0, max_input_tokens=50_000, tpm=50_000, rpm=200))
 LITE = SimpleNamespace(
     target_id="gemini-free-3_5-flash-lite", group_id="condense-llm-default",
@@ -192,12 +192,12 @@ def test_auto_takes_decisions_when_a_model_is_usable_and_records_it(task):
     saved = json.loads(cc.path_beside(task.stable).read_text(encoding="utf-8"))
     assert saved["route"] == "decisions" and saved["complete"] is True
     assert saved["buckets"][1]["scores"] == [0.9, None, 0.01] and saved["buckets"][1]["kept"] == [0]
-    assert saved["buckets"][0]["model"] == "gemini-decision-1" and saved["buckets"][0]["prompt_version"]
+    assert saved["buckets"][0]["model"] == "gemini-decision-2" and saved["buckets"][0]["prompt_version"]
     shown = cc.condensed(_tracks(BUCKET0, BUCKET1), task.lines, cc.read_record(task.stable))
     assert _kept_texts(shown) == ["マイクラやる？", "マイクラ楽しみ", "スパチャ"]
     assert recorder.notes == ["chat-condense-free-tier"]
     first = recorder.progress_lines[0]
-    assert first[:2] == (0, 2) and "gemini-decision-1" in first[2] and "分钟" in first[2]
+    assert first[:2] == (0, 2) and "gemini-decision-2" in first[2] and "分钟" in first[2]
     assert recorder.progress_lines[-1][:2] == (2, 2)
 
 
@@ -220,6 +220,14 @@ def test_decisions_asked_with_no_usable_model_stops_before_anything(task):
 def test_another_decisions_model_is_noted_as_uncalibrated(task):
     with reporting.reporting_to(Recorder()) as recorder:
         _run(task, _tracks(BUCKET0), Client(targets=(LUNA,), answered_by=LUNA))
+    assert recorder.notes == ["chat-condense-uncalibrated"]
+
+
+def test_a_gemini_decisions_model_the_bar_was_not_fitted_on_is_noted_as_uncalibrated(task):
+    first = SimpleNamespace(**{**vars(FREE), "endpoint": SimpleNamespace(provider_tier="GEMINI_PAID",
+                                                                          api_model_id="gemini-decision-1")})
+    with reporting.reporting_to(Recorder()) as recorder:
+        _run(task, _tracks(BUCKET0), Client(targets=(first,), answered_by=first))
     assert recorder.notes == ["chat-condense-uncalibrated"]
 
 
@@ -340,7 +348,7 @@ def test_decisions_calls_are_their_own_phase_in_the_token_books(task):
     assert [r["kind"] for r in records] == ["chat_condense_response", "chat_condense_call_error"]
     report = render_task_report(records, task_id="t")
     assert "- chat condense (1 calls" in report
-    assert "| GEMINI_FREE | gemini-decision-1 | 1 |" in report
+    assert "| GEMINI_FREE | gemini-decision-2 | 1 |" in report
 
 
 def test_a_dry_run_shows_the_literal_match_and_the_first_request_and_writes_nothing(task, tmp_path):

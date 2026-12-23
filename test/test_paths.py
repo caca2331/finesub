@@ -433,6 +433,8 @@ def test_cleanup_names_the_same_artifacts_the_pipeline_derives() -> None:
         # it sits beside, so it is cleaned while -diar.json is kept.
         evidence_path(paths.diar_json),
         Path(paths.raw_srt),
+        # Its ASS: rendered again from the SRT. The final SRT's is the user's, like the SRT.
+        Path(paths.raw_srt).with_suffix(".ass"),
         Path(paths.translated_srt),
         Path(paths.metadata_json),
         Path(paths.final_srt),

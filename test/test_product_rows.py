@@ -9,6 +9,7 @@ import json
 from finesub.speech.diarization import judgments as jd
 from finesub.llm.prompt_constants import Thresholds
 from finesub.speech.diarization import product as pr
+from finesub.speech.diarization.labels import SegmentSpeaker
 
 from .test_speaker_judge_shape import shaping
 from .support.speaker_judge import FakeClient, run, speaker
@@ -179,7 +180,7 @@ def test_the_per_speaker_export_writes_the_product_lines(tmp_path):
 
     stable = heard_stable(tmp_path)
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False,
-                              announce=lambda *args, **kwargs: None)
+                              announce=lambda *args, **kwargs: None, lanes=False)
     track = (tmp_path / "clip-speakers" / "clip-speakers-s1.srt").read_text(encoding="utf-8")
     assert "00:00:07,000 --> 00:00:08,000\n2\n" in track and "ほんと" in track and "そう line 4" not in track, \
         "row 2's second half and the inserted line on raw track 1 (s1); the filled row 4 stays on raw 0 (s2)"
@@ -282,7 +283,7 @@ def test_a_second_half_or_an_inserted_line_on_a_new_label_gets_its_own_track(tmp
         "丁's line is deferred; raw 2 and 3 read as the spk column shows them"
     assert _speaker_cells(stable)(["2b"]) == "s3<s2", "raw 2 is the third track to appear, raw 0 the second"
     _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False,
-                              announce=lambda *args, **kwargs: None)
+                              announce=lambda *args, **kwargs: None, lanes=False)
     written = sorted(path.name for path in (tmp_path / "clip-speakers").glob("*.srt"))
     assert written == [f"clip-speakers-s{n}.srt" for n in range(1, 5)]
 
@@ -299,3 +300,31 @@ def test_the_knowledge_harvest_marks_the_lines_the_judge_heard():
     plain, heard = (build_knowledge_update_messages(refined=False, task_summary="t", window_packs="p", heard=flag)[0]
                     ["content"] for flag in (False, True))
     assert HEARD_MARK not in plain and HEARD_MARK in heard
+
+
+def test_the_track_numbers_put_the_small_tracks_after_the_main_ones():
+    """Track 7 speaks first but only 3 s of 400 (small): it is numbered after the two main tracks, each group by
+    first appearance; track 9, small and last to speak, last of all."""
+    rows = [{"id": "0", "start": 0.0, "end": 3.0, "speaker": speaker(7)}]
+    rows += [{"id": str(n), "start": 10.0 * n, "end": 10.0 * n + 5, "speaker": speaker(n % 2 + 4)}
+             for n in range(1, 80)]
+    rows.append({"id": "x", "start": 900.0, "end": 901.0, "speaker": speaker(9)})
+    layer = pr.Product(tuple(pr.Line(row, row["id"], pr.WHOLE) for row in rows))
+    assert layer.track_labels() == {5: "s1", 4: "s2", 7: "s3", 9: "s4"}
+
+
+def test_a_broken_time_counts_as_no_talk_in_the_numbering():
+    rows = [{"id": "0", "start": 0.0, "end": None, "speaker": speaker(3)},
+            *[{"id": str(n), "start": 10.0 * n, "end": 10.0 * n + 5, "speaker": speaker(1)} for n in range(1, 10)]]
+    layer = pr.Product(tuple(pr.Line(row, row["id"], pr.WHOLE) for row in rows))
+    assert layer.track_labels() == {1: "s1", 3: "s2"}
+
+
+def test_a_track_only_on_the_acoustic_side_comes_after_the_small_ones():
+    """The judge moved track 8's only line onto track 4: 8 is now only `<`'s right, after small track 7."""
+    rows = [{"id": "0", "start": 0.0, "end": 2.0, "speaker": speaker(8)},
+            {"id": "1", "start": 5.0, "end": 8.0, "speaker": speaker(7)}]
+    rows += [{"id": str(n), "start": 10.0 * n, "end": 10.0 * n + 5, "speaker": speaker(4)} for n in range(2, 80)]
+    lines = tuple(pr.Line(row, row["id"], pr.WHOLE) for row in rows)
+    judged = {"0": SegmentSpeaker.from_dict(speaker(4))}
+    assert pr.Product(lines, judged).track_labels() == {4: "s1", 7: "s2", 8: "s3"}

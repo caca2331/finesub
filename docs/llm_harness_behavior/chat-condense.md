@@ -47,7 +47,7 @@
 - **`auto` 选路次序**：`RoleClient.decision_targets()`（`src/finesub/llm/client.py::RoleClient.decision_targets`）有可用行 → `decisions`；否则 `RoleClient.condense_targets()` 有可用行（策略放行、agent CLI 就绪且额度未尽、API 有未日锁 key）→ `llm`；否则 → `literal`。显式指定 `decisions` 或 `llm` 而无可用行时，开工前直接报 `ChatCondenseError`。
 - **Decisions 路（`decisions`）**：
   - 每桶发一次（大桶拆分见下文），共享输入为标准 + 桶前 `TRANSCRIPT_BEFORE` 至下一桶结束的转写（`-stable.json` 按任务选定拆行的 `start.1f|text`），每条非 SC 弹幕一道是非题（`c<整轨编号>`）；判据存于 `chat_condense_decisions_v1.toml`（Gemini 放题内 `criteria`，OpenAI / System One 拼在题干后；`src/finesub/llm/provider_transports.py::decision_body`）。
-  - 概率钳至 `[PROBABILITY_FLOOR, PROBABILITY_CEILING]` 后排序（同分沿用 `tie_order`）、去近似重复（`alike >= ALIKE_LIMIT`），按 `DECISIONS_LADDER` 阶梯线保留（`ladder_count`，无保底无上限；阈值来源与核对读数见 [`../experiments/llm-harness-calibrations.md#弹幕浓缩阈值冻结与通用-llm-试跑`](../experiments/llm-harness-calibrations.md#弹幕浓缩阈值冻结与通用-llm-试跑)）。串行逐桶提问。
+  - 按概率排序，不钳位（同分沿用 `tie_order`）、去近似重复（`alike >= ALIKE_LIMIT`），按 `DECISIONS_LADDER` 阶梯线保留（`ladder_count`，无保底无上限；阈值来源与核对读数见 [`../experiments/llm-harness-calibrations.md#弹幕浓缩阈值冻结与通用-llm-试跑`](../experiments/llm-harness-calibrations.md#弹幕浓缩阈值冻结与通用-llm-试跑)）。串行逐桶提问。
 - **通用 LLM 路（`llm`）**：
   - 每桶经 `RoleClient.complete` 调任务组 `CHAT_CONDENSE_LLM`（`src/finesub/llm/routing/model_routes.py::CHAT_CONDENSE_LLM`；API 与本地 agent 统一入口，模型组照常回退）。单任务内 system 逐字不变（`chat_condense_llm_v1.toml`，内含示例以满足前缀缓存门槛）；user 为桶内非 SC 弹幕（同文标 `×n`）+ 同 Decisions 的转写。
   - 回复按 `LISTING_ROW` 逐行解析（`parse_listing`）：非法行或非本桶编号丢弃并计入 `chat_condense_response.bad_lines`，同编号取首次；`NONE` 表全不留。
@@ -92,7 +92,7 @@
 ### 提示、进度与记账
 
 - 首选行为 Gemini 免费档时，提示 `chat-condense-free-tier`（数据可能用于改进产品）。
-- Decisions 路首选行或实际答题行非 `DECISION_GEMINI_KIND` 时提示 `chat-condense-uncalibrated`，整次至多一次（门槛线按 Gemini 标定）。
+- Decisions 路首选行或实际答题行的模型不是 `CALIBRATED_MODEL`（`gemini-decision-2`，门槛线就按它标定）时提示 `chat-condense-uncalibrated`，整次至多一次；第一代 `gemini-decision-1` 也算没标定。
 - 进度挂在 `translated-srt` 阶段下报「桶弹幕」，附路线与模型（Decisions 另按首选行 `tpm`/`rpm` 估分钟数，`_estimate_minutes`）。
 - 每次调用记 `chat_condense_response`（失败记 `chat_condense_call_error`），在 `task-report.md` 三本 token 账中单列 `chat condense` 阶段（见 [`outputs-and-artifacts.md#元数据与任务报告`](outputs-and-artifacts.md#元数据与任务报告)）。
 

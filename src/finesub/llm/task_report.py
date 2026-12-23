@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections import Counter
 from pathlib import Path
 import json
+import re
 from typing import Any, Mapping, Sequence
 
 from finesub import jsonl
+from finesub.reporting import format_clock
 from finesub_bootstrap.fsops import write_atomic
 from .exchange_metadata import AGENT_SESSION_USAGE_FILENAME, is_session_response_record
 from .knowledge.base import TASK_ARTIFACT_FILENAME
@@ -190,6 +192,43 @@ def _speaker_judge_line(payload: Mapping[str, Any]) -> str:
     return _bullet(text)
 
 
+def _flawed_key(kind: str, payload: Mapping[str, Any]) -> str:
+    if kind == "correction_window_flawed":
+        return str(payload.get("chunk_id"))
+    chunk = re.search(r"-(c\d+)-attempt", str(payload.get("session") or ""))
+    return f"prepare:{payload.get('chunk') or (chunk.group(1) if chunk else '')}"
+
+
+def _flawed_section(records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """What went through broken under `--accept-flawed`, by window or preparation chunk; a later good answer takes
+    its line off."""
+
+    flawed: dict[str, str] = {}
+    for record in records:
+        kind, payload = str(record.get("kind", "")), record.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        if kind in ("correction_window_flawed", "research_flawed"):
+            flawed[_flawed_key(kind, payload)] = _flawed_line(kind, payload)
+        elif kind == "correction_window_response" and payload.get("validation_ok"):
+            flawed.pop(str(payload.get("chunk_id")), None)
+        elif kind in ("prepare_task_request", "prepare_task_response") and not payload.get("parse_error"):
+            flawed.pop(_flawed_key(kind, payload), None)
+    return ["", "## Accepted With Flaws", *flawed.values()] if flawed else []
+
+
+def _flawed_line(kind: str, payload: Mapping[str, Any]) -> str:
+    """One thing accepted broken under `--accept-flawed`."""
+
+    reasons = ", ".join(str(reason) for reason in payload.get("reasons") or ())
+    if kind == "research_flawed":
+        what = f"Preparation task{' ' + str(payload['chunk']) if payload.get('chunk') else ''}"
+        return _bullet(f"{what}: {reasons}")
+    return _bullet(f"Window {payload.get('chunk_id')} ({format_clock(float(payload.get('start') or 0))}-"
+                   f"{format_clock(float(payload.get('end') or 0))}): {reasons}; {len(payload.get('uncorrected') or ())} of "
+                   f"{payload.get('sources')} source lines show the recognised text")
+
+
 def render_task_report(
     records: list[dict[str, Any]],
     *,
@@ -327,7 +366,7 @@ def render_task_report(
                         f"{postprocess.get('segment_count', 0)} segments, "
                         f"overlaps {postprocess.get('overlaps_fixed', 0)}, "
                         f"duration {postprocess.get('duration_extended', 0)}, "
-                        f"flash {postprocess.get('flash_extended', 0)}, "
+                        f"flash {postprocess.get('flash_extended', 0)}, min display {postprocess.get('min_display_extended', 0)}, "
                         f"punctuation {postprocess.get('punctuation_replacements', 0)}, "
                         f"trimmed {postprocess.get('trimmed_lines', 0)}"
                     )
@@ -503,7 +542,7 @@ def render_task_report(
     lines.extend(["", "## Token Estimate Calibration"])
     lines.extend(_calibration_lines(calibration_samples))
 
-    lines.extend(["", "## Fallbacks And Warnings"])
+    lines.extend([*_flawed_section(records), "", "## Fallbacks And Warnings"])
     if fallback_lines:
         lines.append("- Fallback occurred during this task.")
         lines.extend(fallback_lines)

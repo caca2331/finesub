@@ -89,6 +89,7 @@ _PIPELINE_FILES: tuple[str, ...] = (
     "test_pipeline_reporting_boundary.py",
     "test_pre_push.py",
     "test_publish_filter.py",
+    "test_quality_compare_gate.py",
     "test_reporting.py",
     "test_resource_budget_pipeline.py",
     "test_resource_profiles.py",
@@ -122,6 +123,7 @@ _PIPELINE_FILES: tuple[str, ...] = (
 _ASR_FILES: tuple[str, ...] = (
     "test_asr_backend_contract.py",
     "test_speech_joint.py",
+    "test_speech_joint_fallback.py",
     "test_speech_joint_fill.py",
     "test_speech_joint_cuts.py",
     "test_speech_joint_stage.py",
@@ -134,6 +136,8 @@ _ASR_FILES: tuple[str, ...] = (
     "test_speech_joint_scribe.py",
     "test_speech_joint_scribe_keys.py",
     "test_speech_joint_langfix.py",
+    "test_speech_joint_mask_fill.py",
+    "test_speech_joint_masks.py",
     "test_speech_joint_qwen.py",
     "test_speech_joint_whisper_align.py",
     "test_vad_stage_guards.py",
@@ -196,6 +200,8 @@ _ASR_FILES: tuple[str, ...] = (
     "test_segment_split.py",
     "test_option_defaults.py",
     "test_srt_rendering.py",
+    "test_subtitles_ass.py",
+    "test_subtitles_speaker_styles.py",
     "test_subtitle_time_order.py",
     "test_subtitle_compliance.py",
     "test_line_groups.py",
@@ -865,6 +871,43 @@ class _Recorder:
 
     def joined(self) -> str:
         return "\n".join(item.text for item in self.warnings)
+
+
+@pytest.fixture
+def text_only_model(tmp_path, monkeypatch):
+    """A user's config.toml that pins every task to one model that reads text only."""
+    from finesub import config as app_config
+    from finesub.llm.routing.model_routes import default_model_routes
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[llm.preferred_targets]\ndefault = "local-codex-gpt-6_2-sol"\n', encoding="utf-8")
+    monkeypatch.setenv("FINESUB_CONFIG_FILE", str(config_path))
+    app_config.clear_config_cache()
+    default_model_routes.cache_clear()
+    yield
+    app_config.clear_config_cache()
+    default_model_routes.cache_clear()
+
+
+@pytest.fixture
+def codex_without_login(tmp_path, monkeypatch):
+    """A user's config.toml that pins every task to Astra, on a machine whose FineSub never logged into Codex."""
+    from finesub import config as app_config
+    from finesub.llm.agent import codex_login, local_agent
+    from finesub.llm.routing import capabilities
+    from finesub.llm.routing.model_routes import default_model_routes
+
+    config_path = tmp_path / "config.toml"
+    config_path.write_text('[llm.preferred_targets]\ndefault = "local-codex-gpt-6_3-astra"\n', encoding="utf-8")
+    monkeypatch.setenv("FINESUB_CONFIG_FILE", str(config_path))
+    monkeypatch.setattr(local_agent.CodexLocalAgentDriver, "media_login_command",
+                        lambda self: codex_login.login_command())
+    monkeypatch.setattr(capabilities, "_MEDIA_LOGIN_DONE", set())
+    app_config.clear_config_cache()
+    default_model_routes.cache_clear()
+    yield
+    app_config.clear_config_cache()
+    default_model_routes.cache_clear()
 
 
 @pytest.fixture

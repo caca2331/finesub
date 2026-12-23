@@ -19,12 +19,12 @@ correction itself discards are.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Callable, Collection, Iterable, List, Mapping, Sequence
 
 from .chunking import Seam, SubtitleSegment, SubtitleWindow, turn_seams
-from .output_protocol import TRANSLATED_MAX_MERGED_SOURCES, TranslatedCsvSegment
-from .prompt_constants import Thresholds
+from .output_protocol import TranslatedCsvSegment
+from .prompt_constants import BASE, Thresholds
 from finesub.speech.diarization.judgments import ACT_DROP, ACT_JOIN, ACT_MAY, ShapeActs
 from finesub.speech.diarization.labels import SegmentSpeaker, different_speakers
 from finesub.speech.diarization.product import FIRST, INSERTED, WHOLE, Line, Product
@@ -42,6 +42,10 @@ class Grouping:
     dropped: tuple[str, ...] = ()
     #: (id, why) for each join the script did not apply: `speaker`, `seconds`, `rows` or `window`
     refused: tuple[tuple[str, str], ...] = ()
+    #: first id of a grouped line whose speaker pass 1 heard carrying on from the grouped line before it -> that line's
+    #: last id, however long the two are together (`seams` reads `MAY` only within the absolute threshold). None across
+    #: a window's first core line.
+    carries_on: Mapping[str, str] = field(default_factory=dict)
 
     def members(self) -> dict[str, tuple[str, ...]]:
         """Each grouped line's original ids, by its first id."""
@@ -136,6 +140,7 @@ def group_lines(
         groups.append([segment.id])
 
     seams: dict[str, Seam] = {}
+    carries_on: dict[str, str] = {}
     for index, group in enumerate(groups):
         first = group[0]
         if index == 0:
@@ -145,16 +150,16 @@ def group_lines(
         # a window's first core line still follows the overlap carried into it: a change there stays one
         if different(before[-1], first):
             seams[first] = Seam.CHANGE
-        elif first not in breaks and (acts.get(first) == ACT_MAY or first in long_join) and \
-                by_id[group[-1]].end - by_id[before[0]].start <= thresholds.absolute_seconds:
-            seams[first] = Seam.MAY
-        else:
-            seams[first] = Seam.NONE
+            continue
+        if first not in breaks and (acts.get(first) == ACT_MAY or first in long_join):
+            carries_on[first] = before[-1]
+        within = by_id[group[-1]].end - by_id[before[0]].start <= thresholds.absolute_seconds
+        seams[first] = Seam.MAY if first in carries_on and within else Seam.NONE
     # a change told apart (同时, 换回) on the grouped lines pass 2 reads, the dropped ones gone
     told = turn_seams([replace(by_id[group[0]], end=line_groups.run_end([by_id[m] for m in group]), seam=seams[group[0]])
                        for group in groups])
     seams = {line.id: line.seam for line in told}
-    return Grouping(tuple(tuple(group) for group in groups), seams, tuple(dropped), tuple(refused))
+    return Grouping(tuple(tuple(group) for group in groups), seams, tuple(dropped), tuple(refused), carries_on)
 
 
 def _refusal(
@@ -173,10 +178,8 @@ def _refusal(
         return "speaker"
     if segment.end - by_id[group[0]].start > thresholds.hard_seconds:
         return "seconds"
-    rows = len(group) + 1
-    # the merge source cap: two lines, or three when the middle one is a lone filler
-    sandwich = rows == 3 and len(by_id[group[1]].text.strip()) <= thresholds.filler_max_chars
-    if rows > TRANSLATED_MAX_MERGED_SOURCES and not sandwich:
+    # the merge source cap, in original lines: the single pass's (`fused_max_sources`)
+    if len(group) + 1 > thresholds.fused_max_sources:
         return "rows"
     return None
 
@@ -296,7 +299,7 @@ def expand_sources(rendered: Sequence[TranslatedCsvSegment], grouping: Grouping)
 
 def over_cap(rendered: Sequence[TranslatedCsvSegment], grouping: Grouping) -> List[List[str]]:
     """The original lines of each of pass 2's rows that merges more of them than the soft source cap
-    (`TRANSLATED_MAX_MERGED_SOURCES`): the validator warns by the grouped lines it was shown."""
+    (`fused_max_sources`, counted in original lines): the validator warns by the grouped lines it was shown."""
 
     return [list(row.source_ids) for row in expand_sources(rendered, grouping)
-            if len(row.source_ids) > TRANSLATED_MAX_MERGED_SOURCES]
+            if len(row.source_ids) > BASE["fused_max_sources"]]

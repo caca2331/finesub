@@ -108,6 +108,35 @@ def test_a_provider_keyed_from_the_environment_needs_no_login(codex, capsys) -> 
     assert codex.calls == []
 
 
+@pytest.mark.parametrize("login, config, waits", [
+    ("no home", "", True),
+    ("logged out", "", True),
+    ("logged in", "", False),
+    ("no answer", "", False),  # unknown is not "no": the call finds out
+    ("no home", 'model_provider = "corp"\n[model_providers.corp]\nbase_url = "https://corp.example/v1"\n'
+                'env_key = "CORP_KEY"\n', False),
+    ("no home", "not toml [", False),
+])
+def test_media_waits_for_a_login_only_when_codex_says_there_is_none(codex, monkeypatch, login, config, waits) -> None:
+    (codex.user_home / "config.toml").write_text(config, encoding="utf-8")
+    if login != "no home":
+        paths.resolve_codex_login_home().mkdir(parents=True)
+    codex.answers["status"] = 0 if login == "logged in" else 1
+    if login == "no answer":
+        monkeypatch.setattr(codex_login, "status", lambda *a: codex_login.LoginStatus(False, "timed out", answered=False))
+    driver = local_agent.CodexLocalAgentDriver(local_agent.CodexDriverConfig(harness_home=True))
+    driver._resolved_command = ("codex",)
+    monkeypatch.setattr(driver, "probe", lambda: SimpleNamespace(available=True, no_user_config=True))
+
+    assert driver.media_login_command() == (codex_login.login_command() if waits else "")
+
+
+def test_a_missing_codex_is_not_reported_as_a_missing_login(codex, monkeypatch) -> None:
+    driver = local_agent.CodexLocalAgentDriver()
+    monkeypatch.setattr(driver, "probe", lambda: SimpleNamespace(available=False, no_user_config=False))
+    assert driver.media_login_command() == ""
+
+
 def test_no_data_root_means_no_login_home(codex, monkeypatch, capsys) -> None:
     monkeypatch.setattr(paths, "resolve_codex_login_home", lambda: None)
 

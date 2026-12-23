@@ -43,7 +43,7 @@ def test_shipped_decision_rows_are_found_by_tier_not_by_model_id():
     rows = {e.fact_id: e for e in load_model_catalog()}
     assert rows["openai-decision-gpt-6-luna"].provider_kind == "decision_openai"
     assert rows["openai-decision-gpt-6-luna"].max_questions == 400
-    assert rows["gemini-free-decision-1"].supports_native_search is False
+    assert rows["gemini-free-decision-2"].supports_native_search is False
     assert catalog_by_api_model_id()["gpt-6-luna"].fact_id == "local-codex-gpt-6-luna"
 
 
@@ -62,7 +62,7 @@ def test_a_decision_row_is_checked(tmp_path, body, message):
 def test_presets_bind_the_decisions_group_except_the_agy_ones():
     routes = load_model_routes()
     assert {p for p in routes.presets if routes.binds(p, CHAT_CONDENSE_DECISIONS)} == {"default", "agy-hybrid", "fast"}
-    assert _decision_group(routes, "default")[0] == "gemini-free-decision-1"
+    assert _decision_group(routes, "default")[0] == "gemini-free-decision-2"
     with pytest.raises(ModelRouteConfigError):  # no fallback to the default preset's binding
         routes.resolve_binding("agy", CHAT_CONDENSE_DECISIONS, "quality")
 
@@ -71,7 +71,7 @@ def test_only_a_pin_that_names_the_decisions_group_moves_it():
     try:
         install_runtime_preferred({"default": "gemini-free-3_5-flash-lite"})
         routes = load_model_routes()
-        assert _decision_group(routes, "default")[0] == "gemini-free-decision-1"
+        assert _decision_group(routes, "default")[0] == "gemini-free-decision-2"
         install_runtime_preferred({CHAT_CONDENSE_DECISIONS: "typesafe-jev-1_14"})
         routes = load_model_routes(user_config={"preset": "agy"})
         assert _decision_group(routes, "agy") == ("typesafe-jev-1_14",)  # bound where the preset leaves it out
@@ -83,7 +83,7 @@ def test_decision_and_generative_models_do_not_mix():
     with pytest.raises(ModelRouteConfigError, match="not decision models"):
         load_model_routes(user_config={"preferred_targets": {CHAT_CONDENSE_DECISIONS: "gemini-free-3_8-flash"}})
     with pytest.raises(ModelRouteConfigError, match="holds decision models"):
-        load_model_routes(user_config={"preferred_targets": {"research": "gemini-free-decision-1"}})
+        load_model_routes(user_config={"preferred_targets": {"research": "gemini-free-decision-2"}})
 
 
 def _client(routes, tmp_path=None) -> RoleClient:
@@ -104,14 +104,14 @@ def test_decide_walks_the_group_on_a_quota_error(monkeypatch, tmp_path):
 
     def fake(call, **kwargs):
         seen.append(kwargs)
-        if kwargs["model"] == "gemini-decision-1" and kwargs["provider_tier"] == "GEMINI_FREE":
+        if kwargs["model"] == "gemini-decision-2" and kwargs["provider_tier"] == "GEMINI_FREE":
             raise RuntimeError('HTTP 429 RESOURCE_EXHAUSTED {"quotaId": "GenerateRequestsPerDayPerProjectPerModel"}')
         return {"decision": pt.DecisionAnswers({"c1": 0.7}, 12), "usage": {"input_tokens": 12}}
 
     monkeypatch.setattr(llm_runtime, "decide_call", fake)
     monkeypatch.setattr("finesub.llm.routing.model_router.provider_enabled", lambda *a, **k: True)
     result = _client(routes, tmp_path).decide(CALL, estimated_input_tokens=10)
-    assert result.probabilities == {"c1": 0.7} and result.fact_id == "gemini-paid-decision-1"
+    assert result.probabilities == {"c1": 0.7} and result.fact_id == "gemini-paid-decision-2"
     assert [k["provider_tier"] for k in seen] == ["GEMINI_FREE", "GEMINI_PAID"]
     assert seen[0]["kind"] == "decision_gemini" and seen[0]["key_env"] == "GEMINI_FREE"
     outcomes = [c.get("outcome") for c in result.route_decision["candidates"]]
@@ -132,9 +132,9 @@ def test_decision_targets_are_the_rows_with_a_key_not_locked_for_the_day(monkeyp
     monkeypatch.setattr("finesub.llm.routing.model_router.provider_enabled", lambda *a, **k: True)
     _keys(monkeypatch, {"GEMINI_FREE": ["k0"], "GEMINI_PAID": ["k1", "k2"], "FINESUB_KEY_TYPESAFE": ["k3"]})
     client = _client(routes, tmp_path)
-    client.rate_limiter.mark_daily_exhausted(ModelEndpoint("GEMINI_FREE", "gemini-decision-1"), key_id="k0")
-    client.rate_limiter.mark_daily_exhausted(ModelEndpoint("GEMINI_PAID", "gemini-decision-1"), key_id="k1")
-    assert [c.target_id for c in client.decision_targets()] == ["gemini-paid-decision-1", "typesafe-jev-1_14"]
+    client.rate_limiter.mark_daily_exhausted(ModelEndpoint("GEMINI_FREE", "gemini-decision-2"), key_id="k0")
+    client.rate_limiter.mark_daily_exhausted(ModelEndpoint("GEMINI_PAID", "gemini-decision-2"), key_id="k1")
+    assert [c.target_id for c in client.decision_targets()] == ["gemini-paid-decision-2", "typesafe-jev-1_14"]
 
 
 def test_decide_skips_the_rows_without_a_key_and_raises_the_real_error(monkeypatch, tmp_path):
@@ -157,18 +157,18 @@ def test_decide_and_decision_targets_take_a_recorded_model_group(monkeypatch, tm
     monkeypatch.setattr("finesub.llm.routing.model_router.provider_enabled", lambda *a, **k: True)
     client = _client(routes, tmp_path)
     group = "decisions-default"
-    assert [c.target_id for c in client.decision_targets(group=group)] == ["gemini-free-decision-1"]
+    assert [c.target_id for c in client.decision_targets(group=group)] == ["gemini-free-decision-2"]
     assert client.decision_targets(group="no-such-group") == []
     # a single model named on the command line when the task began, not named on resume
-    assert [c.target_id for c in client.decision_targets(group="target:gemini-free-decision-1")] == [
-        "gemini-free-decision-1"]
+    assert [c.target_id for c in client.decision_targets(group="target:gemini-free-decision-2")] == [
+        "gemini-free-decision-2"]
     assert client.decision_targets(group="target:no-such-target") == []
     # nor need the shipped preset bind it: a user's own default preset may leave the condensation unbound
     default = routes.presets["default"]
     bare = dataclasses.replace(default, bindings={k: v for k, v in default.bindings.items()
                                                   if k[0] not in CONDENSE_TASK_GROUPS})
     unbound = _client(dataclasses.replace(routes, presets={**routes.presets, "default": bare}), tmp_path)
-    assert [c.target_id for c in unbound.decision_targets(group=group)] == ["gemini-free-decision-1"]
+    assert [c.target_id for c in unbound.decision_targets(group=group)] == ["gemini-free-decision-2"]
 
 
 def test_decide_call_runs_through_the_key_loop(monkeypatch):
@@ -190,7 +190,7 @@ def test_decide_call_runs_through_the_key_loop(monkeypatch):
     assert sent[0]["url"] == "https://api.typesafe.ai/v1/systemone" and sent[0]["api_key"] == "sk-1"
     assert [a["return_code"] for a in got["_harness_api_attempts"]] == ["200"]
     gemini = llm_runtime.decide_call(CALL, kind=pt.DECISION_GEMINI, provider_tier="GEMINI_FREE",
-                                     model="gemini-decision-1", retries=0)
+                                     model="gemini-decision-2", retries=0)
     assert gemini["decision"].input_tokens == 7
     assert sent[1]["url"] == "https://generativelanguage.googleapis.com/v1beta/decisions"
 
@@ -220,7 +220,7 @@ def test_only_a_pin_that_names_the_llm_group_moves_it():
     finally:
         install_runtime_preferred(None)
     with pytest.raises(ModelRouteConfigError, match="holds decision models"):
-        load_model_routes(user_config={"preferred_targets": {CHAT_CONDENSE_LLM: "gemini-free-decision-1"}})
+        load_model_routes(user_config={"preferred_targets": {CHAT_CONDENSE_LLM: "gemini-free-decision-2"}})
 
 
 def test_condense_targets_are_the_rows_with_a_key_not_locked_for_the_day(monkeypatch, tmp_path):

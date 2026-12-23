@@ -46,7 +46,7 @@ from .routing.config import (
 )
 from .routing.capabilities import endpoint_supports
 from .routing.execution_policy import agent_reasoning_effort, normalized_tier
-from .routing.model_catalog import DECISION_GEMINI_KIND, dispatched_thinking
+from .routing.model_catalog import DECISION_GEMINI_KIND, Capability, dispatched_thinking
 from .routing.model_routes import (
     CHAT_CONDENSE_DECISIONS, CHAT_CONDENSE_LLM, CONVERSATIONAL_BACKEND, DECISIONS_BACKEND,
 )
@@ -111,6 +111,9 @@ class LLMCallResult:
     api_attempts: List[Mapping[str, Any]] = field(default_factory=list)
     execution_attempts: List[Mapping[str, Any]] = field(default_factory=list)
     target_id: str = ""
+    #: The answering model's tier in the catalog (`ModelCatalogEntry.effective_capability`: one the row does not
+    #: state reads as high); None: no catalog row.
+    capability: Capability | None = None
     backend: str = "gemini_rest"
     #: The `max_tokens` this call actually asked for -- the answering
     #: candidate's own ceiling once callers stopped rationing it (2026-09-04).
@@ -415,7 +418,7 @@ def _agent_knowledge_binding(call_kwargs: Mapping[str, Any]) -> Dict[str, Any] |
 #: Usage sources whose ``input_tokens`` leaves the cache out, so the prompt is
 #: input + cache read (+ cache write). Claude Code follows Anthropic's split
 #: (a cold call reported 3.6k input beside 11-17k cache read,
-#: docs/experiments/llm_local_agent_experiments.md §3); agy reports its cache read beside
+#: docs/experiments/llm_local_agent_experiments.md §3); OpenCode splits the same way; agy reports its cache read beside
 #: an input that excludes it (its own per-request ledger, §3.8). Everyone else
 #: counts the cache inside ``input_tokens``: Codex (OpenAI's shape) and
 #: CodeBuddy, whose input is exactly cache write + cache read (§3.8). The
@@ -427,6 +430,7 @@ _INPUT_EXCLUDES_CACHE = frozenset(
         "claude_code_message_events",
         "agy_result_event",
         "agy_step_events",
+        "opencode_step_events",
     }
 )
 
@@ -1383,6 +1387,8 @@ def attach_file_to_messages(
         file_block["agy_prepared"] = True
     if file_ref.speech_spans:
         file_block["speech_spans"] = [list(span) for span in file_ref.speech_spans]
+    if file_ref.source_video:
+        file_block["source_video"] = {"path": file_ref.source_video[0], "start_seconds": file_ref.source_video[1]}
     if file_ref.mime_type.startswith("video/"):
         # mm-high clips: low sample rate and low media resolution keep the
         # billed frame tokens at the planned 71 tok/frame x 0.25 fps.
@@ -3800,10 +3806,10 @@ class RoleClient:
                         capability_tier=tier,
                         variant=candidate_variant,
                         thinking_level=agent_thinking,
-                        thinking_budget=0,
                         api_attempts=list(accumulated_api_attempts),
                         execution_attempts=all_execution_attempts,
                         target_id=candidate.target_id,
+                        capability=candidate.fact.effective_capability if candidate.fact else None,
                         backend=endpoint.backend,
                         # 0: an agent call sends no `max_tokens` at all, so a
                         # number here would invent a request never made.
@@ -3927,16 +3933,16 @@ class RoleClient:
                     capability_tier=tier,
                     variant=candidate_variant,
                     api_key_label=api_key_label,
-                    # What was actually sent, i.e. after the fact's thinking
-                    # mapping. Identical to the abstract knob for every
-                    # identity-mapped model; a model that remaps (or declares
-                    # ``false``) would otherwise be misreported in artifacts.
+                    # What was actually sent, i.e. after the fact's thinking mapping:
+                    # a model that remaps the abstract knob (or declares ``false``)
+                    # would otherwise be misreported in artifacts.
                     thinking_level=mapped_thinking or "",
                     thinking_budget=int(mapped_budget or 0),
                     requested_output_tokens=int(request_max_tokens),
                     api_attempts=all_api_attempts,
                     execution_attempts=all_execution_attempts,
                     target_id=candidate.target_id,
+                    capability=candidate.fact.effective_capability if candidate.fact else None,
                     backend=endpoint.backend,
                     route_decision=route_decision,
                 )
@@ -3951,12 +3957,12 @@ class RoleClient:
                     )
                 last_exc = exc
                 never_connected = unconnected.note(api_host, exc)
-                if endpoint.backend == "gemini_rest" and candidate_ref is not None and not never_connected:
-                    # The cached Files API object may be the thing that failed
-                    # (they expire after 48h), and we cannot tell that apart
-                    # from an ordinary provider error. Dropping it costs one
-                    # re-upload; keeping a dead handle costs every later call.
-                    # A request that never connected says nothing about it.
+                if (
+                    endpoint.backend == "gemini_rest" and candidate_ref is not None
+                    and not never_connected and not isinstance(exc, api_keys.ProviderUnavailableError)
+                ):
+                    # A provider error may mean the file expired (48h).
+                    # A skipped or unconnected request tells us nothing about it.
                     self._forget_uploaded_media_ref(
                         candidate_ref, provider_tier=endpoint.provider_tier
                     )

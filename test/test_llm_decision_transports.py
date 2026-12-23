@@ -12,8 +12,8 @@ CALL = pt.DecisionCall(shared="input", questions=(("c1", "Q one"), ("c7", "Q sev
 
 
 def test_gemini_body_puts_the_criteria_in_each_questions_field():
-    body = pt.decision_body(pt.DECISION_GEMINI, "gemini-decision-1", CALL)
-    assert body == {"model": "gemini-decision-1", "input": "input", "questions": {
+    body = pt.decision_body(pt.DECISION_GEMINI, "gemini-decision-2", CALL)
+    assert body == {"model": "gemini-decision-2", "input": "input", "questions": {
         "c1": {"type": "noul", "criteria": {"true_description": "it helps", "false_description": "it does not"},
                "instructions": "Q one"},
         "c7": {"type": "noul", "criteria": {"true_description": "it helps", "false_description": "it does not"},
@@ -86,7 +86,7 @@ def test_decide_posts_to_the_dialects_url_and_raises_on_errors(monkeypatch):
     ok = httpx.Response(200, json={"answers": {"c1": {"noul": 0.3}}, "usage": {"total_input_tokens": 5}})
     monkeypatch.setattr(pt, "llm_http_client", lambda *a, **k: _Client(ok, seen))
     url = "https://generativelanguage.googleapis.com/v1beta/decisions"
-    got = pt.decide(kind=pt.DECISION_GEMINI, url=url, api_key="k", model="gemini-decision-1", call=CALL)
+    got = pt.decide(kind=pt.DECISION_GEMINI, url=url, api_key="k", model="gemini-decision-2", call=CALL)
     assert got.probabilities == {"c1": 0.3} and seen[0][0] == url
     bad = httpx.Response(429, text="slow down", request=httpx.Request("POST", "https://x"))
     monkeypatch.setattr(pt, "llm_http_client", lambda *a, **k: _Client(bad, seen))

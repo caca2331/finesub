@@ -21,6 +21,7 @@ from finesub.llm.prompts import ContextPack
 from finesub.llm.routing.config import LLMRole, role_config_for
 from finesub.llm.routing.profiles import parse_profile_id
 from finesub.llm.stages.proofread import run as proofread_run
+from finesub.llm.stages.proofread.marks import MergeRules
 from finesub.llm.stages.proofread.prompt import Line, Window, proofread_prompt
 from finesub.llm.stages.speaker_judge import run as judge_run
 from finesub.llm.stages.speaker_judge.prompt import Candidate, rows_of
@@ -229,10 +230,13 @@ class ProofreadSessionAdapter:
         if window is None:
             raise ValueError(f"校对的输入里没有窗 {chunk_id!r}；有：{', '.join(w.chunk_id for w in windows)}")
         lines = [Line(**line) for line in dump["lines"]]
+        params = (dump.get("merge_rules") or {}).get(chunk_id)
+        rules = MergeRules.from_params(params) if params else None
         system, user = proofread_prompt(window, lines, title=dump["title"],
                                         context_pack=ContextPack.from_dict(dump["context_pack"]).with_source_order(
                                             dump["source_order"]),
-                                        style=dump["style"], kb_terms=(dump.get("kb_terms") or {}).get(chunk_id, ""))
+                                        style=dump["style"], kb_terms=(dump.get("kb_terms") or {}).get(chunk_id, ""),
+                                        limits=rules.limits if rules else None)
         out_dir = Path(out_dir).expanduser().resolve()
         system_path, user_path = _write_prompts(out_dir, system, user)
         if dry_run:
@@ -245,7 +249,7 @@ class ProofreadSessionAdapter:
         session = proofread_run._Session(client, task_profile, out_dir, str(dump.get("task_id") or ""),
                                          retries=proofread_run._retries(None))
         successes, failures = _sample(out_dir, n=n, max_attempts=max_attempts,
-                                      ask=lambda: proofread_run._ask(session, window, system, user, ""),  # no sidecar, so no digest
+                                      ask=lambda: proofread_run._ask(session, window, system, user, "", rules),  # no sidecar, so no digest
                                       usage=lambda: session.usage, stopped=proofread_run.ProofreadStopped)
         summary = _write_summary(out_dir, self.name, label, note, successes, failures, temperature, dry_run=False)
         return ThreePassReplayResult(out_dir, system_path, user_path, successes, failures, summary)

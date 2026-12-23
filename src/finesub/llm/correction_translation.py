@@ -20,6 +20,7 @@ import time
 from typing import Any, Callable, ContextManager, Dict, Mapping, Sequence
 
 from finesub import jsonl
+from finesub.speech.diarization.judgments import judgeable
 from finesub.run_metadata import (
     metadata_path_for_output,
     stage_record,
@@ -81,12 +82,14 @@ from .routing.profiles import (
 from .routing.capabilities import (
     CapabilityUnavailableError,
     correction_planning_limits,
+    refuse_unmet_capabilities,
     validate_profile_capabilities,
 )
 from .side_tracks import condense as chat_condense, tracks as side_tracks
 from .prompts import ContextPack
 from .side_tracks.tracks import SideTracks
 from .prompt_constants import Thresholds
+from .filler_tier import TIERS as FILLER_TIERS, task_filler_tier
 from .length_tier import task_length_scale
 from .prompt_artifacts import build_prompt_artifacts, write_prompt_artifacts
 from .research import (
@@ -96,6 +99,7 @@ from .research import (
     research_reuse_key,
     research_side_tracks_hash,
     run_research_stage,
+    warn_flawed_kept,
 )
 from finesub.subtitles.postprocess import (
     SUPPORTED_POSTPROCESS_PROFILES,
@@ -109,6 +113,7 @@ from .stages.correction import (
 )
 from .stages.plan import FastDecision, decide_fast_mode, fast_context_pack
 from .stages import three_pass
+from .stages.speaker_judge.task import refuse_judge_without_login
 from .stages.task_graph import (
     TaskGraph,
     grant_for_run,
@@ -139,6 +144,7 @@ def _load_reusable_research_context(
     context_path: Path,
     *,
     expected_planning: Mapping[str, Any],
+    accept_flawed: bool = False,
 ) -> ContextPack | None:
     """Load a committed research context when it is still the right one (L3).
 
@@ -153,6 +159,8 @@ def _load_reusable_research_context(
     Corrupt or incompatible files are not a recoverable checkpoint; they are
     copied aside before the caller overwrites them. A pack whose notes carry no
     source ranges counts as incompatible: it can only be injected half-empty.
+
+    One marked ``flawed`` (`research._prepared`) stands only while the run accepts such results.
     """
 
     try:
@@ -177,6 +185,8 @@ def _load_reusable_research_context(
                 impact="重跑 research",
             )
             return None
+        if saved.get("flawed") and not accept_flawed:
+            return None
         if saved_planning.get("side_tracks_hash", "") != expected_planning.get("side_tracks_hash", ""):
             # Audit-only (`research.RESEARCH_REUSE_AUDIT_ONLY`): the notes stand, the windows read the tracks.
             current_reporter().warning(
@@ -186,7 +196,10 @@ def _load_reusable_research_context(
                 action=f"要准备任务读现在的旁轨，删掉 {context_path.name} 和它的分块文件"
                        f"（{context_path.stem}-cNN{context_path.suffix}）再续跑",
             )
-        return load_research_context(context_path)
+        pack = load_research_context(context_path)
+        if saved.get("flawed"):
+            warn_flawed_kept("背景资料")
+        return pack
     except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
         backup = backup_unrecoverable_json(context_path)
         current_reporter().warning(
@@ -413,7 +426,8 @@ def _apply_auto_style(
             f"--style auto 本次没有选中风格：{choice.reason}",
             impact="本次只注入出厂默认风格",
         )
-    if artifact_dir:
+    # Not a choice the task made where its preparation failed (`--accept-flawed`): a later run may still pick.
+    if artifact_dir and not (structural and _context_flawed(context_path)):
         append_task_artifact(
             artifact_dir, kind="style_selection", task_id=task_id, payload=choice.to_dict()
         )
@@ -461,20 +475,32 @@ def _settle_style(
     return selection, False
 
 
-def _with_length_scale(request: CorrectionRequest, choice: Any, selection: StyleSelection | None, *,
-                       knowledge_root: str | Path) -> Any:
-    """The task's choice of passes with its length ratio, settled once its style is (`length_tier`): the
-    recorded one when resuming, else resolved from the injected style's tier and the rest. ``selection`` None:
-    a fast window picks the style itself, whose tier does not take part."""
+def _with_style_tiers(request: CorrectionRequest, choice: Any, selection: StyleSelection | None, *,
+                      knowledge_root: str | Path) -> Any:
+    """The task's choice of passes with its length ratio and filler tier, settled once its style is
+    (`length_tier`, `filler_tier`): the recorded ones when resuming, else resolved from the injected style's tiers
+    and the rest. ``selection`` None: a fast window picks the style itself, whose tiers do not take part. A
+    correct-only task has no filler tier: its rules are fixed."""
 
-    scale = task_length_scale(
-        request.split_length_scale, choice.length_scale, knowledge_root=knowledge_root,
-        names=None if selection is None else selection.names + selection.tier_names,
-        rev=None if selection is None else selection.rev,
-    )
-    if choice.length_scale is not None:
+    names = None if selection is None else selection.names + selection.tier_names
+    rev = None if selection is None else selection.rev
+    scale = task_length_scale(request.split_length_scale, choice.length_scale, knowledge_root=knowledge_root,
+                              names=names, rev=rev)
+    if choice.length_scale is None:
+        choice = replace(choice, length_scale=scale.value, length_source=scale.source)
+    if choice.correct_only:
+        if request.filler_tier is not None:
+            current_reporter().warning(
+                "filler-tier-correct-only",
+                f"--filler-tier {request.filler_tier} 对只纠错的任务（中文源）不起作用",
+                impact="语气词照只纠错任务的固定规则取舍",
+            )
         return choice
-    return replace(choice, length_scale=scale.value, length_source=scale.source)
+    tier = task_filler_tier(request.filler_tier, choice.filler_tier, knowledge_root=knowledge_root,
+                            names=names, rev=rev)
+    if choice.filler_tier is not None:
+        return choice
+    return replace(choice, filler_tier=tier.value, filler_source=tier.source)
 
 
 def _record_named_style(
@@ -578,6 +604,13 @@ def _renderable_style_rev(
         except StyleSelectionError:
             continue
     return False, None
+
+
+def _context_flawed(context_path: Path) -> bool:
+    try:
+        return bool(json.loads(context_path.read_text(encoding="utf-8")).get("flawed"))
+    except (OSError, ValueError):
+        return False
 
 
 def _recorded_style_choice(
@@ -859,25 +892,52 @@ def _research_context_path(request: CorrectionRequest, artifact_dir: Path) -> Pa
     )
 
 
+def has_finished_output(out: Path, artifact_dir: Path, *, resume: bool, final: bool) -> bool:
+    """Whether an earlier run already produced the task's output, so that no window runs again (stages skip
+    on existence). ``final``: the task goes on to the final SRT, not only the translated one. False while pass 3
+    is owed: an earlier pass 3 that did not finish (failed, or stopped half way through a rerun) left pass 2's
+    subtitles in the output, and a resumed run goes through the windows again (replayed from the ledger) to
+    ask the windows pass 3 has no answer for."""
+
+    if resume and _proofread_owed(artifact_dir):
+        return False
+    return out.with_name(f"{out.stem}-translated.srt").exists() or (final and out.exists())
+
+
+def refuse_unservable(profile: TranslationProfile, out: Path, artifact_dir: Path, *, resume: bool,
+                      final: bool, speaker_judge: str = "off") -> None:
+    """Refuse a task that still has windows to run and no bound model able to serve its switches (a text-only
+    model under `--llm-media audio`, the default), or whose media, the hearing speaker judge's included, waits for
+    a Codex login. For the front ends, before they transcribe: `_run_task` asks again, but only once the
+    transcript exists."""
+
+    if has_finished_output(out, artifact_dir, resume=resume, final=final):
+        return
+    try:
+        refuse_unmet_capabilities(profile)
+        # A judge folded into the windows makes no call of its own: what those hear was just asked.
+        if speaker_judge == "audio" and not three_pass.judges_in_windows(
+                profile, speaker_judge, three_pass.recorded_choice(artifact_dir) if resume else None):
+            refuse_judge_without_login(speaker_judge, profile.difficulty)
+    except CapabilityUnavailableError as exc:
+        raise CorrectionRequestError(str(exc)) from exc
+
+
 def _finished_output(
     request: CorrectionRequest, out: Path, *, artifact_dir: Path, task_id: str
 ) -> Path | None:
-    """The task's output when an earlier run already produced it (stages skip
-    on existence), finishing the postprocess tail on the way; None when the
-    windows still have to run -- or pass 3 does: an earlier pass 3 that did
-    not finish (failed, or stopped half way through a rerun) left pass 2's
-    subtitles in the output, and a resumed run goes through the windows again
-    (replayed from the ledger) to ask the windows pass 3 has no answer for."""
+    """The task's output when an earlier run already produced it
+    (`has_finished_output`), finishing the postprocess tail on the way; None
+    when the windows, or pass 3, still have to run."""
 
-    if request.resume and _proofread_owed(artifact_dir):
+    final = request.postprocess_profile is not None
+    if not has_finished_output(out, artifact_dir, resume=request.resume, final=final):
         return None
     translated = out.with_name(f"{out.stem}-translated.srt")
-    if request.postprocess_profile is None:
-        return translated if translated.exists() else None
+    if not final:
+        return translated
     if out.exists():
         return out
-    if not translated.exists():
-        return None
     # The pad bound is the duration recognition recorded, not a probe: by
     # now the source may be gone (a URL input whose download was cleaned up).
     from finesub.speech.postprocessing.stabilization import recorded_audio_end
@@ -903,6 +963,29 @@ def _finished_output(
         },
     )
     return out
+
+
+def final_cue_speakers(out: Path) -> list[str | None] | None:
+    """Each cue of the final SRT `out`'s main speaker, as its `-annotated.csv` row's `spk` cell shows it
+    (`labels.cell_lead`): the rows that are cues, one per cue (`subtitle_rows_on_disk`). None when no row has a
+    speaker or the CSV is missing; when the rows do not match the cues, as many cells as there are rows (the
+    caller writes the ASS without colours and says so)."""
+    from .output_protocol import split_annotated_row, subtitle_rows_on_disk
+    from finesub.speech.diarization.labels import cell_lead
+    from finesub.subtitles.model import parse_srt
+
+    annotated = out.with_name(f"{out.stem}-annotated.csv")
+    try:
+        every = [split_annotated_row(line) for line in annotated.read_text(encoding="utf-8").splitlines()
+                 if line.strip() and not line.startswith("#")]
+        cues = len(parse_srt(out.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        return None
+    rows = subtitle_rows_on_disk(every, cues)
+    if rows is None:
+        return [None] * len(every)
+    leads = [cell_lead(row.spk) if row is not None else None for row in rows]
+    return leads if any(leads) else None
 
 
 def _finished_keys(stable_json: Path, out: Path, translated: Path) -> list[str | None] | None:
@@ -1058,14 +1141,20 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         # shape the fast planner chose before the first model call.
         try:
             validate_profile_capabilities(profile, test_profile=request.test_profile)
+            if not (request.test_profile or choice.single_judged) and judgeable(rows):
+                refuse_judge_without_login(request.speaker_judge, profile.difficulty)
         except CapabilityUnavailableError as exc:
             raise CorrectionRequestError(str(exc)) from exc
     if request.on_plan is not None:
         previewed_styles = _previewed_style_names(style_selection, style_catalog)
         previewed_scale = task_length_scale(request.split_length_scale, choice.length_scale, knowledge_root=root,
                                             names=previewed_styles, rev=style_selection.rev)
+        previewed_tier = None if choice.correct_only else task_filler_tier(
+            request.filler_tier, choice.filler_tier, knowledge_root=root, names=previewed_styles,
+            rev=style_selection.rev)
         artifacts = build_prompt_artifacts(
             length_scale=previewed_scale,
+            filler_tier=previewed_tier,
             style_names=previewed_styles,
             style_catalog=offered_catalog.render(),
             extra_style=request.extra_style,
@@ -1087,12 +1176,15 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         )
         artifacts.update(_chat_condense_preview(request, given_tracks), fast_decision=fast_decision.to_metadata())
         artifacts["correction_mode"] = _previewed_mode(
-            replace(choice, length_scale=previewed_scale.value, length_source=previewed_scale.source), shape,
+            replace(choice, length_scale=previewed_scale.value, length_source=previewed_scale.source,
+                    filler_tier=previewed_tier.value if previewed_tier else None,
+                    filler_source=previewed_tier.source if previewed_tier else ""), shape,
             grouped=grouped, cell_grouped=cell_grouped,
         )
         if (request.speaker_judge != "off" or shape is not None) and not choice.single_judged:
             artifacts.update(_preview_judge(request, fast_decision, token_counter, knowledge_root=root if reads else None,
-                                            shape=shape, side_tracks=tracks))
+                                            shape=shape, side_tracks=tracks, length_scale=previewed_scale.value,
+                                            filler_tier=previewed_tier.value if previewed_tier else None))
         request.on_plan(artifacts)
     if request.mode == "plan":
         return outcome
@@ -1128,7 +1220,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         context_pack = None
         if context_path.exists():
             context_pack = _load_reusable_research_context(
-                context_path,
+                context_path, accept_flawed=bool(request.accept_flawed),
                 expected_planning=planning_metadata(
                     profile,
                     stable_json=request.stable_json,
@@ -1162,6 +1254,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
                 collect_task_feedback=feedback,
                 resume=request.resume,
                 max_window_subtitle_tokens=request.max_window_subtitle_tokens, side_tracks=tracks,
+                accept_flawed=bool(request.accept_flawed),
                 runner_kwargs={
                     **({"style_catalog": offered_catalog, "extra_style": request.extra_style} if offered_catalog else {}),
                     # The judge's cast candidates: asked only when it will run (owner 2026-10-09).
@@ -1189,7 +1282,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         root, style_selection.names, task_id=task_id, rev=style_selection.rev
     )
     # Before the plan file: a task with windows and no recorded choice reads as one from before three passes.
-    choice = _with_length_scale(request, choice, None if window_picks else style_selection, knowledge_root=root)
+    choice = _with_style_tiers(request, choice, None if window_picks else style_selection, knowledge_root=root)
     three_pass.record_choice(artifact_dir, choice)
     # Resolved once and shared: a second resolution would find the plan file
     # this one wrote and read it as reused.
@@ -1218,7 +1311,7 @@ def _run_task(request: CorrectionRequest, artifact_dir: Path | None, language: s
         audio_path=request.audio_path, video_path=request.video_path,
         test_profile=request.test_profile,
         max_retries_per_window=request.max_retries_per_window,
-        max_replacements_per_window=request.max_replacements_per_window,
+        max_replacements_per_window=request.max_replacements_per_window, accept_flawed=request.accept_flawed,
         parallel_window_limit=request.parallel_windows,
         postprocess_profile=request.postprocess_profile,
         extra_style=request.extra_style,
@@ -1264,18 +1357,19 @@ def _previewed_mode(choice: Any, shape: str | None, *, grouped: bool, cell_group
 
 def _judge_and_group(request: CorrectionRequest, plan: Any, context_pack: Any, *, choice: Any, shape: str | None,
                      artifact_dir: Path, task_id: str, knowledge_root: Any, title: str) -> tuple[Any, Any]:
-    """Before the windows: the task's length ratio (its ``choice``'s) written into every window, the judge --
+    """Before the windows: the task's length ratio and filler tier (its ``choice``'s) written into every window, the judge --
     three passes' pass 1, else the judge whose verdicts the windows' 换人 reads; none for a single-judged task,
     whose windows are the judge and read the acoustic labels -- and, with three passes, pass 2's windows and the
     grouping that maps them back, its checks on pass 1's joins at the task's ratio. The task's choice (its ratio
     included) and what pass 1 left go into the `correction_mode` artifact.
 
-    The plan's windows were planned before the task's style was known, so this is where they get the ratio
-    (a new plan, a resumed one rebuilt from its saved bounds, a fast task's window alike); the windows derived
-    from them later (product lines, pass 2's groups, halves) carry it on."""
+    The plan's windows were planned before the task's style was known, so this is where they get the ratio and
+    the tier (a new plan, a resumed one rebuilt from its saved bounds, a fast task's window alike); the windows
+    derived from them later (product lines, pass 2's groups, halves) carry them on."""
 
     thresholds = Thresholds.at(choice.length_scale)
-    plan = replace(plan, windows=[replace(window, length_scale=choice.length_scale) for window in plan.windows])
+    plan = replace(plan, windows=[replace(window, length_scale=choice.length_scale, filler_tier=choice.filler_tier)
+                                  for window in plan.windows])
 
     single_judged = choice.single_judged
     # A pass 3 still owed means every window was delivered: judging again now could only regroup them.
@@ -1307,7 +1401,7 @@ def _replayable(request: CorrectionRequest, plan: Any, artifact_dir: Path) -> An
     from .stages.correction.context import ResumeLedger
 
     ledger = ResumeLedger(enabled=request.resume, path=artifact_dir / WINDOW_CACHE_FILENAME,
-                          task_fingerprint=plan.task_fingerprint)
+                          task_fingerprint=plan.task_fingerprint, accept_flawed=bool(request.accept_flawed))
     if ledger.enabled and (plan.reused or plan.fast):
         ledger.load()
     return ledger.leaf_is_replayable
@@ -1626,9 +1720,11 @@ def _chat_condense_preview(request: CorrectionRequest, tracks: SideTracks | None
 
 def _preview_judge(request: CorrectionRequest, fast_decision: FastDecision, counter: Any, *,
                    knowledge_root: Any, shape: str | None = None,
-                   side_tracks: SideTracks | None = None) -> Dict[str, Any]:
+                   side_tracks: SideTracks | None = None, length_scale: float | None = None,
+                   filler_tier: str | None = None) -> Dict[str, Any]:
     """The dry run's judge prompts. Its windows nest in the plan this dry run computes itself, never
-    written to the plan file -- a later real run must not take a dry run's plan as its own."""
+    written to the plan file -- a later real run must not take a dry run's plan as its own. They carry the
+    previewed ratio and tier, as a real run's windows do once the style is settled (`_judge_and_group`)."""
 
     from .chunking import load_segments_from_stable_json, plan_correction_windows
     from .stages.speaker_judge.task import preview_task
@@ -1643,6 +1739,7 @@ def _preview_judge(request: CorrectionRequest, fast_decision: FastDecision, coun
             profile=request.profile, max_window_subtitle_tokens=request.max_window_subtitle_tokens,
             limits=correction_planning_limits(request.profile), side_tracks=side_tracks,
         )
+    windows = [replace(window, length_scale=length_scale, filler_tier=filler_tier) for window in windows]
     out = Path(request.output_path) if request.output_path else None
     return preview_task(request, windows, knowledge_root=knowledge_root, fallback_title=_judge_title(request, out),
                         counter=counter, shape=shape)
@@ -1778,6 +1875,30 @@ def _task_glossaries(knowledge_root: str | Path | None, notes: str, context_path
             picks = []
     glossaries = tuple(glossary_store.load_selection(knowledge_root, picks)) if picks else ()
     return GlossaryPick(glossaries, language or "") if glossaries else None
+
+
+def _add_tier_options(parser: argparse.ArgumentParser) -> None:
+    """The task's two style tiers given on the command line: the length ratio and the filler tier."""
+
+    parser.add_argument(
+        "--split-length-scale",
+        type=float,
+        default=None,
+        help="How long a merged subtitle may get: scales the merge thresholds the correction prompt states and "
+             "its validation holds to (0.6-1.6; below 1 = shorter). Default: the style's length tier "
+             "([字幕长度] 偏短 0.8 / 标准 1.0 / 偏长 1.25), then [segmentation] length_scale in config.toml, then "
+             "1.0. A resumed task keeps the ratio it recorded.",
+    )
+    parser.add_argument(
+        "--filler-tier",
+        choices=FILLER_TIERS,
+        default=None,
+        help="Which whole lines of filler and backchannel the correction drops: 保留 keeps every backchannel and "
+             "drops only pure filler, 标准 also drops backchannels that carry nothing, 精简 drops whole-line "
+             "backchannels and interjections. Default: the style's [语气词], then [llm] filler_tier in "
+             "config.toml, then 标准. A resumed task keeps the tier it recorded; a correct-only task (Chinese "
+             "source) keeps its own fixed rules.",
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -2029,15 +2150,7 @@ def parse_args() -> argparse.Namespace:
              "three-pass split, so it needs a correction cell with a grouped prompt set: refused at "
              "efficiency, except on a resume the judge was recorded for. Off by default.",
     )
-    parser.add_argument(
-        "--split-length-scale",
-        type=float,
-        default=None,
-        help="How long a merged subtitle may get: scales the merge thresholds the correction prompt states and "
-             "its validation holds to (0.6-1.6; below 1 = shorter). Default: the style's length tier "
-             "([字幕长度] 偏短 0.8 / 标准 1.0 / 偏长 1.25), then [segmentation] length_scale in config.toml, then "
-             "1.0. A resumed task keeps the ratio it recorded.",
-    )
+    _add_tier_options(parser)
     parser.add_argument(
         "--max-retries-per-window",
         type=int,
@@ -2059,6 +2172,17 @@ def parse_args() -> argparse.Namespace:
             "whose repair chain is spent is handed to a fresh session -- "
             "repair context dropped, an agent starts a new conversation, a "
             "stateless endpoint throws blind."
+        ),
+    )
+    parser.add_argument(
+        "--accept-flawed",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Go on past what the retries could not put right instead of stopping: a window that still fails "
+            "validation, or that the content filter blocks, keeps its rows that pass and shows the source text for "
+            "the rest; a preparation task that fails leaves no background notes (default: off; config [run] "
+            "accept_flawed). A run most of whose windows fail stops anyway."
         ),
     )
     parser.add_argument(
@@ -2188,9 +2312,11 @@ def _main() -> int:
         "parallel_windows": switches.parallel_windows,
         "max_retries_per_window": args.max_retries_per_window,
         "max_replacements_per_window": args.max_replacements_per_window,
+        "accept_flawed": args.accept_flawed,
         "postprocess_profile": args.postprocess_profile,
         "speaker_judge": args.speaker_judge,
         "split_length_scale": args.split_length_scale,
+        "filler_tier": args.filler_tier,
         "proofread": args.proofread,
         "inline_proofread": args.proofread_inline,
         "resume": args.resume,

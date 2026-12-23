@@ -1,9 +1,9 @@
 # 纠错窗口输入输出契约与合并门槛
 
-- **职责**：纠错窗口请求回合与回填形态、输入块与 `turn`/`同时`/`换回` 接缝语义、各变体输出 CSV 布局（`basicA`/`capableC`/`grouped`/`tracked`）、幻觉与 `<void>` 语义，以及按任务长度比例缩放的合并门槛。
+- **职责**：纠错窗口请求回合与回填形态、输入块与 `turn`/`同时`/`换回` 接缝语义、各变体输出 CSV 布局（`basicA`/`capableC`/`grouped`/`tracked`）、幻觉与 `<void>` 语义，按任务长度比例缩放的合并门槛，以及语气词档位。
 - **改这里时还要看**：本地校验、补丁修复与拼接见 [`validation-retry-and-merge.md`](validation-retry-and-merge.md)，`request_channel` 与 `batched`/`agentic` 准入见 [`switches-and-task-graph.md`](switches-and-task-graph.md#任务图与执行策略)，`correction-mode.json` 锁存与窗口哈希见 [`resume-and-invalidation.md`](resume-and-invalidation.md)，模板正文见 [`../llm_prompts.md`](../llm_prompts.md)。
-- **主代码入口**：`src/finesub/llm/stages/correction/request_turn.py::run_window_request_turn`、`src/finesub/llm/chunking.py::turn_seams`、`src/finesub/llm/prompt_constants.py::Thresholds`、`src/finesub/llm/length_tier.py::task_length_scale`。
-- **关键搜索词**：`RequestTurnProduct` `REQUEST_TURN_FORMAT_RETRIES` `kb_tools=style` `Seam` `turn` `同时` `换回` `<preceding_context>` `user_requests` `neutralize_closing_tags` `<decisions>` `<void>` `weighted_char_count` `<next_advice>` `<task_update_feedback>` `--split-length-scale` `SubtitleWindow.length_scale` `style-length-tier-window-pick`
+- **主代码入口**：`src/finesub/llm/stages/correction/request_turn.py::run_window_request_turn`、`src/finesub/llm/chunking.py::turn_seams`、`src/finesub/llm/prompt_constants.py::Thresholds`、`src/finesub/llm/length_tier.py::task_length_scale`、`src/finesub/llm/filler_tier.py::task_filler_tier`。
+- **关键搜索词**：`RequestTurnProduct` `REQUEST_TURN_FORMAT_RETRIES` `kb_tools=style` `Seam` `turn` `同时` `换回` `<preceding_context>` `user_requests` `neutralize_closing_tags` `<decisions>` `<void>` `weighted_char_count` `<next_advice>` `<task_update_feedback>` `--split-length-scale` `SubtitleWindow.length_scale` `--filler-tier` `SubtitleWindow.filler_tier` `style-length-tier-window-pick`
 - **待瘦身**：本文超过 20 KiB（子文件目标 5–15 KiB）。改本文时，顺手把改到的那几节按[写文档的规矩](../README.md#写文档的规矩)「开发文档以提升 agent 的工作效率为目标」一条瘦身（代码看得见的换成 `src/` 指针，读数挪进 `experiments/`）；整份降到 15 KiB 以下后删掉这一行。
 
 ## 纠错窗口调用形态
@@ -57,8 +57,8 @@
 
 | 变体 | 列数与表头 | 核心约束与差异 |
 | --- | --- | --- |
-| `basicA` | 7 列：`type\|position\|start\|corrected_text\|translation\|conf\|note` | 1:1 对单源，仅允许接回词中切断的两源；`start` 仅校验存在与数值，最终时间轴仍按源回填；不随任务长度比例缩放（`follows_length_scale=False`） |
-| `capableC` / `capableC-grouped` | 6 列：`type\|position\|corrected_text\|translation\|conf\|note` | 无 `#` 推理注释（owner 2026-10-23，模型偶发输出时 validator 仍跳过不报错）；超一般门槛的特批理由及单 pass 续说理由均写进 `note`；`capableC` 单条最多并 `fused_max_sources` 源，`capableC-grouped` 仅在 `可并` 接缝合并 |
+| `basicA` | 7 列：`type\|position\|start\|corrected_text\|translation\|conf\|note` | 1:1 对单源，仅允许接回词中切断的两源；`start` 仅校验存在与数值，最终时间轴仍按源回填；不随任务长度比例缩放（`follows_length_scale=False`），不跟语气词档位（`follows_filler_tier=False`，按 `保留` 渲染） |
+| `capableC` / `capableC-grouped` | 6 列：`type\|position\|corrected_text\|translation\|conf\|note` | 无 `#` 推理注释（owner 2026-10-23，模型偶发输出时 validator 仍跳过不报错）；超一般门槛的特批理由及单 pass 续说理由均写进 `note`；`capableC` 单条最多并 `fused_max_sources` 源；`capableC-grouped` 仅在 `可并` 接缝合并，同样最多 `fused_max_sources` 行（2026-12-18 起，此前两源加三明治特例），按分组后的行数；两者越过绝对门槛的合并行都拒收（`rejects_long_merges`） |
 | `capableC-tracked` | 7 列：`type\|position\|spk\|corrected_text\|translation\|conf\|note` | `single-judged` 专用；回答先写 `<tracks>` 轨人表再写 `<translated>`；`spk` 填轨号/`@标签`/`?`，偏离主轨须在 `note` 写凭据；`prompt_version` 记 `TRACKED_PROMPT_VERSION` |
 | `*-polish`（4 套派生） | 上述各套将 `translation` 改为 `polished` | 中文只纠错专用，详见 [`correct-only.md#双列编辑契约与派生变体`](correct-only.md#双列编辑契约与派生变体) |
 
@@ -79,8 +79,8 @@
   - **ASR 与 LLM 独立**：ASR 分句读同一配置但看不到风格，两边比例可不同；偏短风格只让 LLM 少并，切不得比 ASR 更碎。
   - **入口**：`finesub.pipeline` 与 `finesub.llm.correction_translation` 均透传 `--split-length-scale`（默认 `None` 交 LLM 层按上述次序解析）。
 - **缩放项与故意不缩放项**（`src/finesub/llm/prompt_constants.py::Thresholds.at` / `BASE` / `SCALED_CHARS` / `SCALED_SECONDS`）：
-  - **随比例缩放**：一般门槛（`hard_chars` / `hard_seconds`）、绝对门槛（`absolute_chars` / `absolute_seconds`）与 filler 三明治（`sandwich_max_chars` / `sandwich_max_seconds`）。字数按 half-up 取整，秒数保留一位小数（整数秒省 `.0`）。
-  - **故意不缩放**：`filler_max_chars`、`splice_max_seconds`、`splice_max_gap_seconds`、`fused_max_sources`（定义「是什么」而非「多长算太长」）；pass 3 读速线（生理上限）；单源行（不受合并门槛约束）；观测用节奏评分；以及 `basicA`（`CorrectionVariant.follows_length_scale=False`，始终按标准档渲染校验）。
+  - **随比例缩放**：一般门槛（`hard_chars` / `hard_seconds`）、绝对门槛（`absolute_chars` / `absolute_seconds`）。字数按 half-up 取整，秒数保留一位小数（整数秒省 `.0`）。
+  - **故意不缩放**：`splice_max_seconds`、`splice_max_gap_seconds`、`fused_max_sources`（定义「是什么」而非「多长算太长」）；pass 3 读速线（生理上限）；单源行（不受合并门槛约束）；观测用节奏评分；以及 `basicA`（`CorrectionVariant.follows_length_scale=False`，始终按标准档渲染校验）。
 - **单源传递与 fail-loud 不变式**：`SubtitleWindow.length_scale` 默认 `None`，`Thresholds.at(None)` **直接抛 `ValueError`、绝不静默按 1.0 回落**。因排窗早于风格定案，正式执行在 `resolve_correction_plan` 返回后统一写入各窗（dry-run 由 `src/finesub/llm/prompt_artifacts.py::build_prompt_artifacts` 写入），后续对半拆、分组、`product_windows` 及 agent `serialize_window` 均从上游继承。prompt 渲染、pass 2 分组挡、单 pass `capableC` 绝对门槛校验与 `session_replay` 共读同一 `Thresholds.at(window.length_scale)`（`tools/session_replay` 对没记比例的旧任务由调用方显式按 1.0 传入，不是回落）；该比例同时写入 `input_hash_core`（`scale=`），不同比例永不互放。
 - **示例缩放**（`src/finesub/llm/example_builder.py::scaled_rows` / `_scaled_example`）：示例输入行时长按比例缩放、行间停顿不缩放，前文锚定末行结束、各块锚定首行开始以保持衔接；判语数字由 `{calc}`/`{thr:}` 动态计算。示例合并行按偏短档编写（测试在三档下逐条核对）。
 - **pass 1 三档通用**：pass 1 prompt 固定使用标准档（`src/finesub/llm/prompt_constants.py::PASS1`），跨比例逐字不变，`-speaker-judge.json` 换档照常复用；仅 pass 2 之前的两道脚本挡按任务比例生效（见 [`passes-and-proofread.md#pass-2-分组与回退`](passes-and-proofread.md#pass-2-分组与回退)）。
@@ -88,3 +88,14 @@
   - 锁存于 `correction-mode.json`（`length_scale` / `length_scale_source`），续跑压过一切，详见 [`resume-and-invalidation.md#任务级模式锁存-correction-mode`](resume-and-invalidation.md#任务级模式锁存-correction-mode)。
   - **dry-run**：风格已定（点名或仅默认风格）时计入档位；`auto` 未定时按其余层级解析并在 `plan.json` 注明 `STYLE_UNDECIDED`。
   - **fast 窗自选风格**：窗口挑出的风格档位**不改变**任务比例（prompt 已写死数字），比例不符时告警 `style-length-tier-window-pick`（`src/finesub/llm/length_tier.py::warn_window_pick`）。
+
+## 语气词档位
+
+翻译任务整行的垫词、附和、感叹删多少（`filler_tier`：`保留` / `标准` / `精简`，owner 2026-12-18；各档写什么见 [`../llm_prompts.md`「语气词档位与合并源数」](../llm_prompts.md#语气词档位与合并源数)）。
+
+- **解析次序**（`src/finesub/llm/filler_tier.py::task_filler_tier` / `resolve_task_filler_tier`）：① 显式 `--filler-tier` → ② 实际注入版本的风格档案节 `[语气词]`（与字幕长度档位同一套读法：`style_tiers.first_style_tier`，叠用告警 `style-filler-tier-stacked`，非法值告警 `style-filler-tier-unknown` 忽略）→ ③ `config.toml` `[llm] filler_tier`（`settings.FILLER_TIER`）→ ④ `标准`。与长度比例在同一处解析（`correction_translation._with_style_tiers`），时机相同：风格定下之后、pass 1 之前。
+- **锁存**：记在 `correction-mode.json` 的 `filler_tier` / `filler_tier_source`，续跑压过一切，显式传不同值只告警 `filler-tier-recorded`；没记这个字段的旧任务重新解析。不进窗口身份哈希：档位锁着，同一任务的窗不会换档。
+- **传递**：同 `length_scale` 挂在窗口上（`SubtitleWindow.filler_tier`，拆半、分组、agent `serialize_window` 继承）；`None` 渲染 `保留`，即不跟档位的写法。pass 1（说话人裁判的形状一节）、单 pass 与 pass 2 都按窗口的档位渲染；pass 3 不看它。与长度比例不同，pass 1 的 prompt 随档位变，而 `-speaker-judge.json` 按存在性复用、不记档位：换档重跑要连它一起删（manual 写了；没做成自动失效，按「参数不同不是失效理由」）。
+- **不跟档位的**：`basicA`（`efficiency` 档）与只纠错任务（中文源：`PassChoice.filler_tier` 为 `None`，给了 `--filler-tier` 告警 `filler-tier-correct-only`）。
+- **dry-run 与 fast 自选**：同长度比例：风格未定时不计风格档位、`plan.json` 的 `filler_tier` 带 `note`；fast 窗自选的风格不改任务档位。
+

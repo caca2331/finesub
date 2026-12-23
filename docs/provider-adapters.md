@@ -120,7 +120,7 @@ Decisions 模型只回答是非题，给出「是」的概率；只用于纠错�
   只能进 `chat-condense-decisions` 的模型组，生成行也不能进（`model_routes._check_condense_bindings`）；没绑不回落到
   `default` 预设，只认点名这个任务组的钉法；不参与路由身份（换绑定不作废已交付的窗口）。一次请求最多几题：`max_questions`，
   不写时 Gemini 1000、OpenAI 400。
-- **验证到哪**：`gemini-decision-1` 免费档真机跑过（弹幕浓缩的验收）；OpenAI 与 System One 只有按文档写的契约测试，没有真机跑过。
+- **验证到哪**：`gemini-decision-2` 免费档真机跑过（2026-12-16，弹幕浓缩换第二代时一场直播走完整条生产路径，与实验的回答排序相关 0.999）；OpenAI 与 System One 只有按文档写的契约测试，没有真机跑过。
 
 ## 缓存
 

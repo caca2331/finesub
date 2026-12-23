@@ -16,6 +16,7 @@ from typing import Dict, Mapping, Tuple
 
 
 GEMINI_4_HYDROGEN = "gemini/gemini-4-hydrogen"
+GEMINI_4_HELIUM = "gemini/gemini-4-helium"
 GEMINI_38_FLASH = "gemini/gemini-3.8-flash"
 GEMINI_36_FLASH = "gemini/gemini-3.6-flash"
 GEMINI_35_FLASH_LITE = "gemini/gemini-3.5-flash-lite"
@@ -26,10 +27,10 @@ GEMINI_PAID_TIER = "GEMINI_PAID"
 
 
 class LLMRole(str, Enum):
-    # Correction windows (request turn and delivery): Hydrogen → 3.8 → 3.6.
+    # Correction windows (request turn and delivery): Helium → Hydrogen → 3.8 → 3.6.
     AUDIO_MULTIMODAL = "audio_multimodal"
     # The preparation task, the post-task knowledge update and other
-    # non-correction work: prefer 3.6 Flash, then 3.8, then Hydrogen.
+    # non-correction work: prefer 3.6 Flash, then 3.8, then Hydrogen, then Helium.
     GENERAL_CAPABLE = "general_capable"
 
 
@@ -59,6 +60,9 @@ class ModelLimits:
     # can answer the routed media cell is forced onto the high-resolution frame
     # tier (currently the local Agy transport).
     video_high_resolution: bool = False
+    # Seconds of audio a media call may carry whatever its token count (a window's clip, padding included);
+    # 0: no such limit.
+    max_audio_seconds: int = 0
     # Quality guardrail: the largest per-window <asr_result> CSV (core +
     # overlap rows) allowed, in tokens. Beyond this, translation quality drops
     # even when the model output would still fit; 0 disables the cap.
@@ -455,7 +459,8 @@ def planning_limits_for(
             group.id, output_reserve=output_reserve
         )
         scale = routes.group_estimate_scale(group.id)
-        caps = group_quality_caps([routes.target_fact(target_id) for target_id in group.target_ids])
+        facts = [routes.target_fact(target_id) for target_id in group.target_ids]
+        caps = group_quality_caps(facts)
     except KeyError:
         return DEFAULT_LIMITS
     video_high_resolution = (
@@ -476,6 +481,7 @@ def planning_limits_for(
         prompt_input_limit=max(1, int(input_ceiling / scale)),
         output_limit=max(1, min_output),
         video_high_resolution=video_high_resolution,
+        max_audio_seconds=min((fact.max_audio_seconds for fact in facts if fact.max_audio_seconds), default=0),
         **caps,
     )
 

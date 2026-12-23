@@ -60,7 +60,7 @@ from finesub.llm.agent.agent_session_host import (
     within_agent_session_scope,
 )
 from finesub.llm.correction_request import CorrectionRequest
-from finesub.llm.correction_translation import run_correction_task, writable_styles_for_task
+from finesub.llm.correction_translation import refuse_unservable, run_correction_task, writable_styles_for_task
 from finesub.llm.knowledge.base import DEFAULT_KNOWLEDGE_ROOT
 from finesub.llm.knowledge.style import AUTO_STYLE_NAME, resolve_style_selection
 from finesub.llm.knowledge.update import run_knowledge_update
@@ -372,6 +372,15 @@ def run_reference_knowledge_update(
         )
 
 
+def _refuse_unservable_task(task: ResolvedTask, video_id: str, pair_dir: Path) -> None:
+    """`refuse_unservable` as soon as the task's place is known, before a URL is downloaded: the pipeline stops at
+    raw-srt, where it does not ask. An existing output skips the correction (`stage_llm`)."""
+
+    final_srt = pair_dir / f"{video_id}.srt"
+    if not task.settings.test_profile and not final_srt.exists():
+        refuse_unservable(task.profile, final_srt, pair_dir / "llm-artifacts", resume=True, final=True)
+
+
 def stage_download(task: ResolvedTask, args: argparse.Namespace) -> dict:
     """Bin 1: resolve/download media; returns the per-task context dict."""
 
@@ -381,6 +390,7 @@ def stage_download(task: ResolvedTask, args: argparse.Namespace) -> dict:
     if task.is_media_url:
         video_id = resolve_video_id(task.media, data_dir)
         pair_dir = work_dir / video_id
+        _refuse_unservable_task(task, video_id, pair_dir)
         pair_dir.mkdir(parents=True, exist_ok=True)
         if task.profile.uses_video and not task.video_path:
             _, video_path = download_video(
@@ -399,6 +409,7 @@ def stage_download(task: ResolvedTask, args: argparse.Namespace) -> dict:
     else:
         video_id, audio_path = resolve_media_source(task, data_dir)
         pair_dir = work_dir / video_id
+        _refuse_unservable_task(task, video_id, pair_dir)
         pair_dir.mkdir(parents=True, exist_ok=True)
     return {"video_id": video_id, "audio_path": audio_path, "pair_dir": pair_dir,
             "_run_started_monotonic": started}

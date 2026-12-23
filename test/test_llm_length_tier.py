@@ -160,8 +160,8 @@ def test_a_style_still_to_be_picked_does_not_count(tmp_path) -> None:
 
 def _with_scale(root: Path, selection: StyleSelection | None) -> three_pass.PassChoice:
     request = CorrectionRequest(stable_json=Path("s.json"))
-    return orchestration._with_length_scale(request, three_pass.PassChoice("single", False), selection,
-                                            knowledge_root=root)
+    return orchestration._with_style_tiers(request, three_pass.PassChoice("single", False), selection,
+                                           knowledge_root=root)
 
 
 def _auto(tmp_path: Path, root: Path, saved: dict) -> StyleSelection:
@@ -460,14 +460,14 @@ def test_a_human_edit_writing_a_tier_outside_the_three_is_refused_or_parked(tmp_
 
 
 def test_a_new_style_and_the_factory_overlay_write_no_tier(tmp_path) -> None:
-    from finesub.llm.knowledge.node.base_style import admit_proposals
+    from finesub.llm.knowledge.node.style_migrations.base_style import admit_proposals
     from finesub.llm.knowledge.style import factory_style_lines
 
     root = tmp_path / "kb"
     maintain_main(["--root", str(root), "new", "style", "甲组", "--intro", "甲组的口味"])
     assert _tier_of(root, "甲组") == ""
     assert not any("字幕长度" in line for lines in factory_style_lines().values() for line in lines)
-    # adopt-base-style admits only the factory default's own labels in its seed sections
+    # the migration admits only the factory default's own labels in its seed sections
     repo = KnowledgeRepo.open(root)
     subject = repo.subjects("style")[0].local_id
     admitted, refused = admit_proposals(
@@ -503,7 +503,7 @@ def test_a_refined_update_learns_no_tier_on_its_own(tmp_path) -> None:
         workdir.mkdir()
         prompt = _refined_update_prompt(workdir, tier=tier)
         assert "<subtitle_length>" not in prompt, tier
-        assert "本任务不主动加、改、删这一行，只照用户在 `<task_summary>` 里对这套\n   风格字幕长短的明确要求办" in prompt, tier
+        assert "本任务不主动加、改、删这两行，只照用户在 `<task_summary>` 里对这套风格的明确\n   要求办" in prompt, tier
 
 
 # --- the knowledge update's hold on the [字幕长度] line (owner 2026-11-05) -------------------------------------
@@ -517,7 +517,7 @@ def _tier_handle(root: Path) -> str:
 
 def _gated(root: Path, user_summary: bool | None, *rows: dict, ascii_json: bool = False) -> object:
     from finesub.llm.knowledge.node.proposals import apply_model_proposals
-    from finesub.llm.length_tier import tier_line_gate
+    from finesub.llm.style_tiers import tier_line_gate
 
     repo = KnowledgeRepo.open(root)
     handles = _handles(repo)
@@ -532,7 +532,7 @@ _APPEND = {"op": "append_lines", "category": "style", "entry": "甲组", "reason
 
 
 def test_without_the_users_summary_the_update_leaves_the_tier_line_alone(tmp_path) -> None:
-    from finesub.llm.length_tier import TIER_HELD
+    from finesub.llm.style_tiers import TIER_HELD
 
     root = _store(tmp_path, {"甲组": "偏长"})
     handle = _tier_handle(root)
@@ -555,7 +555,7 @@ def test_without_the_users_summary_a_tier_the_check_refuses_is_held_too(tmp_path
     """A tier body outside the three, or emptied, is held (not fed back for a rewrite) when no tier change is
     allowed; with the user's summary the same body is refused by the value check and goes back to the model."""
     from finesub.llm.knowledge.update import _is_rejection
-    from finesub.llm.length_tier import TIER_HELD
+    from finesub.llm.style_tiers import TIER_HELD
 
     root = _store(tmp_path, {"甲组": "偏长"})
     for change in ({**_APPEND, "section": "档案", "content": "[字幕长度] 很长"},
@@ -588,7 +588,7 @@ def test_an_update_cannot_slip_a_second_line_past_the_gate(tmp_path) -> None:
 
 
 def test_with_the_users_summary_the_tier_line_changes_in_its_section_only(tmp_path) -> None:
-    from finesub.llm.length_tier import TIER_PROFILE_ONLY
+    from finesub.llm.style_tiers import TIER_PROFILE_ONLY
 
     root = _store(tmp_path, {"甲组": None})
     report = _gated(root, True, {**_APPEND, "section": "约定", "content": "[字幕长度] 偏长"})
@@ -642,7 +642,7 @@ def test_a_refined_update_holds_the_tier_line_unless_the_user_wrote_the_summary(
     the other skips and is not asked again; with it the change lands, on a style with a tier or without."""
 
     from finesub.llm.knowledge.update import run_knowledge_update
-    from finesub.llm.length_tier import TIER_HELD
+    from finesub.llm.style_tiers import TIER_HELD
 
     from .support.fakes import FakeTokenCounter
     from .test_llm_knowledge_update import _write_task_outputs
@@ -670,7 +670,7 @@ def test_only_a_misplaced_tier_goes_back_to_the_model() -> None:
     """Without the user's summary the tier may not change at all; with it a held change is a tier moved or put
     in the wrong section, which the proposal repair round can put right."""
     from finesub.llm.knowledge.update import _is_rejection
-    from finesub.llm.length_tier import TIER_HELD, TIER_PROFILE_ONLY
+    from finesub.llm.style_tiers import TIER_HELD, TIER_PROFILE_ONLY
 
     assert not _is_rejection({"reason": TIER_HELD})
     assert _is_rejection({"reason": TIER_PROFILE_ONLY})

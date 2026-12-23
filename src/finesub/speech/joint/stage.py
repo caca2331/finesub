@@ -16,7 +16,7 @@ import json
 import os
 import sys
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping
 
@@ -24,10 +24,11 @@ from ... import api_keys, settings
 from ...reporting import current_reporter
 from ..postprocessing import segmentation as seg
 from . import (BACKENDS, GEMINI_TRANSCRIBE, LOCAL, MAI2, MOSS_DIAR_ALIGNER, MOSS_LOCAL, MOSS_PRO, QWEN, ROWS_BACKENDS, SCRIBE,
-               SEGMENT_BACKENDS, resolve_backend)
+               SCRIPT_CHECKED, SEGMENT_BACKENDS, resolve_backend)
 from .cache import IDENTITY_FILE, CacheMiss, audio_fingerprint, recorded, take_tally
 from . import lines as joint_lines
-from . import singing, whisper_align
+from . import fallback as other_engine
+from . import singing, whisper_align, wrongscript
 from . import repair as cloud_repair
 
 if TYPE_CHECKING:
@@ -175,6 +176,20 @@ class _Uploads:
         return call
 
 
+def _fish_notice(uploads: _Uploads) -> Callable[[], None]:
+    """What `fish.Caller` calls before each request: the first says that audio goes to a second service."""
+    told: list[bool] = []
+
+    def announce() -> None:
+        uploads.sent = True
+        if not told:
+            told.append(True)
+            current_reporter().warning("cloud-asr-upload", "转写里有被打成星号的词，把它们前后的一小段音频发给 Fish Audio"
+                                       "（经 Vercel）补字", impact="音频离开本机；不想发写 --asr-repair off")
+
+    return announce
+
+
 def _single_key(env_name: str, env: Mapping[str, str]) -> str | None:
     entries = api_keys.key_entries(env_name, env)
     return entries[0].key if entries else None
@@ -234,19 +249,21 @@ class _Mai2Bill:
 def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | None, duration: float,
                repair: str, aligner: AlignerUse | None, gpu_tier: str | None = None, device: str | None = None,
                speech: SpeechSpans | None = None, song: bool, offline: bool = False,
-               answer: dict | None = None, uploads: _Uploads | None = None, merge_voices: bool = True):
+               answer: dict | None = None, uploads: _Uploads | None = None, merge_voices: bool = True,
+               flaws: wrongscript.Flaws = wrongscript.STOP):
     """(transcript, what the metadata records about the route). `gpu_tier` and `device` are the run's, for local
     MOSS; `speech` the source's PCM and Silero's verdicts, shared with the caller's line timing (the MOSS backends');
     `song` whether a word backend's own reads the singing detector (`--song-rescue`).
     The word backends also take `offline` (the cache only: a miss is `CacheMiss`) and `answer` (one answer over the
     whole source, from a transcript file; no cache, no call). `uploads` says whether a request went out.
-    `merge_voices`: Gemini's windows' labels merged by voice (not where local MOSS gives the speakers)."""
+    `merge_voices`: Gemini's windows' labels merged by voice (not where local MOSS gives the speakers). `flaws`: what
+    MOSS Pro and Qwen do with a stretch no retry put into the source's script."""
     from .mosspro import SpeechSpans
 
     uploads = uploads or _Uploads(backend)
     speech = speech or SpeechSpans(source, song=song)  # the word backends' own, freed when they return
     if backend == MAI2:
-        from . import mai2
+        from . import fish, mai2
 
         # the route a request would take; with none configured, the one the cache was made with (a source the cache
         # holds needs no key), else Vercel's
@@ -254,7 +271,10 @@ def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | 
         made = kept.get("via")
         route = None if offline or answer is not None else _mai2_route(api_keys.read_dotenv())
         via = made if offline else None if answer is not None else route[0] if route else made or "vercel"
+        # the masked words go to Fish through the key the masked answers come by; without it, its cached answers alone
+        filler = fish.Caller(route[1].key, announce=_fish_notice(uploads)) if route and route[0] == "vercel" else None
         transcript = mai2.transcribe(source, cache_root=cache_root, language=language, via=via or "", repair=repair,
+                                     unmask=functools.partial(fish.unmasked, caller=filler),
                                      caller=_Mai2Bill(duration, repair, uploads(lambda: None)), duration=duration,
                                      offline=offline, answer=answer, speech=speech)
         # the metadata names what the lines are made of: cached answers made on another route or model are kept
@@ -276,7 +296,7 @@ def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | 
 
         caller = mosspro.Caller(announce=uploads(lambda: None))
         return mosspro.transcribe(source, cache_root=cache_root, language=language, caller=caller,
-                                  duration=duration, speech=speech), {}
+                                  duration=duration, speech=speech, flaws=flaws), {}
     if backend == SCRIBE:
         from . import scribe
 
@@ -294,7 +314,7 @@ def transcribe(backend: str, source: Path, *, cache_root: Path, language: str | 
         caller = qwen.Caller(announce=announce, on_first=lambda: qwen.print_estimate(duration, repair))
         fallback = qwen.Caller(model=qwen.FALLBACK_MODEL, refused=qwen.FALLBACK_REFUSED, announce=announce)
         return qwen.transcribe(source, cache_root=cache_root, language=language, repair=repair, caller=caller,
-                               fallback=fallback, duration=duration, speech=speech), {}
+                               fallback=fallback, duration=duration, speech=speech, flaws=flaws), {}
     if backend == MOSS_LOCAL:
         from . import moss_local
 
@@ -374,7 +394,8 @@ def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: s
                        params: seg.SplitParams, repair: str, aligner: AlignerUse | None, gpu_tier: str | None,
                        device: str | None, speech: SpeechSpans | None, song: bool,
                        given: RowsInput = RowsInput(), uploads: _Uploads | None = None,
-                       forced: bool = False) -> tuple[list[dict], list, dict[str, Any]]:
+                       forced: bool = False,
+                       flaws: wrongscript.Flaws = wrongscript.STOP) -> tuple[list[dict], list, dict[str, Any]]:
     """The lines and VAD built from the transcript, and what `metadata.joint_asr` records. `given`: where a word
     backend's transcript is read from (`rows_input`); `forced`: the rows of `moss-diarization-aligner`, whose
     speakers local MOSS gives."""
@@ -383,7 +404,7 @@ def _transcribed_lines(backend: str, src: Path, *, cache_root: Path, language: s
                                        duration=duration, repair=repair, aligner=aligner, gpu_tier=gpu_tier,
                                        device=device, speech=speech, song=song,
                                        offline=given.offline, answer=given.answer, uploads=uploads,
-                                       merge_voices=not forced)
+                                       merge_voices=not forced, flaws=flaws)
     except CacheMiss as error:
         if not given.offline:
             raise
@@ -508,13 +529,17 @@ def run(
     transcript: str | Path | None = None,
     overlap_cue: bool | None = None,
     diar_record: str | Path | None = None,
+    accept_flawed: bool | None = None,
+    fallback: str | None = None,
 ) -> Path:
     """Transcribe `source` with `backend` and write the aligned artifact to `output_path`. `aligner`, `repair` and
     `song_rescue` are `--asr-aligner`, `--asr-repair` and `--song-rescue` (None: `[asr] aligner` / `[asr] repair` /
     `[asr] song_rescue`); `gpu_tier` and `device` are the run's (local MOSS); `overlap_cue` is `--asr-overlap-cue`
     (None: `[asr] overlap_cue`), one person's pieces around an interjection joined (`lines.overlap_cues`).
     `moss-diarization-aligner` only: `rows` and `transcript` are `--asr-rows` and `--asr-transcript` (None:
-    `[asr] rows` / none); `diar_record` is where its `<stem>-moss-diar.json` goes (None: not written)."""
+    `[asr] rows` / none); `diar_record` is where its `<stem>-moss-diar.json` goes (None: not written).
+    `accept_flawed` is `--accept-flawed` (None: `[run] accept_flawed`); `fallback` is `--asr-fallback` (None: `[asr]
+    fallback`), for MOSS Pro and Qwen."""
     from ...media.ffmpeg import probe_media_duration
     from .mosspro import SpeechSpans
 
@@ -539,11 +564,22 @@ def run(
     song = singing.enabled(settings.SONG_RESCUE.resolve(song_rescue))
     speech = SpeechSpans(src, song=song) if backend in SEGMENT_BACKENDS or forced else None
     uploads = _Uploads(words_from)
+    flaws = wrongscript.Flaws(accept=settings.ACCEPT_FLAWED.resolve(accept_flawed))
+    if fallback is not None and backend in SCRIPT_CHECKED and not wrongscript.checked(language):
+        current_reporter().warning(
+            "asr-fallback-unchecked", f"--asr-fallback 这次不起作用：{'没有传 --language' if not language else f'不检查 {language} 的文字'}",
+            impact="认不出写成别的语言的段，也就不会换一家转写")
+    if backend in SCRIPT_CHECKED and (name := other_engine.chosen(settings.ASR_FALLBACK.resolve(fallback))):
+        # no aligner: the lines' times are all found below, in one pass
+        heard = functools.partial(transcribe, name, language=language, repair=repair, aligner=None, song=song,
+                                  uploads=_Uploads(name))
+        flaws = replace(flaws, engine=_PROVIDER_NAMES[name], fallback=other_engine.filler(
+            heard, speech=speech, cache_root=Path(cache_root), song=song))
     try:
         segments, vad, record = _transcribed_lines(
             words_from, src, cache_root=Path(cache_root), language=language, duration=duration, params=params,
             repair=repair, aligner=aligner, gpu_tier=gpu_tier, device=device, speech=speech, song=song,
-            given=given, uploads=uploads, forced=forced)
+            given=given, uploads=uploads, forced=forced, flaws=flaws)
     finally:
         if aligner:  # its GPU memory back before local MOSS (this task's or the next batch item's) counts it
             from .aligner import release

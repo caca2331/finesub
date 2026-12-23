@@ -124,9 +124,7 @@ def refuse_judge(profile: Any, speaker_judge: str, recorded: PassChoice | None,
                                                 and grouped_prompts(profile))
         if no_split:
             raise _judge_refused(speaker_judge, no_split)
-    single_judged = recorded.mode == SINGLE_JUDGED if recorded is not None else \
-        folds_judge(profile.difficulty, speaker_judge, tracked_prompts(profile))
-    if single_judged and stable_json is not None:
+    if judges_in_windows(profile, speaker_judge, recorded) and stable_json is not None:
         from ...subtitles.stable_rows import read_rows
         from .correction.speaker_book import foreign_sidecar
 
@@ -143,6 +141,16 @@ def refuse_judge(profile: Any, speaker_judge: str, recorded: PassChoice | None,
                 "intermediate the text speaker judge folds into the correction windows, which write that same file. "
                 "Either delete it, or use --llm-difficulty quality (three passes, which reuse it)."
             )
+
+
+def judges_in_windows(profile: Any, speaker_judge: str, recorded: PassChoice | None) -> bool:
+    """Whether the correction windows are the judge (`SINGLE_JUDGED`), as far as can be told before the rows exist:
+    as the task recorded, else as a new one would choose. They then hear what `--llm-media` sends them, whichever
+    judge was asked for. Rows the windows turn out unable to judge (a cloud transcript's) go to three passes after
+    all (`task_choice`)."""
+    if recorded is not None:
+        return recorded.mode == SINGLE_JUDGED
+    return folds_judge(profile.difficulty, speaker_judge, tracked_prompts(profile))
 
 
 def grouped_prompts(profile: Any) -> bool:
@@ -253,10 +261,12 @@ def task_choice(request: Any, artifact_dir: str | Path | None, rows: Sequence[Ma
 def _say_single_judged(choice: PassChoice, speaker_judge: str | None, profile: Any, warn: Callable[[str], None]) -> None:
     """What a single-judged task is told once a run, new task or resumed: an audio judge folded into windows that
     read text only (`--llm-media text`, which decides; owner 2026-11-11); a judge, text or audio, folded into windows
-    that hear (it judges hearing too, no better than reading; owner 2026-11-15); and, for a correct-only task, that
+    that hear (it judges hearing too, no better than reading -- `judges_well_by_ear` aside; owner 2026-11-15); and, for a correct-only task, that
     its tracked set trailed three passes on the Chinese acceptance -- the route is kept so that intermediate means one
     pass in either mode, with quality the way to three passes (owner 2026-11-12; docs/ledgers/llm_design_notes.md
     「intermediate 单 pass 兼认人与窗内校对的决策记录」)."""
+    from .speaker_judge.task import judges_well_by_ear
+
     if choice.mode != SINGLE_JUDGED:
         return
     if profile.correct_only:
@@ -265,7 +275,9 @@ def _say_single_judged(choice: PassChoice, speaker_judge: str | None, profile: A
     if speaker_judge == "audio" and profile.correction_media == "text":
         warn("--diarize judge-audio 与 --llm-media text 不一致：intermediate 的一步纠错兼认人以 --llm-media 为准，"
              "这次按纯文本认人")
-    elif speaker_judge in ("text", "audio") and profile.correction_media != "text":
+    elif speaker_judge in ("text", "audio") and profile.correction_media != "text" and not judges_well_by_ear(
+        profile.difficulty
+    ):
         warn("intermediate 的一步纠错兼认人这次带音频认人，不一定比纯文本好；要纠错带音频、认人用纯文本，"
              "改用 --llm-difficulty quality --diarize judge-text（三个 pass）")
 

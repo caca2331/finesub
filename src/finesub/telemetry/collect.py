@@ -665,7 +665,7 @@ def _knowledge_results(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 _POSTPROCESS_COUNTS = ("segment_count", "overlaps_fixed", "duration_extended", "flash_extended",
-                       "punctuation_replacements", "trimmed_lines")
+                       "min_display_extended", "punctuation_replacements", "trimmed_lines")
 
 
 def _postprocess_results(records: list[dict[str, Any]]) -> dict[str, Any]:

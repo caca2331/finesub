@@ -9,7 +9,6 @@ from __future__ import annotations
 import pytest
 
 from finesub.llm.chunking import SubtitleSegment
-from finesub.llm.example_builder import build_examples
 from finesub.llm.output_protocol import (
     TRANSLATED_MAX_MERGED_SOURCES,
     correction_output_header,
@@ -48,7 +47,8 @@ def test_the_single_pass_reads_pass_1_s_criteria_and_no_two_call_words(profile, 
     system = compose_correction_system(profile, variant="capableC", turns=turns, length_scale=1.0)
     user = _user(profile, turns=turns)
     same_person = load_prompt_template(SHAPE_SAME_PERSON_FRAGMENT).strip()
-    for text in shape_criteria("single", same_person=same_person, correct_only=False, thresholds=STANDARD).values():
+    for text in shape_criteria("single", same_person=same_person, correct_only=False, filler_tier=None,
+                               thresholds=STANDARD).values():
         assert text in system
     # One call: nothing says another step grouped, marked or will fix the lines.
     for word in ("可并", "上一步", "下一步", "这一步并", "超长的接法会被自动挡下", "隔着 drop"):
@@ -73,7 +73,7 @@ def test_pass_1_reads_the_same_criteria_worded_for_a_step_of_its_own() -> None:
     system, _user_text, _ids = judge.judge_prompt(rows, window, title="clip", summary="", cast=(), marks=False,
                                                   profile=judge.profiles(rows, window), shape=True)
     same_person = load_prompt_template(judge.SHAPE_SAME_PERSON_TEMPLATES["acoustic"]).strip()
-    criteria = shape_criteria("pass1", same_person=same_person, correct_only=False)
+    criteria = shape_criteria("pass1", same_person=same_person, correct_only=False, filler_tier=None)
     for slot in ("join", "may_join", "drop"):  # who is speaking the judge's own prompt words its way
         assert criteria[slot] in system, slot
     assert "下一步会纠错" in system and "超长的接法会被自动挡下" in system
@@ -123,7 +123,8 @@ def test_a_single_source_past_the_threshold_passes_and_basic_a_does_not_check() 
                                               variant=resolve_variant("basicA"), thresholds=STANDARD)
     assert basic_a.ok, basic_a.errors
     assert not resolve_variant("basicA").rejects_long_merges
-    assert not resolve_variant("capableC-grouped").rejects_long_merges
+    # three passes' pass 2 merges up to four grouped lines too, and holds the absolute threshold (owner 2026-12-18)
+    assert resolve_variant("capableC-grouped").rejects_long_merges
 
 
 def test_the_source_cap_warning_is_the_variant_s() -> None:
@@ -138,18 +139,9 @@ def test_the_source_cap_warning_is_the_variant_s() -> None:
     assert warned("capableC", "1,2,3,4,5", SIX, "あああああ|啊|high|")
     assert warned("basicA", "1,2,3", BASIC_HEADER, "1.0|あああ|啊|high|")
     assert resolve_variant("capableC").max_merged_sources == BASE["fused_max_sources"] == 4
-    # Three passes keep their cap of two lines (`grouping`), whatever the single pass allows.
+    # Three passes' pass 2 has the single pass's cap (owner 2026-12-18); basicA keeps its two.
     assert TRANSLATED_MAX_MERGED_SOURCES == 2
-    assert resolve_variant("capableC-grouped").max_merged_sources is None
-
-
-def test_only_three_passes_show_the_filler_sandwich_example() -> None:
-    profile = resolve_profile("text", "none", "quality")
-    title = "filler 三明治三源特例"
-    assert title not in build_examples(variant="capableC", with_start=False, profile=profile, thresholds=STANDARD)
-    assert title in build_examples(variant="capableC", with_start=False, profile=profile, grouped=True, thresholds=STANDARD)
-    # basicA merges only a word cut in two (owner 2026-10-31): no sandwich either.
-    assert title not in build_examples(variant="basicA", with_start=True, profile=profile, thresholds=STANDARD)
+    assert resolve_variant("capableC-grouped").max_merged_sources == 4
 
 
 def test_every_example_capable_c_shows_renders_in_three_passes_or_says_it_does_not() -> None:

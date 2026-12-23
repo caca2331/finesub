@@ -37,6 +37,8 @@ from finesub.llm.prompt_compose import (
 from finesub.llm.routing.profiles import resolve_profile
 
 GOLDEN_DIR = Path(__file__).parent / "data" / "prompt_goldens"
+#: The goldens render at the default filler tier, the one a task without a tier of its own runs at.
+GOLDEN_FILLER_TIER = "标准"
 MANIFEST = GOLDEN_DIR / "manifest.json"
 
 # Not a full axis sweep: the six vectors the retired presets mapped to,
@@ -104,7 +106,8 @@ def _render(switches, variant: str, turns: bool = False, grouped: bool = False, 
             rows: dict | None = None) -> str:
     profile = resolve_profile(*switches)
     system = compose_correction_system(profile, variant=variant, turns=turns, grouped=grouped, keyed=keyed, cloud=keyed,
-                                       style_block=_factory_style(variant.endswith("-polish")), length_scale=1.0)
+                                       style_block=_factory_style(variant.endswith("-polish")), length_scale=1.0,
+                                       filler_tier=GOLDEN_FILLER_TIER)
     user = compose_correction_user(
         profile,
         variant=variant,
@@ -147,7 +150,7 @@ def _tracked_window(texts, scratch: Path):
         for i, (who, text) in enumerate(zip(speakers, texts), start=1)]}, ensure_ascii=False), encoding="utf-8")
     segments, _layer = load_product_segments(stable)
     window = SubtitleWindow("0001", segments, [], "even", CorrectionBudget(0, 0, 0, "test"), clip_start=0.0,
-                            clip_end=10.0, length_scale=1.0)
+                            clip_end=10.0, length_scale=1.0, filler_tier=GOLDEN_FILLER_TIER)
     return with_speakers([window], speaker_material(stable, ContextPack(), knowledge_root=None, title="clip"))[0]
 
 
@@ -220,6 +223,7 @@ def _pass_cases():
 
     from finesub.llm.prompts import ContextPack
     from finesub.llm.stages.proofread import prompt as proofread
+    from finesub.llm.stages.proofread.marks import Limits
     from finesub.llm.stages.proofread.run import PROMPT_VERSION as PROOFREAD_VERSION
     from finesub.llm.stages.speaker_judge import prompt as judge
     from finesub.llm.stages.speaker_judge.run import PROMPT_VERSION as JUDGE_VERSION
@@ -231,7 +235,7 @@ def _pass_cases():
     rows = judge.rows_of(segments_of([(speaker(i % 2), 2, f"台词{i}") for i in range(1, 9)]))
     window = JudgeWindow("0001", "0001", 0, 8)
     profile = judge.profiles(rows, window)
-    common = {"title": "clip", "summary": "雑談", "cast": (judge.Candidate("さとう"),)}
+    common = {"title": "clip", "summary": "雑談", "cast": (judge.Candidate("さとう"),), "filler_tier": GOLDEN_FILLER_TIER}
     heard = judge.audio_layout(rows, window, profile.samples)
 
     def joined(pair):
@@ -251,10 +255,11 @@ def _pass_cases():
              for row in rows]
     # (as production builds a unit's prompt, `run.unit_prompt`: the first unit, the person table only the candidate)
     inputs = JudgeInputs(common["title"], common["cast"], lambda ids: common["summary"])
+    options_tier = {"filler_tier": GOLDEN_FILLER_TIER}
 
     def unit(rows_, inputs_, **options):
         built = unit_prompt(rows_, window, inputs_, tracks=(), carried=(), shape=True, correct_only=False, segment=1,
-                            **options)
+                            **options_tier, **options)
         return joined((built.system, built.user))
 
     yield ("speaker-judge-cloud-shape-heard.txt", lambda: unit(cloud, inputs, heard=True), JUDGE_VERSION)
@@ -286,6 +291,12 @@ def _pass_cases():
                                                      title="clip", context_pack=context,
                                                      style=proofread.style_text(_factory_style(), ""),
                                                      kb_terms="# 佐藤\nさとう|佐藤|")),
+           PROOFREAD_VERSION)
+    marked = [replace(line, mark=mark) for line, mark in zip(lines, ("", "", "可并", "可挪", ""))]
+    yield ("proofread-marks.txt",
+           lambda: joined(proofread.proofread_prompt(proofread.Window("0002", (1, 2, 3)), marked, title="clip",
+                                                     context_pack=context, style=proofread.style_text(_factory_style(), ""),
+                                                     limits=Limits(7, 36))),
            PROOFREAD_VERSION)
 
 

@@ -28,8 +28,8 @@ words and no speakers (it does no diarization): `_sentences` cuts it after sente
 cached beside the repair's (`l-…`, 3.0's `l3-…`).
 
 With diarization on the service ignores `language_hints` (its documentation), so the language is not sent; with
-`--language` given, a window whose letters are mostly in another script is asked once more, then is an error
-(`mosspro.wrong_script`, as MOSS Pro's).
+`--language` given, a window whose letters are mostly in another script is asked again in halves, then settled
+(`wrongscript`, as MOSS Pro's).
 
 A request goes on the first key of the `QWEN_ASR` pool that has not been refused in this process (`REFUSED`, as
 Scribe's pool keeps it); a key refused (unauthorised, account in arrears, model not open to it) is skipped from then
@@ -56,14 +56,15 @@ from finesub.api_http import CONNECT_TIMEOUT_SECONDS, RETRYABLE_TRANSPORT, api_h
 from finesub.media.ffmpeg import extract_upload_mp3, probe_media_duration
 from finesub.reporting import current_reporter
 
-from . import QWEN, cuts, langfix
+from . import QWEN, cuts, langfix, wrongscript
 from . import repair as R
 from .cache import CallCache, audio_fingerprint
 from .lines import join_pieces, spaced
 from .model import Transcript, Unit, segment_turns
-from .mosspro import KEY_FIELD, SpeechSpans, wrong_script
+from .mosspro import KEY_FIELD, SpeechSpans
 from .relink import VOICEPRINTS, Voiceprints, merge_by_voice
 from .stitch import stitch
+from .wrongscript import wrong_script
 
 MODEL = "qwen-audio-3.1-asr-flash"
 #: Asked once where a wrong-language stretch stays undecided or a call fails (`langfix`): another model version.
@@ -328,11 +329,12 @@ def transcribe(
     duration: float | None = None,
     speech: SpeechSpans | None = None,
     voiceprints: Voiceprints | None = None,
+    flaws: wrongscript.Flaws = wrongscript.STOP,
 ) -> Transcript:
     """The source's Qwen transcript (one turn per sentence, by start); every window's answer cached under
     `cache_root/qwen-asr/`, the repair's and the wrong-language re-asks' under `cache_root/qwen-asr-repair/`. `repair`
     is `--asr-repair` (`repair.MODES`; `quota` is `on`: Qwen has no daily quota); `fallback` the FALLBACK_MODEL
-    caller (`langfix`), none: not asked."""
+    caller (`langfix`), none: not asked; `flaws` what becomes of a stretch no retry put into the source's script."""
     src = Path(source)
     total = duration if duration is not None else probe_media_duration(src)
     speech = speech or SpeechSpans(src)
@@ -356,15 +358,14 @@ def transcribe(
         name = f"w-{lo:.1f}-{hi:.1f}"
         segs = segment_units(ask(name, lo, hi), lo)
         if wrong_script(segs, language):
-            log.append({"wrong_script": [round(lo, 1), round(hi, 1)]})
-            segs = segment_units(ask(name + "-retry", lo, hi), lo)
-            if wrong_script(segs, language):
-                raise QwenAsrError(f"Qwen answered {lo:.0f}-{hi:.0f} s twice in a script that is not {language}'s; "
-                                   "use another --asr backend")
+            segs = wrongscript.settle(
+                segs, lo, hi, hi, name=name, engine="Qwen", language=language, flaws=flaws, cached=cached,
+                ask=lambda call, a, b: segment_units(ask(call, a, b), a), pauses=lambda: cuts.pauses_of(speech.spans()), log=log).segments
         return lo, hi, segs
 
     pauses = cuts.pauses_of(speech.spans()) if total > WINDOW else []
-    known = cuts.spans_named(cache.names(), "w")
+    cached = cache.names()
+    known = cuts.spans_named(cached, "w")
     pieces: list[tuple[float, float, list[dict]]] = []
     after, breaks = None, []
     while True:  # each window's start at a pause the previous window's sentences break at too, where one does

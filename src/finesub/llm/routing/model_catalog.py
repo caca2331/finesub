@@ -63,7 +63,7 @@ _STRING_KEYS = frozenset(
     }
 )
 _INT_KEYS = frozenset(
-    {"max_input_tokens", "max_output_tokens", "context_window", "rpm", "tpm", "rpd", "tpd", "max_questions"}
+    {"max_input_tokens", "max_output_tokens", "context_window", "rpm", "tpm", "rpd", "tpd", "max_questions", "max_audio_seconds"}
 )
 _BOOL_KEYS = frozenset(
     {
@@ -73,6 +73,7 @@ _BOOL_KEYS = frozenset(
         "supports_native_search",
         "is_free",
         "hint_output_ceiling",
+        "speaker_judge_audio",
     }
 )
 #: Per-model quality caps (owner 2026-11-08): the prepare task's chunk, a correction window's subtitles, a
@@ -149,6 +150,7 @@ PACKAGED_PROVIDER_KINDS = {
     "LOCAL_AGY": LOCAL_AGENT_KIND,
     "LOCAL_DSH": LOCAL_AGENT_KIND,
     "LOCAL_CODEBUDDY": LOCAL_AGENT_KIND,
+    "LOCAL_OPENCODE": LOCAL_AGENT_KIND,
     "LOCAL_CONVERSATIONAL": CONVERSATIONAL_KIND,
 }
 DEFAULT_MAX_OUTPUT_TOKENS = 65_536
@@ -168,8 +170,8 @@ DEFAULT_RATES_BY_KIND = {
 #: vendor's way: Codex, Claude Code, dsh and CodeBuddy call it `web_search`,
 #: agy calls it `search_web`. A target carries its tier's tool when its model
 #: ``supports_native_search``; the tool goes out only on a call that asks for
-#: native retrieval. Tiers absent here (custom HTTP endpoints, the attached
-#: conversational agent) have no tool the harness could hand over.
+#: native retrieval. Tiers absent here (custom HTTP endpoints, OpenCode, the
+#: attached conversational agent) have no tool the harness could hand over.
 NATIVE_SEARCH_TOOLS = {
     "GEMINI_FREE": "google_search",
     "GEMINI_PAID": "google_search",
@@ -204,7 +206,8 @@ OPENAI_COMPAT_REQUEST_KEYS = frozenset(
         "prompt_cache_key",
     }
 )
-# ``capability`` is advisory only (plan D5): it feeds the task-group floor
+# ``capability`` never routes (plan D5); past the call, a high model is not asked again for reporting no
+# thinking (`degeneration.thinking_of`). It feeds the task-group floor
 # warning and the artifacts, and never enters any routing decision.
 # ``correction_prompt_tier`` is gone (plan v2 D2): variant ownership lives on
 # the task-group cell (and optional model-group entry overrides), not on the
@@ -422,6 +425,14 @@ class ModelCatalogEntry:
     #: -- it changes the prompt, and it helped exactly one of the three models
     #: it was measured on; `deepseek-v4-flash` was unmoved at every number.
     hint_output_ceiling: bool = False
+    #: Measured to tell who speaks better by ear than from the text alone, so a
+    #: judge that hears (`--diarize judge-audio`) runs on it without the note
+    #: that hearing is no better (owner 2026-12-21, GPT-6.3 Astra). Told to the
+    #: user only: it neither routes nor turns the audio judge on.
+    speaker_judge_audio: bool = False
+    #: Seconds of audio one request holds, whatever its token count; 0: only the input limit bounds it. A media
+    #: call's window is planned within the routed group's smallest.
+    max_audio_seconds: int = 0
     #: A second model to hand the session to when this one stops answering,
     #: passed to the CLI as its own fallback flag; blank means "no fallback,
     #: fail instead".
@@ -667,6 +678,12 @@ def _entry_from_table(
         raise ValueError(
             f"{where}: video_high_resolution_only = true requires supports_video = true"
         )
+    speaker_judge_audio = flag("speaker_judge_audio")
+    if speaker_judge_audio and not supports_audio:
+        raise ValueError(f"{where}: speaker_judge_audio = true requires supports_audio = true")
+    max_audio_seconds = integer("max_audio_seconds", 0)
+    if max_audio_seconds < 0 or (max_audio_seconds and not supports_audio):
+        raise ValueError(f"{where}: max_audio_seconds is a positive number of seconds and requires supports_audio = true")
     auth_header = string("auth_header").lower()
     if auth_header and provider_kind not in (DECISION_SYSTEMONE_KIND, DECISION_OPENAI_KIND):
         raise ValueError(f"{where}: auth_header is only for provider_kind decision_systemone / decision_openai")
@@ -768,6 +785,8 @@ def _entry_from_table(
             else parse_capability(raw_capability, owner=f"{where}: capability")
         ),
         hint_output_ceiling=flag("hint_output_ceiling"),
+        speaker_judge_audio=speaker_judge_audio,
+        max_audio_seconds=max_audio_seconds,
         fallback_model=string("fallback_model"),
         quota_pool=string("quota_pool"),
         provider_kind=provider_kind,

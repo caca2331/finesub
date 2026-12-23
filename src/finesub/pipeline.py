@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager, ExitStack
+from dataclasses import replace
 from datetime import datetime
 import inspect
 import json
@@ -94,6 +95,7 @@ from .stages import (
     default_pipeline_paths,
     resolve_llm_media_for_source,
     prepare_url_input,
+    refuse_unservable_llm,
     resolve_asr_context,
     resolve_llm_switches,
     ASR_WORKERS,
@@ -119,6 +121,50 @@ def _add_recall_repair_options(parser: argparse.ArgumentParser) -> None:
         help="In the stable step, have the Qwen referee and Whisper hear lines again over their own span, and put "
              "words both hear and the line lacks into it (default: off; auto hears only the likeliest lines, "
              "about half the time for about three quarters of what on adds, and follows --qwen-verify off).",
+    )
+
+
+def _add_subtitle_file_options(parser: argparse.ArgumentParser) -> None:
+    """What the subtitle files hold beyond the lines: word cues, empty cues, the ASS beside each SRT."""
+    parser.add_argument("--word", "-w", action=argparse.BooleanOptionalAction, default=None,
+                        help="Write word-level SRT (default: False).")
+    parser.add_argument(
+        "--ass", action=argparse.BooleanOptionalAction, default=None,
+        help="Write an ASS beside -raw.srt and the final SRT: the same subtitles, white text outlined in each "
+             "speaker's colour (speakers in order of appearance, black first, one colour per name, a colour reused a "
+             "minute after its speaker's last line; small tracks grey). On by default; "
+             "--no-ass turns it off. config.toml: [postprocess] ass.",
+    )
+    parser.add_argument(
+        "--small-track-lanes", action=argparse.BooleanOptionalAction, default=None,
+        help="In the subtitle files (the ASS, --speaker-tracks), put the small speaker tracks nobody named (under "
+             "20 s and under 5%% of the talk) on a few grey 其他 lanes, so they can be moved as clusters; the spk "
+             "column keeps them as tracks. On by default; --no-small-track-lanes keeps each on its own track, "
+             "grey. config.toml: [postprocess] small_track_lanes.",
+    )
+    parser.add_argument(
+        "--empty-cues", action=argparse.BooleanOptionalAction, default=None,
+        help='Write a subtitle line that has no text as a "" cue in -raw.srt and the speaker tracks, so its span '
+             "shows and a subtitle editor keeps it. Off by default: such lines are left out. config.toml: "
+             "[postprocess] empty_cues.",
+    )
+
+
+def _add_style_options(parser: argparse.ArgumentParser) -> None:
+    """The translation style the LLM correction reads, and the filler tier that sits beside it."""
+
+    parser.add_argument("--extra-style", default=None, help="Extra translation style for LLM correction.")
+    parser.add_argument(
+        "--style", default=None,
+        help="Named style entries for LLM correction (comma separated; `style/<name>` when a proper-noun entry shares the name), or auto to let the model pick one. Unset reads [llm] style, then auto. Without a style of yours the factory default style is injected; under difficulty=efficiency only the factory default applies: the config is ignored and a named style is an error.",
+    )
+    parser.add_argument(
+        "--style-mode", dest="style_mode", default=None, choices=("none", "read", "update"),
+        help="What the run may do with that style: none / read (inject only) / update (also write back what this task learned; needs --refined-srt and --knowledge update). Unset reads [llm] style_mode, then read.",
+    )
+    parser.add_argument(
+        "--filler-tier", dest="filler_tier", default=None, choices=("保留", "标准", "精简"),
+        help="Which whole lines of filler and backchannel the LLM correction drops: 保留 keeps every backchannel and drops only pure filler, 标准 also drops backchannels that carry nothing, 精简 drops whole-line backchannels and interjections. Unset reads the style's [语气词], then [llm] filler_tier, then 标准. A resumed task keeps its recorded tier; a Chinese source (correct only) keeps its own fixed rules.",
     )
 
 
@@ -187,7 +233,8 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
             "gemini-transcribe, mai2, qwen-asr and scribe (also as moss-diarization-aligner's --asr-rows): repair what the "
             "cloud transcript missed or garbled. on (default) fills "
             "gaps the local VAD hears speech in -- mai2, qwen-asr and scribe by asking them again (a few %% more "
-            "billed audio or tokens; on = quota), "
+            "billed audio or tokens; on = quota; mai2 through Vercel also sends the audio around words masked with "
+            "stars to Fish Audio to fill them), "
             "gemini-transcribe through Gemini Live (no daily requests) -- and trims runaway repeats; quota also "
             "lets gemini-transcribe re-ask on its daily requests; scribe also re-asks collapsed timestamps; off: none "
             "(gemini-transcribe's local repairs -- collapses, word timing -- stay on)."
@@ -220,6 +267,18 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
             "moss-diarization-aligner: the --asr-rows backend's transcript of this source instead of its API -- one "
             "answer in that backend's shape as a JSON file, or an earlier task's <stem>-cloud directory (read in "
             "place). One per source."
+        ),
+    )
+    parser.add_argument(
+        "--asr-fallback",
+        choices=(*joint_asr.FALLBACK_BACKENDS,
+                 *(a for a, b in joint_asr.ALIASES.items() if b in joint_asr.FALLBACK_BACKENDS)),
+        default=None,
+        help=(
+            "moss-pro and qwen-asr, with --language: a stretch that is still in the wrong language after the retries is "
+            "transcribed by this engine instead of stopping the task -- mai2, scribe or gemini-transcribe (its own key, "
+            "quota and price; default: none; config [asr] fallback). Two engines writing the same language are taken "
+            "at their word."
         ),
     )
     parser.add_argument(
@@ -325,23 +384,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Silence gap in seconds when combining segments.",
     )
-    parser.add_argument(
-        "--word",
-        "-w",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help="Write word-level SRT (default: False).",
-    )
-    parser.add_argument(
-        "--empty-cues",
-        action=argparse.BooleanOptionalAction,
-        default=None,
-        help=(
-            'Write a subtitle line that has no text as a "" cue in -raw.srt and the speaker tracks, so its span '
-            "shows and a subtitle editor keeps it. Off by default: such lines are left out. config.toml: "
-            "[postprocess] empty_cues."
-        ),
-    )
+    _add_subtitle_file_options(parser)
     parser.add_argument(
         "--vad-silero-assist",
         action=argparse.BooleanOptionalAction,
@@ -556,15 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--extra-info", default=None, help="Extra info injected into LLM research.")
     parser.add_argument("--extra-info-file", help="Path to extra LLM research info.")
-    parser.add_argument("--extra-style", default=None, help="Extra translation style for LLM correction.")
-    parser.add_argument(
-        "--style", default=None,
-        help="Named style entries for LLM correction (comma separated; `style/<name>` when a proper-noun entry shares the name), or auto to let the model pick one. Unset reads [llm] style, then auto. Without a style of yours the factory default style is injected; under difficulty=efficiency only the factory default applies: the config is ignored and a named style is an error.",
-    )
-    parser.add_argument(
-        "--style-mode", dest="style_mode", default=None, choices=("none", "read", "update"),
-        help="What the run may do with that style: none / read (inject only) / update (also write back what this task learned; needs --refined-srt and --knowledge update). Unset reads [llm] style_mode, then read.",
-    )
+    _add_style_options(parser)
     parser.add_argument(
         "--no-download-video",
         default=None,
@@ -673,6 +708,19 @@ def build_parser() -> argparse.ArgumentParser:
             f"(default {DEFAULT_RETRY_FAILED}, 0 disables). The stage, not the item: everything "
             "before it is already on disk and skipped on existence, so a retry "
             "costs only the part that failed."
+        ),
+    )
+    parser.add_argument(
+        "--accept-flawed",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "Go on past what the retries could not put right, keeping what there is and saying where, instead of "
+            "stopping: a stretch moss-pro or qwen-asr wrote in the wrong language, a correction window that still "
+            "fails validation or that the content filter blocks (its rows that pass are kept, the rest show the "
+            "recognised text), a preparation task that failed (default: off; config [run] accept_flawed). Give it "
+            "from the start, or when running a stopped task again. A failed network, a spent quota or a missing key "
+            "stops the task either way."
         ),
     )
     parser.add_argument(
@@ -1405,6 +1453,18 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
     if needs_llm:
         _refuse_a_heard_side_track_without_the_judge(source, shared, profile, diarize or diarize_default)
 
+    def _refuse_unservable(paths: Any, media: str) -> None:
+        # Here because the item's ASR half stops at raw-srt, where `run_pipeline` does not ask.
+        if not needs_llm or shared.get("test_profile"):
+            return
+        try:
+            refuse_unservable_llm(paths, replace(profile, correction_media=media), stage=target_stage,
+                                  resume=shared.get("resume", True),
+                                  task_artifact_dir=shared.get("task_artifact_dir"),
+                                  speaker_judge=judge_of(diarize or diarize_default))
+        except ValueError as exc:
+            raise ValueError(f"{source}: {exc}") from exc
+
     def _run(payload: dict[str, Any], stage: str) -> None:
         # The reporter is bound by `run_batch` around every stage, so that
         # callers which build their own items get it too.
@@ -1461,6 +1521,12 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
                 artifact_dir=opts.get("task_artifact_dir") or paths.task_artifact_dir,
             )
 
+        def _on_destination(paths: Any) -> None:
+            if claims is not None and not opts.get("output"):
+                _claim(paths)
+            # Before the download too; a finished task is only known by its paths.
+            _refuse_unservable(paths, profile.correction_media)
+
         def _download(payload: Any) -> dict:
             download_started = time.perf_counter()
             # Fails a conflicting switch vector before the download, as
@@ -1479,9 +1545,7 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
                 output_path=opts.get("output"),
                 llm_video=opts.get("llm_video"),
                 download_video_source=bool(opt(opts, "download_video_source")),
-                on_destination=(
-                    _claim if claims is not None and not opts.get("output") else None
-                ),
+                on_destination=_on_destination,
             )
             # As a single run does, before the ASR bin: the ASR half runs only to raw-srt, where this is not
             # checked, and the LLM half would see the download as a local audio file and downgrade.
@@ -1521,6 +1585,11 @@ def _build_item(opts: Mapping[str, Any], *, claims: "OutputClaims | None" = None
         source_path = Path(source).expanduser()
         if not source_path.exists():
             raise FileNotFoundError(f"input not found: {source_path}")
+        # resolved as `run_pipeline` resolves it, or a link to the source would look for other products
+        local = source_path.resolve()
+        media, _video, _notice = resolve_llm_media_for_source(
+            local, stage=target_stage, llm_media=profile.correction_media, llm_video=opts.get("llm_video"))
+        _refuse_unservable(default_pipeline_paths(local, output_path=opts.get("output")), media)
         payload = {
             "audio": source_path,
             "output": opts.get("output"),

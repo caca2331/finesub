@@ -619,12 +619,13 @@ out/input/
 │                                # ⚠ 记录：写一次，之后原样复用；只在它不在、或对不上 stable 的行（按行与词的时间认）
 │                                # 时重写——下游产物数的是它定下的行，证据与开关的抖动不是换掉它们的理由（owner 2026-10-15）
 ├── input-raw.srt                # stable.json 原文；按最终 profile 的时间轴步骤延长短轴（不改文字）
+├── input-raw.ass                # 同上的 ASS，按 stable 行的说话人上色（`--ass`，默认开；subtitles/ass.py）
 ├── input-translated.srt         # LLM 纠错+翻译中文字幕（未后处理）
 ├── input-corrected.srt          # 纠错后「原文」SRT
 ├── input-annotated.csv          # 10 列完整标注 CSV：type|position|duration|gap|corrected|translation|conf|char_count|spk|note
 │                                # ⚠ spk 在 note 之前：note 是唯一允许含半角 | 的列，排在它后面的列会被吞掉。
 │                                # 模型不产出 spk（harness 按声学标签与裁判结果填），没有说话人标签时该列为空但仍在。
-│                                # 形如 `s1+s2`：轨迹编号（按出场先后从 s1 现编，不是 -diar-rows / 裁判 sidecar 的内部编号），不是人；
+│                                # 形如 `s1+s2`：轨迹编号（从 s1 现编：主要的轨在前、小轨在后，各按出场先后；不是 -diar-rows / 裁判 sidecar 的内部编号），不是人；
 │                                # 云端裁判认出的轨写 `s1-名字`（product.Product.track_labels）；
 │                                # 首选编号带 `?` = 低置信标；带 `~`（`s2~+s1`）= 没算置信标时两轨占比接近（plan 5l.7、5o.1 K5）；
 │                                # 语法与参考解析器在 examples/spk_cell.py，test_spk_cell_example 钉着它读得懂渲染器的每种格
@@ -636,6 +637,7 @@ out/input/
 ├── input-pass2-translated.srt   # 三个 pass 且开着 pass 3 时 pass 2 的成品，-pass2-corrected.srt / -pass2-annotated.csv /
 │                                # -pass2.srt 同理；留作与 pass 3 之后的成品对照，可删（pass 3 续跑不读它们，从窗口缓存重放 pass 2）
 ├── input.srt                    # 最终 SRT（translated 后处理后）
+├── input.ass                    # 最终 SRT 的 ASS，按 -annotated.csv 的 spk 列上色（`--ass`）
 ├── input-metadata.json          # pipeline 元数据：核心阶段耗时、worker、LLM logical-round 耗时
 ├── input-cloud/                 # 云端 ASR 任务（--asr）的原始回答，按调用缓存：重跑不再上传；保留，见「任务目录的清理与保留」
 ├── input-moss-diar.json         # --asr moss-diarization-aligner 的记录：第一步拿到的行（带词）、每段的选择与各候选标签的 log 概率、
@@ -722,10 +724,11 @@ profiles、`tags` 与指标定义见 [`docs/asr-stabilize.md`](docs/asr-stabiliz
 - **`REMOVABLE_SUFFIXES`（可删）**：人声轨、VAD 两件、对齐 JSON、raw/translated 字幕、
   metadata、解码副本、三个 pass 时 pass 2 的四件成品（`-pass2-*`，记录是最终的 `-annotated.csv`）、`--asr moss-diarization-aligner` 的 `-moss-diar.json`（结果已在 `-aligned.json`，它只供查错与离线重拼）；外加 `<stem>.llm-artifacts/` 整目录——session/window checkpoint 存在的意义是
   熬过一次**失败**，而清理只发生在没有失败的时候。
-- **故意不删、机制不同的两类**：URL 输入下载到 `out/<stem>/` 的源媒体（`<stem>.mp4`/`.ogg`，
-  往往是目录里最大的一块）与 `-annotated.csv`/`-corrected.srt`。它们不在 `PipelinePaths` 里，
+- **故意不删、机制不同的三类**：URL 输入下载到 `out/<stem>/` 的源媒体（`<stem>.mp4`/`.ogg`，
+  往往是目录里最大的一块）、`-annotated.csv`/`-corrected.srt`，以及重写成品字幕时留下的带时间副本
+  （`<stem>.<YYYYMMDD-HHMMSS>.srt`/`.ass`，`subtitles/replaced.py`：可能是用户的手改）。它们不在 `PipelinePaths` 里，
   清理函数看不见——这是**有意接受的结果**（2026-08-08 确认）：annotated 要留作对照，源媒体是该
-  文件在本机的唯一副本。若以后要清它们，得先让这两类进入 `PipelinePaths` 或另给清理函数一份路径。
+  文件在本机的唯一副本。若以后要清它们，得先让这三类进入 `PipelinePaths` 或另给清理函数一份路径。
 
 「清理」本身今天没有调用者：它是桌面端「完成后清理中间产物」开关的实现，桌面端 0.5.0 剥离后
 清单与函数留在这里，供 CLI 将来长出同类命令时直接用。CLI 从不清理用户目录。
@@ -766,6 +769,7 @@ profiles、`tags` 与指标定义见 [`docs/asr-stabilize.md`](docs/asr-stabiliz
 - `*-stable.json` 存在则跳过 ASR 稳定化及其上游；不会为了补档而重新生成缺失的 aligned。
 - **特殊**：显式目标为 `aligned` 时，stable 不能代替 aligned；aligned 缺失仍会运行人声分离和 VAD-ASR。
 - `*-raw.srt` 存在则跳过 raw SRT 导出。
+- `-raw.srt` 与成品 `.srt` 旁的 `.ass` 存在就跳过，只在这次运行写了它的 SRT（阶段前后 mtime 不同）时跟着重写，两次运行之间的手改都不动；说话人裁判改写成品的 `spk` 列时删掉成品的 `.ass`，下次运行重出。
 - LLM stage 会复用 artifact 目录内的 `*-research-context.json`（兼容旧的 run 根目录位置）、`*-translated.srt`、最终 `*.srt` 和 task artifact 目录；如果 translated 已存在但 final 不存在，只跑 SRT 后处理。
 - **LLM session resume**（默认开启，需 task artifact 目录）：准备任务的两条回复和逐窗请求回合的 parser 验证成功输出写入 `<artifact_dir>/session-checkpoints.jsonl`。重启后 harness 先重建本地确定性状态（搜索/网页提取、媒体剪辑和上传允许重做），到同一 LLM 边界时按“精确 messages + PROMPT_VERSION + 调用配置 + 媒体/任务身份”命中旧响应，并用当前 parser 再验证后复用；输入或契约变化自动失效。research 的完整 `*-research-context.json` 仍可整阶段复用。
 - **纠错窗口中途 resume**：每个成功窗口另写 `<artifact_dir>/correction-windows.jsonl`；命中后整窗回放，连该窗请求回合、搜索、剪辑上传和交付调用都跳过，从第一个未完成窗口继续 live。缓存按 task fingerprint + 每窗 input_hash 匹配；持久化窗口计划只复用 source-id 边界，恢复时按当前媒体/profile 重算 clip 与预算，pending 叶超出当前输入/输出/质量上限会在发车前递归拆半并写 `window_refit_report`。research 窗口笔记按 source-id 区间重映射，不要求新旧几何一致。`--no-resume` 同时关闭两种 resume ledger 的读写，但不删除已有文件，也不改变 pipeline 对完整 stage 输出文件的存在性复用。

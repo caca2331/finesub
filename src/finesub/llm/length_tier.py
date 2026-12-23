@@ -15,7 +15,7 @@ is warned about and not used.
 
 A style's tier changes only on the user's words (owner 2026-11-05): the flows that maintain a style on them
 (`ingest`, `repair`, a human edit) write the 档案 line; a knowledge update after a task writes or changes it only
-when the user's own `--task-summary` asks, and holds the line back otherwise (`tier_line_gate`).
+when the user's own `--task-summary` asks, and holds the line back otherwise (`style_tiers.tier_line_gate`).
 """
 
 from __future__ import annotations
@@ -28,16 +28,11 @@ from typing import Any, Dict, Mapping, Sequence
 from finesub import settings
 from finesub.reporting import current_reporter
 
-from .knowledge.base import _match_normalize
-from .knowledge.node.proposals import LineChange, LineGate
-from .knowledge.style import STYLE_CATEGORY, load_style_entries, profile_fields
+from .style_tiers import LENGTH, first_style_tier
 
 #: The three tiers and their ratios (owner 2026-11-04); the names are the style preset's `[字幕长度]` values,
 #: which the proposal check holds a written tier to (a test pins the two the same).
-TIER_RATIOS: Mapping[str, float] = MappingProxyType({"偏短": 0.8, "标准": 1.0, "偏长": 1.25})
-
-#: The style preset's label for the tier, and the section it counts in.
-TIER_LABEL, PROFILE_SECTION = "字幕长度", "档案"
+TIER_RATIOS: Mapping[str, float] = MappingProxyType(dict(zip(LENGTH.names, (0.8, 1.0, 1.25))))
 
 #: Where a task's ratio came from.
 EXPLICIT, STYLE, CONFIG, DEFAULT, RECORD = "explicit", "style", "config", "default", "record"
@@ -79,39 +74,11 @@ def resolve_task_length_scale(explicit: float | None, *, tier: str = "", style: 
     return TaskLengthScale(settings.SPLIT_LENGTH_SCALE.resolve(config=loaded), source, note=note)
 
 
-def _entry_tier(key: str, text: str) -> str:
-    """The tier an injected style entry states, "" when it states none or one this module does not know."""
-
-    written = profile_fields(text).length
-    if not written or written in TIER_RATIOS:
-        return written
-    current_reporter().warning(
-        "style-length-tier-unknown",
-        f"风格 {key} 的 [字幕长度] 写的是「{written}」，只认 {' / '.join(TIER_RATIOS)}",
-        impact="这套风格的档位不参与，合并门槛按命令行、config.toml 或 1.0 定",
-        action=f"把那一行改成 {' / '.join(TIER_RATIOS)} 之一",
-    )
-    return ""
-
-
 def styles_tier(knowledge_root: str | Path, names: Sequence[str], *, rev: int | None) -> tuple[str, str]:
-    """``(tier, style)``: the first style of ``names`` (in the order named) whose injected text at ``rev``
-    states a known tier, ``("", "")`` when none does. A later style stating another tier is warned about."""
+    """``(tier, style)``: the first style of ``names`` whose injected text states a known `[字幕长度]`
+    (`style_tiers.first_style_tier`)."""
 
-    found = ("", "")
-    for key, text in load_style_entries(knowledge_root, names, rev=rev):
-        tier = _entry_tier(key, text)
-        if not tier:
-            continue
-        if not found[0]:
-            found = (tier, key)
-        elif tier != found[0]:
-            current_reporter().warning(
-                "style-length-tier-stacked",
-                f"叠用的风格档位不同：{found[1]} 是{found[0]}，{key} 是{tier}",
-                impact=f"按点名顺序里第一套写了档位的 {found[1]}（{found[0]}）定合并门槛",
-            )
-    return found
+    return first_style_tier(LENGTH, knowledge_root, names, rev=rev)
 
 
 def task_length_scale(explicit: float | None, recorded: float | None, *, knowledge_root: str | Path | None,
@@ -154,32 +121,3 @@ def warn_window_pick(knowledge_root: str | Path | None, names: Sequence[str], *,
             impact="窗口自选风格时档位不参与：合并门槛照任务的比例",
             action="要按这一档并，用 --style 点名这套风格或给 --split-length-scale 重跑",
         )
-
-
-#: Why a knowledge update skips a `[字幕长度]` change: the user gave no `--task-summary` to ask for one (not
-#: fed back to the model: it may not change the tier at all), or the change moves the line or puts it outside 档案
-#: (fed back, like any other rejection).
-TIER_HELD = "用户没有写本任务的说明（`<task_summary>`），本任务不加、不改、不删 `[字幕长度]`"
-TIER_PROFILE_ONLY = "`[字幕长度]` 只在「档案」节里加、改、删，不挪动、不写进别的节"
-
-
-def tier_line_gate(user_summary: bool) -> LineGate:
-    """A knowledge update's hold on a style's `[字幕长度]` line (owner 2026-11-05): without the user's own task
-    summary (``user_summary`` False) every change that adds, rewrites, removes or moves such a line is skipped;
-    with it, the model decides whether the summary asks for a tier, and only a move or a line landing outside
-    the 档案 section is skipped (a move's `LineChange.section` is where the line is, not where it goes). The flows that maintain a style on the user's words (`ingest`, `repair`, a human edit)
-    apply without this gate."""
-
-    def gate(change: LineChange) -> str:
-        if change.category != STYLE_CATEGORY or not any(
-            payload is not None and _match_normalize(str(payload.get("label") or "")) == _match_normalize(TIER_LABEL)
-            for payload in (change.before, change.after)
-        ):
-            return ""
-        if not user_summary:
-            return TIER_HELD
-        if change.op == "move_line" or (change.after is not None and change.section != PROFILE_SECTION):
-            return TIER_PROFILE_ONLY
-        return ""
-
-    return gate

@@ -34,17 +34,19 @@
 
 | 后端 / 模型 | 能否听音看画 | 实际体验 |
 | --- | :---: | --- |
-| **Gemini 3.8 Flash / Gemini 4 Hydrogen**（API 或 agy） | ✅ 音频 / 视频（Hydrogen 视频未实测） | **主力首选**。质量稳、能直接听音频修同音词，免费 API 额度也能日常用 |
+| **Gemini 3.8 Flash / Gemini 4 Hydrogen / Gemini 4 Helium**（API 或 agy） | ✅ 音频 / 视频（Hydrogen 视频未实测，Helium 照 Hydrogen 填、未实测） | **主力首选**。质量稳、能直接听音频修同音词，免费 API 额度也能日常用 |
 | **Gemini 3.5 Flash Lite** | ✅ | 能力偏弱，仅用于 `efficiency` 便宜档或快速粗纠 |
 | **Claude（Sonnet / Opus，经 Claude Code 或 agy）** | ❌ 纯文本 | 质量不错但 token 消耗偏高；Haiku 不推荐用于知识库更新 |
-| **Codex（GPT-6 Luna / 6.1 Terra / 6.2 Sol）** | ❌ 纯文本 | 纯文本可用；Luna 合并偏保守且不推荐用于知识更新，Terra 与 Sol 尚未实测、可手动绑定 |
+| **Codex（GPT-6 Luna / 6.1 Terra / 6.2 Sol）** | ❌ 纯文本 | 纯文本可用；Luna 合并偏保守且不推荐用于知识更新，Terra 尚未实测、Sol 只做过小规模试用，可手动绑定 |
+| **GPT-6.3 Astra（经 Codex）** | ✅ 音频 / 视频（视频的画面由它按需取帧） | 听得准：带音频纠错比纯文本好得多，也是目前唯一带音频认人比纯文本好的模型（`--diarize judge-audio`）；只在日语对谈上小规模试过，额度消耗高。要先给 FineSub [单独登录 Codex](agent.md#codex-单独登录)，用 `--llm-model local-codex-gpt-6_3-astra` 点名 |
 | **DeepSeek（经 dsh 或自定义 API）** | ❌ 纯文本 | 仅纯文本按窗口跑，性价比高但响应较慢 |
+| **Muse Ember 1.1**（OpenCode 的限时免费模型） | ❌ 纯文本 | 没有按字幕任务评测过；免费额度小，见[用法](agent.md#5-使用-opencode-的免费模型) |
 
 ### 两条选型必知
 
-1. **只有出厂的 Gemini API 和 agy 里的 Gemini 能听音频、看画面。** 其他后端（包括经 OpenRouter 转接的 Gemini）都是纯文本，使用时记得带 `--llm-media text`（或在自定义预设的 `defaults` 里设为 `media = "text"`）。
+1. **出厂的 Gemini API、agy 里的 Gemini 和 Codex 的 GPT-6.3 Astra 能听音频、看画面。** 其他后端（包括经 OpenRouter 转接的 Gemini）都是纯文本，使用时记得带 `--llm-media text`（或在自定义预设的 `defaults` 里设为 `media = "text"`）。
 2. **免费 Gemini 档的两个代价**：
    - **知识更新为尽力而为**：准备任务与知识更新都走免费强模型（每模型每天 20 次请求，且**无 lite 后备**以免静默降质），带准备任务时会先耗掉次数，免费档容易在知识更新阶段用尽当天次数。
-   - **原生联网搜索（`--llm-retrieval native`）受限**：免费 3.x 与 4 Hydrogen 均不支持原生联网，出厂默认免费组跑 `native` 会在启动校验时报错；可配付费 Key，或显式绑定出厂的 `gemini-native-search` 组（含免费 2.5 Flash，但其能力档「低」达不到纠错与知识更新要求的「中」），否则默认走 Exa 本地检索即可。
+   - **原生联网搜索（`--llm-retrieval native`）受限**：免费 3.x 与 4 Hydrogen、4 Helium 均不支持原生联网，出厂默认免费组跑 `native` 会在启动校验时报错；可配付费 Key，或显式绑定出厂的 `gemini-native-search` 组（含免费 2.5 Flash，但其能力档「低」达不到纠错与知识更新要求的「中」），否则默认走 Exa 本地检索即可。
 
 > 模型统一缓存在安装目录的 `models/` 下（会优先复用本机已有的 Hugging Face 缓存）。搬盘与清理方法见 [硬件、磁盘与维护](resources.md)。

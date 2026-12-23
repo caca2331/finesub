@@ -68,14 +68,14 @@ def test_deduped_skips_near_copies_of_kept_ones():
 
 
 def test_ladder_takes_the_largest_n_over_its_line_without_floor_or_cap():
-    bucket = _comments(*[(float(k), f"話題{k}番目のコメント") for k in range(60)])
-    scores = {c.number: 0.99 for c in bucket}
+    bucket = _comments(*[(float(k), f"話題{k}番目のコメント") for k in range(120)])
+    scores = {c.number: 0.5 for c in bucket}
     order = cc.ranked(bucket, scores)
-    assert cc.ladder_count(order, scores) == 55  # 0.99 >= 0.018 * 55, not * 56: no cap below that
-    low = {c.number: 0.01 for c in bucket}
+    assert cc.ladder_count(order, scores) == 102  # 0.5 >= 0.09 + 0.004 * 102, not * 103: no cap below that
+    low = {c.number: 0.05 for c in bucket}
     assert cc.ladder_count(order, low) == 0  # no floor
     steps = {**low, 1: 0.5, 2: 0.2}
-    assert cc.ladder_count(cc.ranked(bucket, steps), steps) == 2  # 0.2 >= 0.036; 0.01 < 0.054
+    assert cc.ladder_count(cc.ranked(bucket, steps), steps) == 2  # 0.2 >= 0.098; 0.05 < 0.102
 
 
 def test_literal_bar_takes_half_the_ties_rounded_up_and_at_least_three():
@@ -88,10 +88,10 @@ def test_literal_bar_takes_half_the_ties_rounded_up_and_at_least_three():
     assert cc.literal_count(order[:2], {k: Fraction(0) for k in scores}) == 2
 
 
-def test_probabilities_are_clipped_before_the_bar():
-    bucket = _comments((1.0, "あいうえお"), (2.0, "かきくけこ"))
-    kept = cc.decisions_kept(bucket, {1: 0.0, 2: 1.0})
-    assert [c.number for c in kept] == [2]  # 0.99 >= 0.018; the clipped 0.01 < 0.036
+def test_probabilities_rank_unclipped():
+    bucket = _comments((1.0, "あいうえお"), (2.0, "かきくけこ"), (3.0, "さしすせそ"))
+    kept = cc.decisions_kept(bucket, {1: 0.995, 2: 1.0, 3: 0.0})
+    assert [c.number for c in kept] == [2, 1]  # clipped to 0.99 the two would tie, and track order puts 1 first
 
 
 def test_super_chats_are_kept_unasked_in_track_order():

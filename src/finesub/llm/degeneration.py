@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Mapping, Sequence
 
 from .chunking import Seam, SubtitleWindow
 from .output_protocol import TranslatedCsvSegment
+from .routing.model_catalog import Capability
 
 #: `unmerged` needs this many seams read 可并 and at most this percent of them merged ...
 UNMERGED_MIN_SEAMS = 20
@@ -129,16 +130,16 @@ class Thinking:
 
 
 def reports_thinking(backend: str, usage: Any, attempt: Mapping[str, Any] | None = None) -> bool:
-    """Whether a call's usage says how much it thought, so that 0 means none.
+    """Whether a call's usage says how much it thought, so that 0 means it skipped what it should have done.
 
     - Gemini's API: always (`thoughtsTokenCount`, left out when 0).
     - A local agent: what its driver stamped on the answering attempt (`thinking_reported`,
       `LocalAgentDriver.reports_thinking`): Codex does, agy does for its Gemini models and not for others, Claude
-      Code does, CodeBuddy and dsh do not. An attempt without the stamp (a conversational session) does not. A
-      Claude model never, for the reason below, whichever CLI ran it.
-    - Anthropic: never. Its thinking is adaptive -- at an effort level the model decides whether to think, and a
-      reply that did not is its call, which the same model asked the same way would make again -- so its count
-      (`provider_transports` reads it into the usage for the books) does not trigger the zero-thinking retry.
+      Code does, CodeBuddy and dsh do not. An attempt without the stamp (a conversational session) does not.
+      A Claude model never, whichever CLI ran it: at an effort level its thinking is adaptive, so a 0 is its call,
+      which asking again does not change.
+    - Anthropic: never, for the same reason: its count (`provider_transports` reads it into the usage for the books)
+      does not trigger the zero-thinking retry.
     - Any other API: when its usage carries a reasoning count (`completion_tokens_details.reasoning_tokens`).
     """
 
@@ -158,7 +159,10 @@ def reports_thinking(backend: str, usage: Any, attempt: Mapping[str, Any] | None
 
 
 def thinking_of(result: Any) -> Thinking:
-    """How much the call behind ``result`` (an `LLMCallResult`) thought, and what it was asked to."""
+    """How much the call behind ``result`` (an `LLMCallResult`) thought, and what it was asked to.
+
+    A model of the high tier is not held to it (owner 2026-12-22): its 0 reads as unknown. GPT-6.3 Astra thinks about
+    100 tokens over a whole window at `medium`, so a 0 is close to its usual, not a lapse."""
 
     from .client import extract_token_distribution
 
@@ -177,9 +181,12 @@ def thinking_of(result: Any) -> Thinking:
     if not reports_thinking(str(getattr(result, "backend", "") or ""), usage, attempt):
         return Thinking(None, level, budget)
     turn = (attempt.get("usage") or {}).get("turn_reasoning_output_tokens")
-    if isinstance(turn, int) and not isinstance(turn, bool):
-        return Thinking(turn, level, budget)  # this turn's own, beside a resumed conversation's running total
-    return Thinking(int(tokens["thinking_tokens"]), level, budget)
+    # A turn's own count, beside a resumed conversation's running total.
+    own = isinstance(turn, int) and not isinstance(turn, bool)
+    thought = turn if own else int(tokens["thinking_tokens"])
+    if not thought and getattr(result, "capability", None) == Capability.HIGH:
+        return Thinking(None, level, budget)
+    return Thinking(thought, level, budget)
 
 
 @dataclass(frozen=True)

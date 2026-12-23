@@ -72,11 +72,12 @@ finesub relocate --reset             # 搬回安装目录
 | 配置节 | 管什么 | 详看哪一页 |
 | --- | --- | --- |
 | `[api]` | 远程 API 全局 HTTP 代理 | [模型路由与代理](model-routing.md) |
-| `[asr]` | 默认转写后端、补漏转、强制对齐、唱歌检测、MOSS Pro 与 Gemini 转写的扣费开关 | [转写后端选择](asr-backends.md) / [命令行选项全表](../reference/cli-options.md) |
+| `[asr]` | 默认转写后端、补段的替补、补漏转、强制对齐、唱歌检测、MOSS Pro 与 Gemini 转写的扣费开关 | [转写后端选择](asr-backends.md) / [命令行选项全表](../reference/cli-options.md) |
 | `[llm]` | 预设、路由绑定、执行策略、本机 Agent 并发/超时、重试、风格、弹幕浓缩 | [模型路由](model-routing.md) / [本机 Agent 与运行环境参考](../reference/agent-and-runtime.md) |
 | `[chunking]` | 覆盖准备任务分块与纠错窗口的字幕 token 上限（`0` 关闭） | [命令行选项全表](../reference/cli-options.md#分块上限覆盖与窗口失败边界) |
 | `[providers]` / `[pools]` | 开关某家 API 服务、挑选和排序 Key 池 | [环境变量与 API Key](env.md) |
 | `[segmentation]` / `[vad]` / `[separator]` / `[postprocess]` | 字幕长短、Silero 辅助、人声分离开关、停留时间与空条 | [参数调优](tuning.md) / [命令行选项全表](../reference/cli-options.md) |
+| `[run]` | 重试用尽后是否带着问题继续（`accept_flawed`） | [重试用尽之后](../reference/rerun-and-batch.md#重试用尽之后) |
 | `[share]` | 共享知识库远端地址与签名公钥 | [知识库](knowledge.md) / [自建共享库](share-server.md) |
 | `[runtime]` | 安装版运行环境健康校验与自动修复 | [运行环境核对、重建与新版本提醒](../reference/agent-and-runtime.md#运行环境核对重建与新版本提醒) |
 | `[cli]` | 开关新版本提醒（`update_check = false`） | [运行环境核对、重建与新版本提醒](../reference/agent-and-runtime.md#运行环境核对重建与新版本提醒) |

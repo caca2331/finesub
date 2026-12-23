@@ -44,6 +44,7 @@ from ...session_checkpoint import SessionCheckpointStore
 from ...token_budget import TokenCounter
 from ...web_search import WebSearchClient
 from .commit import _append_window_cache, _load_window_cache, _window_input_hash, window_prompt_version
+from .flawed import BATCH_LEAST, FlawedBatchError
 from .metadata import _window_audio_label
 
 
@@ -200,6 +201,8 @@ class ResumeLedger:
     #: What this run committed, written or not (`--no-resume` writes nothing): pass 3 reads which knowledge
     #: entries each window was shown from here and from `records`
     committed: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    #: `--accept-flawed`: whether a window accepted flawed is replayed. Without it the window is asked again.
+    accept_flawed: bool = False
 
     def load(self) -> None:
         if self.enabled and self.path is not None:
@@ -258,10 +261,14 @@ class ResumeLedger:
         and read-only context, entries aside), or an answer that no longer passes the current validator for
         the variant the record names. A record naming a variant or tier that no longer exists (a deleted
         variant) counts as one that no longer passes: it is redone, never an error. Which prompt version
-        answered it is not asked (`commit.window_prompt_version`)."""
+        answered it is not asked (`commit.window_prompt_version`). A window accepted flawed is replayed as it was
+        accepted, and only while the run accepts such windows."""
 
         record = self.record(window.chunk_id) if self.enabled else None
         if not record or record.get("split_into"):
+            return None
+        flawed = bool(record.get("flawed"))
+        if flawed and not self.accept_flawed:
             return None
         if record.get("input_hash_core") != _window_input_hash(window):
             return None
@@ -279,6 +286,7 @@ class ResumeLedger:
                 # resume's refit or a parallel resume does not show yet: their form is checked, not the tracks;
                 # the speaker book takes only the cells this run's window allows (`SpeakerBook.record`)
                 spk_any_track=True,
+                flawed=flawed,
             )
         except (TypeError, ValueError):
             return None
@@ -392,9 +400,12 @@ class RequestTurnProduct:
     #: validates this ``LLMCallResult`` as attempt 0 instead of calling.
     delivered: Any = None
     #: `--style auto` on the fast window: the recorded `StyleChoice` and the
-    #: picked style's full block, which rides in the fill turn.
+    #: picked style's full block, which rides in the fill turn. With no fill turn
+    #: (no ``request_reply``): the style of a window that went on without a pick,
+    #: shown in the opening, which then asks for none (`_compose_window_messages`);
+    #: "" there: no default style either (a correct-only task). None = no style to give.
     style_choice: Any = None
-    style_fill_block: str = ""
+    style_fill_block: str | None = None
 
 
 @dataclass
@@ -425,6 +436,9 @@ class CorrectionRun:
     max_retries_per_window: int
     max_replacements_per_window: int
     max_search_queries_per_window: int
+    #: `--accept-flawed`: a window whose retries ran out keeps what passed and shows the source text for the rest
+    #: (`flawed.salvage`), instead of stopping the task.
+    accept_flawed: bool
     parallel_window_limit: int
     task_artifact_dir: str | Path | None
     task_id: str
@@ -520,6 +534,14 @@ class CorrectionRun:
     proofread_windows: Dict[str, int] = field(default_factory=dict)
     #: windows replayed from the ledger that another prompt version answered: version -> count (`note_replay`)
     older_prompt_windows: Dict[str, int] = field(default_factory=dict)
+    #: windows this run accepted flawed, with how many of their sources show their own text (`note_accepted`)
+    flawed_windows: Dict[str, int] = field(default_factory=dict)
+    #: windows this run asked and a model answered (neither replays nor what the content filter blocked): how many,
+    #: and how many of them were accepted flawed
+    answered_windows: int = 0
+    answered_flawed: int = 0
+    #: windows an earlier run accepted flawed and this one replayed: the same count (`note_replay`)
+    replayed_flawed: Dict[str, int] = field(default_factory=dict)
     _tally_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def count_repair_round(self) -> None:
@@ -536,6 +558,29 @@ class CorrectionRun:
         with self._tally_lock:
             return self.filter_avoided_models.setdefault(window.chunk_id.split("-", 1)[0], set())
 
+    def note_accepted(self, chunk_id: str, uncorrected: int | None = None, *, blocked: bool = False) -> None:
+        """Count a window this run asked, now in the ledger; ``uncorrected``: accepted flawed, with that many of its
+        sources showing their own text. Raises once flawed windows are most of the run (`flawed.FlawedBatchError`).
+        ``blocked``: by the content filter, which says something of the material and nothing of the model or the
+        settings, so it counts neither way there (owner 2026-12-22)."""
+
+        with self._tally_lock:
+            if uncorrected is not None:
+                self.flawed_windows[chunk_id] = uncorrected
+            if blocked:
+                return
+            self.answered_windows += 1
+            if uncorrected is None:
+                return
+            self.answered_flawed += 1
+            flawed, answered = self.answered_flawed, self.answered_windows
+        if flawed >= BATCH_LEAST and flawed * 2 > answered:
+            raise FlawedBatchError(
+                f"{flawed} of the {answered} correction windows answered in this run failed all their retries: the model or "
+                "a setting is likely wrong, so --accept-flawed stops here. Fix that, then run the task once without "
+                "--accept-flawed (--no-accept-flawed where the config sets it): the windows already accepted are asked "
+                "again only that way.")
+
     def note_unmerged(self, chunk_id: str) -> None:
         with self._tally_lock:
             self.unmerged_windows.append(chunk_id)
@@ -549,10 +594,13 @@ class CorrectionRun:
             self.proofread_windows[status] = self.proofread_windows.get(status, 0) + 1
 
     def note_replay(self, window: SubtitleWindow) -> None:
-        """Count a window replayed from the ledger when another prompt version answered it, as the drivers
-        commit it: a record read but not replayed is not counted."""
+        """Count a window replayed from the ledger when another prompt version answered it, or when it was accepted
+        flawed, as the drivers commit it: a record read but not replayed is not counted."""
 
         record = self.ledger.record(window.chunk_id) or {}
+        if record.get("flawed"):
+            with self._tally_lock:
+                self.replayed_flawed[window.chunk_id] = len(record["flawed"].get("uncorrected") or ())
         recorded = str(record.get("prompt_version") or "")
         if recorded == window_prompt_version(window):
             return

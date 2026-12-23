@@ -569,71 +569,79 @@ def _cmd_ingest(args: argparse.Namespace) -> _Lines:
     return lines
 
 
-def _cmd_adopt_base_style(args: argparse.Namespace) -> _Lines:
-    """Overlay the factory default style onto existing styles (`node/base_style.py`).
+def _cmd_migrate_style(args: argparse.Namespace) -> _Lines:
+    """Bring existing styles up to what moved since they were written (`node/style_migrations`).
 
-    ``--subject`` names one style, whether or not it is still waiting; without
-    it every style on the pending list is done. Same three stages as `repair`.
+    Every style still waiting, each through the migrations it waits for. ``--subject`` names one style; when it
+    waits for none it goes through all that apply to it, so one that came from a share, or whose migration was
+    reverted, can be redone. Same three stages as `repair`.
     """
 
     from ..client import OutputCutOff
-    from .node.base_style import pending_styles, render_base_style_prompt, run_base_style_session
     from .node.render import HandleMap
+    from .node.style_migrations import MIGRATIONS, waiting
+    from .node.style_migrations.core import live_styles, run_migration
 
+    from .name_check import pending_edits_hold
+
+    lands = args.execute and args.apply
+    if lands:
+        # As in the name check: a rendered/ file edited before the landing would be harvested after it as the
+        # person's edits back to the old lines.
+        from .node.edit import harvest_rendered_edits_at_run_start
+
+        harvest_rendered_edits_at_run_start(args.root)
     repo = _repo(args)
+    hold = pending_edits_hold(repo)
+    if hold and lands:
+        raise SystemExit(f"error: {hold}，迁移没有跑：现在写入，下次收割会把它改回去；先处理这些文件")
+    lines: _Lines = [f"{hold}，下面没算上；--apply 会先把它们收进库"] if hold else []
     if args.subject:
         resolved = _resolve_subject(repo, args.subject)
         if resolved.category != STYLE_CATEGORY:
             raise SystemExit(f"error: {args.subject!r} 是 {resolved.category} 条目，不是风格")
-        targets = [resolved.subject_id]
+        subject_id = resolved.subject_id
+        targets = [(subject_id, waiting(repo, subject_id)
+                    or [m for m in MIGRATIONS if m.applies(repo.store, subject_id)])]
     else:
-        live = {s.local_id for s in repo.subjects(STYLE_CATEGORY)}
-        targets = [i for i in pending_styles(repo.store) if i in live]
-    if not targets:
-        return ["没有待迁移的风格"]
-    lines: _Lines = []
+        targets = [(style, waiting(repo, style)) for style in live_styles(repo.store)]
+    if not any(migrations for _style, migrations in targets):
+        return [*lines, "没有待迁移的风格"]
     client = _role_client(args.llm_model) if args.execute else None
-    for subject_id in targets:
-        subject = repo.store.node(subject_id)
-        surface = subject.payload.get("surface", subject_id) if subject else subject_id
-        lines.append(f"— {surface}")
-        if not args.execute:
-            prompt = render_base_style_prompt(repo, subject_id, HandleMap())
-            lines.append(f"  dry-run: 迁移 prompt 已渲染（{len(prompt)} 字）；--execute 跑迁移会话")
-            continue
-        try:
-            result = run_base_style_session(repo, subject_id, client=client, apply=args.apply)
-        except OutputCutOff as exc:
-            # Styles before this one are already applied: say so, then stop (as `repair` does).
-            raise SystemExit("\n".join([*lines, f"error: {exc}"])) from exc
-        if args.apply:
-            report = result["apply_report"]
-            if report.get("rolled_back"):
-                lines.append(f"  整批回滚：{report.get('rollback_reason')}——腾出位置后重跑")
-            else:
-                lines.append(f"  rev {report.get('rev')}：加了 {len(result['added'])} 行")
-                lines.extend(f"  加了（{section}）：{row}" for section, row in result["added"])
-            if result["kept_pending"]:
-                lines.append(f"  这套风格仍算没补（{result['kept_pending']}），之后用 --subject 重跑")
-            lines.extend(
-                f"  落库时跳过（{row.get('section')}）：{row.get('reason')}" for row in report.get("skipped", [])
-            )
-        else:
-            lines.append("  提案（没落库；--apply 才写）：")
-            lines.extend(
-                f"    （{p.get('section')}）{row}"
-                for p in result["proposals"]
-                for row in str(p.get("content", "")).splitlines() if row.strip()
-            )
-        lines.extend(f"  拒收：{row}" for row in result["refused"])
-        for row in result["skipped"]:
-            if "raw" in row:
-                lines.append(f"  没加：{row['raw']}")
-            else:
-                lines.append(
-                    f"  没加 [{row['label']}]（{row['section']}）：{row['why']}"
-                    + (f"——{row['line']}" if row["line"] else "")
+    for subject_id, migrations in targets:
+        for migration in migrations:
+            subject = repo.store.node(subject_id)
+            surface = subject.payload.get("surface", subject_id) if subject else subject_id
+            lines.append(f"— {surface}：{migration.title}")
+            if not args.execute:
+                prompt = migration.render(repo, subject_id, HandleMap())
+                lines.append(f"  dry-run: 迁移 prompt 已渲染（{len(prompt)} 字）；--execute 跑迁移会话")
+                continue
+            try:
+                result = run_migration(migration, repo, subject_id, client=client, apply=args.apply)
+            except OutputCutOff as exc:
+                # What came before this one is already applied: say so, then stop (as `repair` does).
+                raise SystemExit("\n".join([*lines, f"error: {exc}"])) from exc
+            changes = [f"  {row}" for row in result["changes"]] or ["  没有要改的行"]
+            if args.apply:
+                report = result["apply_report"]
+                if report.get("rolled_back"):
+                    lines.append(f"  整批回滚：{report.get('rollback_reason')}——处理后重跑")
+                else:
+                    lines.append(f"  rev {report.get('rev')}")
+                    lines.extend(changes)
+                if result["kept_pending"]:
+                    lines.append(f"  这一项仍算没迁移（{result['kept_pending']}），之后用 --subject 重跑")
+                lines.extend(
+                    f"  落库时跳过（{row.get('section')}）：{row.get('reason')}" for row in report.get("skipped", [])
                 )
+            elif result["broken"]:
+                lines.append(f"  {result['broken']}")
+            else:
+                lines.append("  提案（没落库；--apply 才写）：")
+                lines.extend(changes)
+            lines.extend(f"  拒收：{row}" for row in result["refused"])
+            lines.extend(f"  {row}" for row in result["notes"])
     return lines
 
 
@@ -658,7 +666,7 @@ def _cmd_glossary_fetch(args: argparse.Namespace) -> _Lines:
 # are lock-free telemetry by design (busy_timeout), and holding the write
 # lock through a web-search session would block real writers for minutes.
 _MUTATING = {"edit", "new", "retire", "split", "ack", "revert", "restore", "phase-b", "repair",
-             "candidates", "ingest", "adopt-base-style", "glossary"}
+             "candidates", "ingest", "migrate-style", "glossary"}
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -788,15 +796,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ingest.add_argument("--apply", action="store_true", help="apply the proposals through validate→apply")
     ingest.set_defaults(func=_cmd_ingest)
 
-    adopt = sub.add_parser(
-        "adopt-base-style",
-        help="overlay the factory default style onto styles written before it (dry-run by default)",
+    migrate = sub.add_parser(
+        "migrate-style",
+        help="bring styles written earlier up to the current factory default and tiers (dry-run by default)",
     )
-    adopt.add_argument("--subject", help="one style (default: every style still waiting)")
-    adopt.add_argument("--execute", action="store_true", help="run the session (spends quota)")
-    add_routing_arguments(adopt)
-    adopt.add_argument("--apply", action="store_true", help="apply the proposals through validate→apply")
-    adopt.set_defaults(func=_cmd_adopt_base_style)
+    migrate.add_argument("--subject", help="one style (default: every style still waiting)")
+    migrate.add_argument("--execute", action="store_true", help="run the session (spends quota)")
+    add_routing_arguments(migrate)
+    migrate.add_argument("--apply", action="store_true", help="apply the proposals through validate→apply")
+    migrate.set_defaults(func=_cmd_migrate_style)
 
     report = sub.add_parser(
         "report", help="read-only signals report: what matched, landed and held up, per entry (no model calls)")

@@ -35,7 +35,7 @@ from finesub.reporting import current_reporter, reporter_delivers
 from finesub_bootstrap.fsops import is_directory_link, remove_tree, write_atomic
 from finesub_bootstrap.locks import LockUnavailable, holding_activity, holding_lock
 from finesub_bootstrap.processes import no_window
-from . import codex_connection, codex_login, delivery
+from . import codex_connection, codex_login, codex_media_turn, delivery
 from .channels import SPILL_DIRNAME, ChannelLimits, part_list, text_units, write_document_parts
 from .agent_paths import (
     AgentEpisodeLocation,
@@ -295,6 +295,23 @@ AGENT_TASK_PROMPT_STDIN_ONLY = (
     "optional stateless repair context are in the appended <stdin> JSON, which "
     "is your only input. "
 ) + _AGENT_TASK_PROMPT_TAIL
+#: Codex with audio (`codex_media_turn`): the attachments follow the JSON as
+#: input of their own, each after a line with the name its message gives it.
+_AGENT_TASK_PROMPT_CODEX_HEARS = (
+    "You are a FineSub multimodal execution backend. The exact chat messages "
+    "and optional stateless repair context are in the appended <stdin> JSON. "
+    "The audio attachments those messages name follow the JSON, each after a "
+    "line with its filename; you hear them directly, there is no file to open. "
+)
+AGENT_TASK_PROMPT_CODEX_MEDIA = _AGENT_TASK_PROMPT_CODEX_HEARS + _AGENT_TASK_PROMPT_TAIL
+#: The same with a video: Codex takes none, so what follows is its sound.
+AGENT_TASK_PROMPT_CODEX_VIDEO = (
+    _AGENT_TASK_PROMPT_CODEX_HEARS
+    + "An .mp4 attachment is a video: what follows the JSON is its whole sound, "
+    "and its pictures come only from the tool video_read, on the same clock. "
+    "Before you answer, use it where the picture can settle something the "
+    "messages ask for. "
+) + _AGENT_TASK_PROMPT_TAIL
 AGENT_TASK_PROMPT_TOOL_SESSION = (
     "You are a FineSub task-runtime worker. The exact worker bootstrap is in "
     "the appended <stdin> JSON. Use only the entitled tools from the MCP "
@@ -429,7 +446,7 @@ def agy_first_step_media(
 AGY_TASK_PARTS_DIR = ("input", "task")
 
 
-def agy_pieces_note(note: str, pieces: Sequence[tuple[str, float, float]]) -> str:
+def media_pieces_note(note: str, pieces: Sequence[tuple[str, float, float]]) -> str:
     """The text block after a media attachment cut into several pieces: the
     template ``note`` filled with each piece's file name and its (start, end)
     in seconds of the whole."""
@@ -1699,6 +1716,33 @@ class DshDriverConfig(AgentDriverConfig):
 
 
 @dataclass(frozen=True)
+class OpenCodeDriverConfig(AgentDriverConfig):
+    """OpenCode on its own provider's free models.
+
+    Everything a call needs rides one per-run config (`OPENCODE_CONFIG`) and
+    a home of its own (`XDG_*`), so the user's configuration, sessions and
+    login are neither read nor written. Without the login only the free
+    models of OpenCode's own provider answer: this driver cannot spend money.
+    """
+
+    command: tuple[str, ...] = ("opencode",)
+    # Every behaviour in `OpenCodeLocalAgentDriver`'s docstring was measured
+    # on this release (2026-12-22).
+    min_version: str = "2.3.2"
+    # A call's home, session store included, goes when the call ends: there
+    # is no conversation to resume.
+    conversation_ttl_seconds: float = 0.0
+    # `tool_output` in the per-run config, stock 2,000 lines / 51,200 bytes.
+    # Raised, a 900 KB reply and a 180 KB `isError` one reached the model
+    # whole, and so did an 810,000-character first message on stdin (read off
+    # the request bodies at a fake endpoint, 2026-12-22): the reply limits
+    # stay unknown (0).
+    tool_output_max_lines: int = 1_000_000
+    tool_output_max_bytes: int = 20_000_000
+    mcp_opening: str = "inline"
+
+
+@dataclass(frozen=True)
 class AgentCapsule:
     episode_id: str
     root: Path
@@ -1875,8 +1919,8 @@ CODEX_HARNESS_HOME_DIRNAME = ".codex-home"
 #:
 #: The rest hand the model a tool or pull outside context in, and a worker
 #: needs none of them: it reads its task from stdin or MCP (a shell command is
-#: already a violation) and only agy takes media. The list is my-agent-dispatch's
-#: `none` level (Codex 0.157.1-0.160.0) less `code_mode_host`, `code_mode` and
+#: already a violation), and media reaches it through `codex_media_turn`.
+#: The list is my-agent-dispatch's `none` level (Codex 0.157.1-0.160.0) less `code_mode_host`, `code_mode` and
 #: `code_mode_only`: without code mode's host the model has no tool at all
 #: (docs/llm_local_agent_agy.md), and code mode's own tools go through the model
 #: catalog instead (`_codex_model_catalog`). `plugins` and `remote_plugin` also
@@ -1895,7 +1939,7 @@ CODEX_DISABLED_FEATURES = {
         for name in (
             "shell_tool", "unified_exec", "view_image", "browser_use",
             "browser_use_external", "computer_use", "image_generation", "multi_agent",
-            "multi_agent_v2", "skill_search", "skill_mcp_dependency_install", "sleep_tool",
+            "multi_agent_v2", "skill_mcp_dependency_install", "sleep_tool",
             "tool_suggest", "goals", "workspace_dependencies",
             "default_mode_request_user_input",
         )
@@ -1951,7 +1995,7 @@ _CODEX_HOME_READ_ENTRIES = re.compile(
 #: (`arg0`, `arg0-windows`), `.sandbox` the sandbox's log (seen on 0.171.0).
 _CODEX_HOME_OWN_ENTRIES = re.compile(
     r"[^/]*\.sqlite[^/]*|\.tmp|tmp|\.sandbox|log|sessions|models_cache\.json|installation_id"
-    r"|thread-writer-locks|skills/\.system|auth\.json|auth\.lock"
+    r"|thread-writer-locks|skills/\.system|auth\.json(\.lock)?|auth\.lock|\.sandbox_migration"
 )
 #: Unfamiliar home entries already reported in this process.
 _REPORTED_CODEX_HOME_ENTRIES: set[str] = set()
@@ -3128,6 +3172,7 @@ def _normalize_events(
     native_search: bool,
     max_bytes: int,
     extra_entitled: frozenset[str] = frozenset(),
+    media: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any], list[str], str]:
     raw_text = _read_event_text(raw_path, vendor="Codex", max_bytes=max_bytes)
     normalized: list[dict[str, Any]] = []
@@ -3189,6 +3234,16 @@ def _normalize_events(
                     violations.append(
                         f"target invoked forbidden tool {server_name}/{tool_name}"
                     )
+            elif item_type == "dynamic_tool_call":
+                # `codex_media_turn` registers one, for a call with a video.
+                row["tool"] = str(item.get("tool") or "")
+                row["arguments"] = item.get("arguments")
+                if row["tool"] != codex_media_turn.VIDEO_TOOL:
+                    violations.append(f"target invoked forbidden tool {row['tool']}")
+            elif item_type == "context_compaction" and media:
+                # A resumed conversation past the audio a request holds: Codex drops
+                # its oldest recordings whole and keeps the text (2026-12-22).
+                pass
             elif item_type in _FORBIDDEN_ITEM_TYPES:
                 violations.append(f"target invoked forbidden tool {item_type}")
             elif item_type not in _ALLOWED_ITEM_TYPES:
@@ -3298,6 +3353,37 @@ def claude_entitled_tools(native_search: bool) -> frozenset[str]:
     """The exact Claude built-in tool set available to this call."""
 
     return CLAUDE_SEARCH_TOOLS if native_search else frozenset()
+
+
+#: The agent every OpenCode call runs as, declared in its per-run config.
+OPENCODE_AGENT_NAME = "finesub"
+#: Replaces OpenCode's own coding prompt; OpenCode still appends the model's
+#: name, the date and the working directory.
+OPENCODE_SYSTEM_PROMPT = _prompt_template("opencode_agent_system_v1.md")
+#: The home one OpenCode call runs from, inside its capsule. About 31 MB
+#: before the first request (its database), so it never outlives the call.
+OPENCODE_HOME_DIRNAME = "opencode-home"
+#: How OpenCode names a tool of the harness server when code mode is off.
+_OPENCODE_TOOL_PREFIX = f"{MCP_SERVER_NAME}_"
+
+
+def opencode_permissions(tools: Sequence[str]) -> list[dict[str, str]]:
+    """The agent's rules, in order; the last match wins.
+
+    Denied for every resource, a tool is not offered at all, which leaves the
+    harness's own tools and `read`.
+
+    `read` is there because OpenCode's free models expect a request to offer
+    `read` or `execute` and refuse one with neither (429
+    `FreeUsageLimitError`, 2026-12-22); the task itself arrives whole on
+    stdin and does not need it (owner 2026-12-22: keep it). It covers the
+    capsule's `input/` alone: the rest of the cwd, `..` and absolute paths
+    outside are refused.
+    """
+
+    rules = [("*", "*", "deny"), ("read", "input/*", "allow")]
+    rules += [(f"{_OPENCODE_TOOL_PREFIX}{name}", "*", "allow") for name in tools]
+    return [{"action": action, "resource": resource, "effect": effect} for action, resource, effect in rules]
 
 
 def _codebuddy_authentication_required(text: str) -> bool:
@@ -3461,6 +3547,20 @@ def local_agent_execution_profiles() -> dict[str, dict[str, Any]]:
                 ],
             },
             "sandbox": "project_pretool_hook",
+        },
+        "LOCAL_OPENCODE": {
+            "driver_id": "opencode",
+            "protocol_version": "opencode-run-json-v1",
+            "configuration": {
+                "session": "ephemeral",
+                "events": "jsonl",
+                "user_configuration": "excluded_by_own_home",
+                "system_prompt_sha256": _sha256(OPENCODE_SYSTEM_PROMPT.encode("utf-8")),
+                "permissions": opencode_permissions(()),
+                "policy_enforcement": "agent_permission_rules",
+            },
+            "toolset": {"completion": ["capsule_input_read"], "native": []},
+            "sandbox": "agent_permission_rules",
         },
         "LOCAL_DSH": {
             "driver_id": "dsh",
@@ -4435,6 +4535,94 @@ def _normalize_agy_events(
     return normalized, usage, violations, final_content
 
 
+def _normalize_opencode_events(
+    raw_path: Path, *, max_bytes: int, extra_entitled: frozenset[str] = frozenset()
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[str], str]:
+    """An `opencode run --format json` stream -> event rows.
+
+    One step is one model request: `step_start`, its `text` and `tool_use`
+    parts, then `step_finish` with that request's tokens. The answer is the
+    text of the last step. `tokens.input` leaves the cache out, and
+    `tokens.output` leaves the reasoning out.
+    """
+
+    normalized: list[dict[str, Any]] = []
+    violations: list[str] = []
+    texts: list[str] = []
+    totals = dict.fromkeys(
+        ("input_tokens", "output_tokens", "reasoning_output_tokens",
+         "cache_read_input_tokens", "cache_creation_input_tokens"), 0
+    )
+    steps = 0
+    last_event = ""
+    raw_text = _read_event_text(raw_path, vendor="OpenCode", max_bytes=max_bytes)
+    for line_number, line in enumerate(jsonl.lines(raw_text), 1):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            event = None
+        if not isinstance(event, Mapping):
+            violations.append(f"invalid JSON event at line {line_number}")
+            continue
+        last_event = str(event.get("type") or "unknown")
+        row: dict[str, Any] = {"event": last_event}
+        handle = str(event.get("sessionID") or "").strip()
+        if handle:
+            row["conversation_handle"] = handle
+        part = event.get("part") if isinstance(event.get("part"), Mapping) else {}
+        if last_event == "step_start":
+            texts = []
+        elif last_event == "text":
+            texts.append(str(part.get("text") or ""))
+        elif last_event == "tool_use":
+            state = part.get("state") if isinstance(part.get("state"), Mapping) else {}
+            name = str(part.get("tool") or "unknown")
+            bare = name.removeprefix(_OPENCODE_TOOL_PREFIX)
+            ours = bare != name and bare in extra_entitled
+            row["tool"] = bare if ours else name
+            if ours:
+                row["server"] = MCP_SERVER_NAME
+            row["status"] = str(state.get("status") or "")
+            if row["status"] == "error":
+                # A refused read, a tool that is not there: OpenCode said no
+                # and the turn went on.
+                row["error"] = str(state.get("error") or "")[:1000]
+            elif not ours and name != "read":
+                violations.append(f"target invoked forbidden tool {name}")
+        elif last_event == "step_finish":
+            steps += 1
+            tokens = part.get("tokens") if isinstance(part.get("tokens"), Mapping) else {}
+            cache = tokens.get("cache") if isinstance(tokens.get("cache"), Mapping) else {}
+            reasoning = int(tokens.get("reasoning") or 0)
+            step = {
+                "input_tokens": int(tokens.get("input") or 0),
+                "output_tokens": int(tokens.get("output") or 0) + reasoning,
+                "reasoning_output_tokens": reasoning,
+                "cache_read_input_tokens": int(cache.get("read") or 0),
+                "cache_creation_input_tokens": int(cache.get("write") or 0),
+            }
+            for key, value in step.items():
+                totals[key] += value
+            row.update(reason=str(part.get("reason") or ""), usage=step)
+        elif last_event == "error":
+            error = event.get("error") if isinstance(event.get("error"), Mapping) else {}
+            row["error_type"] = str(error.get("type") or "")
+            row["error"] = str(error.get("message") or error or "unknown error")[:1000]
+            if isinstance(error.get("status"), int):
+                row["status_code"] = error["status"]
+        normalized.append(row)
+    if last_event not in ("step_finish", "error"):
+        violations.append("OpenCode event stream ended inside a step")
+    usage: dict[str, Any] = {**totals, "source": OPENCODE_USAGE_SOURCE} if steps else {}
+    return normalized, usage, violations, "\n\n".join(text for text in texts if text.strip()).strip()
+
+
+#: `usage["source"]` of an OpenCode call: the sum over its `step_finish` events.
+OPENCODE_USAGE_SOURCE = "opencode_step_events"
+
+
 def probing_driver(driver: "LocalAgentDriver") -> "LocalAgentDriver":
     """The same driver, but unable to answer from a different allowance.
 
@@ -5093,6 +5281,12 @@ class LocalAgentDriver:
                 native_search=native_search
             ),
         )
+
+    def media_login_command(self) -> str:
+        """The login the user still has to run before this CLI takes audio or
+        video; "" when none is needed, or when that cannot be told."""
+
+        return ""
 
     def check_environment(self) -> str:
         """Checks a probe-clean driver still wants to make on its surroundings.
@@ -6238,6 +6432,7 @@ class CodexLocalAgentDriver(LocalAgentDriver):
     def run(self, messages: Sequence[Mapping[str, Any]], **kwargs: Any) -> AgentExecutionResult:
         local = self._call_local
         local.carried = local.home = local.fork = local.thread_usage = None
+        local.media = False
         local.ephemeral = True
         try:
             local.connection = codex_connection.read_connection()
@@ -6553,6 +6748,25 @@ class CodexLocalAgentDriver(LocalAgentDriver):
             _WARNED_CODEX_LOGIN_MISSING.add(True)
             _warn_codex_login_fallback(state)
         return "user"
+
+    def media_login_command(self) -> str:
+        """As `_home_kind` and `_media_argv` would find it at the call, asked
+        before the run: media never goes from the user's own home. Only a clear
+        "not logged in" counts; anything else is left to the call to report."""
+
+        probe = self.probe()
+        if not probe.available or not probe.no_user_config or not getattr(self.config, "harness_home", False):
+            return ""
+        try:
+            connection = codex_connection.read_connection()
+        except codex_connection.CodexConnectionError:
+            return ""
+        if connection.credentials_from_env:
+            return ""
+        state = self._login_status(connection)
+        if state is None or state.logged_in or not state.answered:
+            return ""
+        return codex_login.login_command()
 
     def _login_status(
         self, connection: codex_connection.CodexConnection
@@ -6940,6 +7154,14 @@ class CodexLocalAgentDriver(LocalAgentDriver):
         catalog = self._model_catalog(capsule.root.parent)
         if catalog is not None:
             argv.extend(("--config", f'model_catalog_json="{catalog.as_posix()}"'))
+        if getattr(self._call_local, "media", False):
+            # Kept where the plain call below keeps its session: a repair resumes it.
+            ephemeral = session_scope == "task" and not self.config.keep_episodes
+            self._call_local.ephemeral = ephemeral
+            return self._media_argv(
+                argv, kind=kind, catalog=catalog, native_search=native_search, ephemeral=ephemeral,
+                video=self._call_local.media == "video",
+            )
         argv.extend(("--ask-for-approval", "never"))
         argv.extend(("--sandbox", "read-only"))
         if mcp_server is not None:
@@ -7007,6 +7229,157 @@ class CodexLocalAgentDriver(LocalAgentDriver):
         argv.append(with_rules_notice(prompt, self._global_rules_injected(probe)))
         return argv
 
+    def _media_argv(
+        self,
+        argv: list[str],
+        *,
+        kind: str,
+        catalog: Path | None,
+        native_search: bool,
+        ephemeral: bool,
+        video: bool,
+    ) -> list[str]:
+        """`codex_media_turn` over `codex app-server` with the call's config flags.
+
+        The app-server has no `--ignore-user-config`, so a call with media
+        runs only from a home FineSub keeps empty. The model is checked
+        against the catalog because Codex drops media for a model without the
+        modality instead of failing. A video needs the catalog itself: without
+        it code mode is on, and a tool's images get lost in its `exec`.
+        """
+
+        if kind == "user":
+            raise LocalAgentUnavailableError(
+                "Codex takes media only from FineSub's own Codex home, never with your ~/.codex "
+                f"config loaded: run `{codex_login.login_command()}` once"
+            )
+        if catalog is not None:
+            entry = json.loads(catalog.read_text(encoding="utf-8"))["models"][0]
+            for needed in ("audio", "image") if video else ("audio",):
+                if needed not in (entry.get("input_modalities") or ()):
+                    raise LocalAgentUnavailableError(
+                        f"Codex's model catalog lists no {needed} input for {self.config.model!r}"
+                    )
+        elif video:
+            raise LocalAgentUnavailableError(f"no Codex model catalog for {self.config.model!r}: video needs one")
+        command = len(self._resolved_command or ())
+        return [
+            sys.executable or "python", "-I", str(Path(__file__).with_name("codex_media_turn.py")),
+            *(("--ephemeral",) if ephemeral else ()),
+            *argv[:command], "app-server", *argv[command:],
+            # `codex exec`'s `--search`, as the config key it sets.
+            *(("--config", 'web_search="live"') if native_search else ()),
+        ]
+
+    def _prepare_media(
+        self, capsule: AgentCapsule, message_bytes: bytes, *, conversation_handle: str
+    ) -> tuple[bytes, Mapping[str, Any]] | None:
+        """The attachments' turn for `codex_media_turn`; None for a call without any.
+
+        A video goes as its sound plus the tool `video_read`, which cuts frames
+        out of the original video on request; their total is the picture tokens the window
+        was planned with. Sound over what Codex takes in one recording goes in
+        pieces, with a note of where each begins. A repair resumed in a conversation that already heard
+        the attachments sends the names only and goes the ordinary `exec resume`
+        way: Codex keeps the audio and the frames it read in its own session
+        (2026-12-21, the file long gone). A continued turn's messages are all
+        new, so its media is sent.
+        """
+
+        payload = json.loads(message_bytes)
+        attachments = [
+            block
+            for message in payload.get("messages") or ()
+            if isinstance(message, Mapping) and isinstance(message.get("content"), list)
+            for block in message["content"]
+            if isinstance(block, Mapping) and block.get("type") == "file"
+        ]
+        if not attachments:
+            return None
+        heard = bool(conversation_handle) and not capsule.continuation_of
+        prepared: list[dict[str, Any]] = []
+        names: list[str] = []
+        sounds: list[dict[str, Any]] = []
+        video: dict[str, Any] | None = None
+        for number, block in enumerate(attachments, 1):
+            info = block.get("file") or {}
+            mime = str(info.get("format") or "").lower()
+            is_video = mime.startswith("video/")
+            if not is_video and not mime.startswith("audio/"):
+                raise LocalAgentPolicyViolationError(f"Codex attachment MIME is not audio/video: {mime!r}")
+            stem = f"attachment-{number:02d}"
+            # What the model reads of the attachment: its name, not a path.
+            names.append(f"{stem}.mp4" if is_video else f"{stem}.m4a")
+            block["file"] = {"filename": names[-1], "format": "video/mp4" if is_video else "audio/mp4"}
+            if heard:
+                continue
+            if is_video and video is not None:
+                raise LocalAgentPolicyViolationError("Codex takes one video a call")
+            source = Path(str(info.get("local_path") or ""))
+            if not source.is_absolute() or not source.is_file():
+                raise LocalAgentUnavailableError("Codex media requires an existing absolute local_path")
+            from finesub.media import ffmpeg
+
+            from ..routing.profiles import video_tokens_per_second
+
+            try:
+                if is_video:
+                    # The clip's sound, the original's pictures: a window clip keeps one frame in four seconds.
+                    original = info.get("source_video") or {"path": str(source), "start_seconds": 0.0}
+                    width, height = ffmpeg.probe_video_size(original["path"])
+                    seconds = ffmpeg.probe_media_duration(source)
+                    video = {
+                        **original, "ffmpeg": ffmpeg.resolve_ffmpeg(),
+                        "frames_dir": str((capsule.root / "media" / "frames").resolve()),
+                        "width": width, "height": height, "seconds": seconds,
+                        "budget_tokens": round(seconds * video_tokens_per_second(high_resolution=True)),
+                    }
+                pieces = ffmpeg.split_audio_for_codex(
+                    source, capsule.root / "media", stem,
+                    speech=[tuple(span) for span in info.get("speech_spans") or ()])
+            except (OSError, RuntimeError) as exc:
+                raise LocalAgentUnavailableError(f"Cannot prepare media for Codex: {exc}") from exc
+            for piece, start, end in pieces:
+                prepared.append({
+                    "path": f"media/{piece.name}",
+                    "source_bytes": source.stat().st_size,
+                    "output_bytes": piece.stat().st_size,
+                    "sha256": _sha256_file(piece),
+                    "piece_seconds": [round(start, 3), round(end, 3)],
+                })
+            if len(pieces) > 1:
+                sounds.append({"type": "text", "text": media_pieces_note(
+                    "codex_audio_pieces_v1.md", [(piece.name, start, end) for piece, start, end in pieces]
+                ).replace("$whole", names[-1])})
+            for piece, _start, _end in pieces:
+                # One recording goes under the attachment's own name, a video's too.
+                sounds.append({"type": "text", "text": names[-1] if len(pieces) == 1 else piece.name})
+                sounds.append({"type": "localAudio", "path": str(piece.resolve())})
+        body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if heard:
+            return body, {}
+        self._call_local.media = "video" if video else "audio"
+        manifest = json.loads(capsule.manifest_path.read_text(encoding="utf-8"))
+        manifest["inputs"].extend(
+            {"path": row["path"], "sha256": row["sha256"], "kind": "codex_media_attachment", "trusted": False}
+            for row in prepared
+        )
+        write_atomic(capsule.manifest_path, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        prompt = (
+            AGENT_TASK_PROMPT_CONTINUATION if capsule.continuation_of
+            else AGENT_TASK_PROMPT_CODEX_VIDEO if video else AGENT_TASK_PROMPT_CODEX_MEDIA
+        )
+        turn = [{"type": "text", "text": f"{prompt}\n\n<stdin>\n{body.decode('utf-8')}\n</stdin>\n"}, *sounds]
+        request = {
+            "thread": {"model": self.config.model, "sandbox": "read-only", "approvalPolicy": "never"},
+            "input": turn,
+            **({"video": video} if video else {}),
+            **({"resume": conversation_handle} if conversation_handle else {}),
+        }
+        return json.dumps(request, ensure_ascii=False).encode("utf-8"), {
+            "media": prepared, **({"video_budget_tokens": video["budget_tokens"]} if video else {})
+        }
+
     def _prepare_capsule_input(
         self,
         capsule: AgentCapsule,
@@ -7028,6 +7401,12 @@ class CodexLocalAgentDriver(LocalAgentDriver):
         stop without `submit`) is framed the same way with its own prompt.
         """
 
+        if mcp_server is None:
+            media = self._prepare_media(capsule, message_bytes, conversation_handle=conversation_handle)
+            if media is not None:
+                if getattr(self._call_local, "media", False):
+                    return media
+                message_bytes = media[0]
         fork = getattr(self._call_local, "fork", None)
         # Ahead of the resume branch; a call never does both: the follow-up
         # that resumes a fork child does not fork again (`run`).
@@ -7120,6 +7499,7 @@ class CodexLocalAgentDriver(LocalAgentDriver):
             native_search=native_search,
             max_bytes=max_bytes,
             extra_entitled=extra_entitled,
+            media=bool(getattr(self._call_local, "media", False)),
         )
         fork = getattr(self._call_local, "fork", None)
         if fork and usage:
@@ -8735,7 +9115,7 @@ class AgyLocalAgentDriver(LocalAgentDriver):
 
         Only a tool project fails closed on the agent. A capsule project warns
         and runs on (owner 2026-10-06): the hook, not the document, holds the
-        boundary, and agy is the only route for audio / video windows -- an agy
+        boundary, and agy is the only factory-bound agent for audio / video windows -- an agy
         update that breaks document parsing must not take every agy call down
         with it (the probe checks the capsule project too)."""
 
@@ -8877,7 +9257,7 @@ class AgyLocalAgentDriver(LocalAgentDriver):
                 rebuilt.append(
                     {
                         "type": "text",
-                        "text": agy_pieces_note(
+                        "text": media_pieces_note(
                             note, [(piece.name, start, end) for piece, start, end in pieces]
                         ),
                     }
@@ -8933,9 +9313,13 @@ class AgyLocalAgentDriver(LocalAgentDriver):
                         continue
                     cuts = agy_media_cuts(source, speech=speech)
                     if cuts:  # a video longer than five minutes goes as pieces too (owner 2026-11-02)
+                        original = file_info.get("source_video")
                         add_pieces(
                             rebuilt,
-                            split_video_for_agy(source, media_dir, stem, cuts),
+                            split_video_for_agy(
+                                source, media_dir, stem, cuts,
+                                original=(original["path"], original["start_seconds"]) if original else None,
+                            ),
                             mode="video_piece_0.25fps",
                             source_size=source_size,
                             note="agy_video_pieces_v1.md",
@@ -8958,6 +9342,7 @@ class AgyLocalAgentDriver(LocalAgentDriver):
                         }
                     )
                     file_info.pop("speech_spans", None)
+                    file_info.pop("source_video", None)
                     prepared.append(
                         {
                             "path": str(target.relative_to(capsule.root)).replace("\\", "/"),
@@ -10200,3 +10585,350 @@ class DshLocalAgentDriver(LocalAgentDriver):
             "reports nothing else, so the durable task row is the only "
             "statement about whether the work landed."
         )
+
+
+class OpenCodeLocalAgentDriver(LocalAgentDriver):
+    """Headless execution through `opencode run`, on OpenCode's free models.
+
+    What was measured (2.3.2, 2026-12-22) and shapes the code below:
+
+    - **`--standalone` is required.** Without it `run` talks to a background
+      service that sees neither this environment nor the per-run config.
+    - **The whole prompt rides stdin.** Given a message argument, `run` still
+      waits on a stdin that is not a terminal.
+    - **`codemode: false`** on the MCP server offers its tools directly;
+      otherwise the model reaches them only from JavaScript in `execute`.
+    - **The MCP server has 2 seconds to come up**: OpenCode sends a request
+      without the tools of a slower one. The harness server answers in about
+      0.3 s; a session that still missed it ends without a `submit` and is
+      asked again like any other.
+    - **Automatic compaction is off.** Past the context limit it replaces the
+      task's text with a summary and goes on.
+    - **`--title`** saves the extra model request that would name the session.
+    - **A reply cut at the output limit is continued by OpenCode itself**, up
+      to twice, each time as a new step and a clean exit when one completes.
+      The join is not reliable, so a one-shot call that was cut fails
+      (`_settle_answer`).
+    """
+
+    driver_id = "opencode"
+    display_name = "OpenCode"
+
+    def __init__(self, config: OpenCodeDriverConfig | None = None) -> None:
+        super().__init__(config or OpenCodeDriverConfig())
+        # The capsule of the call in flight on this thread, for the
+        # environment (`_spawn_environment` is not handed it).
+        self._call_local = threading.local()
+
+    @property
+    def opencode_config(self) -> OpenCodeDriverConfig:
+        return self.config  # type: ignore[return-value]
+
+    def reports_thinking(self, model: str) -> bool:
+        return True  # `step_finish` counts `tokens.reasoning` apart
+
+    def _global_rules_injected(self, probe: DriverProbe) -> bool:
+        # The call's own home holds no `AGENTS.md`, and the two switches in
+        # `_spawn_environment` keep `~/.claude/CLAUDE.md` and project files
+        # out (marker files in each place, none in the request).
+        del probe
+        return False
+
+    def run(self, messages: Sequence[Mapping[str, Any]], **kwargs: Any) -> AgentExecutionResult:
+        """One call; its home goes with it, whether or not the capsule stays."""
+
+        self._call_local.root = None
+        try:
+            return super().run(messages, **kwargs)
+        finally:
+            root, self._call_local.root = self._call_local.root, None
+            if root is not None and not self.config.keep_episodes:
+                try:
+                    remove_tree(root / OPENCODE_HOME_DIRNAME)
+                except OSError:
+                    pass  # it goes with the capsule, when that is pruned
+
+    def _probe_driver(self) -> DriverProbe:
+        self._resolved_command = _resolve_shell_free_command(self.config.command)
+        if self._resolved_command is None:
+            self._probe = DriverProbe(
+                False,
+                error="OpenCode native executable not found (shell shims are rejected)",
+                failure_kind="missing",
+            )
+            return self._probe
+        try:
+            # Even `--version` writes a log under the data home.
+            with tempfile.TemporaryDirectory(
+                prefix="finesub-opencode-probe-", ignore_cleanup_errors=True
+            ) as home:
+                version, help_result = (
+                    subprocess.run(
+                        [*self._resolved_command, *arguments],
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=30,
+                        check=False,
+                        stdin=subprocess.DEVNULL,
+                        env=self._base_environment(Path(home)),
+                        creationflags=no_window(),
+                    )
+                    for arguments in (("--version",), ("run", "--help"))
+                )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self._probe = DriverProbe(False, error=str(exc), failure_kind="broken")
+            return self._probe
+        help_text = help_result.stdout + help_result.stderr
+        available = version.returncode == 0 and help_result.returncode == 0
+        # `--standalone` is what makes a call read its own config at all.
+        own_config = "--standalone" in help_text and "--agent" in help_text
+        self._probe = DriverProbe(
+            available=available,
+            version=(version.stdout or version.stderr).strip(),
+            structured_events="--format" in help_text,
+            no_persisted_session=own_config,
+            no_user_config=own_config,
+            no_user_rules=own_config,
+            can_restrict_tools=own_config,
+            # OpenCode's `websearch` needs a search vendor's key or its
+            # keyless line; FineSub offers neither.
+            has_web_search=False,
+            supports_session_reuse=False,
+            sandbox_kind="agent_permission_rules",
+            supports_mcp_config=own_config,
+            error="" if available else "OpenCode CLI probe command failed",
+            failure_kind="" if available else "broken",
+        )
+        return self._probe
+
+    @staticmethod
+    def _base_environment(home: Path) -> dict[str, str]:
+        return {
+            **_sanitized_environment(),
+            "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            **{f"XDG_{name}_HOME": str(home / name.lower())
+               for name in ("CONFIG", "DATA", "STATE", "CACHE")},
+        }
+
+    def _spawn_environment(
+        self,
+        *,
+        mcp_server: Mapping[str, Any] | None = None,
+        native_search: bool = False,
+    ) -> dict[str, str]:
+        del mcp_server, native_search
+        root = getattr(self._call_local, "root", None)
+        if root is None:
+            raise LocalAgentPolicyViolationError(
+                "OpenCode was started without its per-run config"
+            )
+        home = root / OPENCODE_HOME_DIRNAME
+        env = self._base_environment(home)
+        env["OPENCODE_CONFIG"] = str(home / "opencode.json")
+        env["OPENCODE_DISABLE_CLAUDE_CODE"] = "1"  # every CLAUDE.md, `.claude` skills
+        env["OPENCODE_DISABLE_PROJECT_CONFIG"] = "1"  # project AGENTS.md and config
+        return env
+
+    def _write_config(
+        self, capsule: AgentCapsule, mcp_server: Mapping[str, Any] | None
+    ) -> None:
+        """The per-run config, beside `input/` and so out of the model's reach."""
+
+        tools = [str(name) for name in (mcp_server or {}).get("tools") or ()]
+        config = self.opencode_config
+        settings: dict[str, Any] = {
+            "$schema": "https://opencode.ai/config.json",
+            "snapshots": False,
+            "websearch": False,
+            "compaction": {"auto": False},
+            # The one tool no permission rule takes out of the list.
+            "plugins": ["-opencode.tool.skill"],
+            "tool_output": {
+                "max_lines": config.tool_output_max_lines,
+                "max_bytes": config.tool_output_max_bytes,
+            },
+            "agents": {
+                OPENCODE_AGENT_NAME: {
+                    "description": "FineSub",
+                    "mode": "primary",
+                    "system": OPENCODE_SYSTEM_PROMPT,
+                    "permissions": opencode_permissions(tools),
+                }
+            },
+        }
+        if mcp_server is not None:
+            settings["mcp"] = {
+                "servers": {
+                    MCP_SERVER_NAME: {
+                        "type": "local",
+                        "command": [
+                            str(mcp_server["command"]),
+                            *(str(item) for item in mcp_server.get("args") or ()),
+                        ],
+                        "environment": {
+                            str(key): str(value)
+                            for key, value in dict(mcp_server.get("env") or {}).items()
+                        },
+                        "codemode": False,
+                    }
+                }
+            }
+        path = capsule.root / OPENCODE_HOME_DIRNAME / "opencode.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(path, json.dumps(settings, ensure_ascii=False, indent=2) + "\n")
+
+    def _prepare_capsule_input(
+        self,
+        capsule: AgentCapsule,
+        message_bytes: bytes,
+        *,
+        conversation_handle: str = "",
+        mcp_server: Mapping[str, Any] | None = None,
+    ) -> tuple[bytes, Mapping[str, Any]]:
+        """The prompt goes ahead of the task on stdin, framed as Codex frames it."""
+
+        del capsule, conversation_handle
+        prompt = (
+            tool_session_prompt(mcp_server)
+            if mcp_server is not None
+            else AGENT_TASK_PROMPT_READABLE_CAPSULE
+        )
+        framed = prompt.encode("utf-8") + b"\n\n<stdin>\n" + message_bytes + b"\n</stdin>\n"
+        return framed, {"prompt_via_stdin": True}
+
+    def _argv(
+        self,
+        capsule: AgentCapsule,
+        *,
+        native_search: bool,
+        probe: DriverProbe,
+        reasoning_effort: str = "",
+        session_scope: str = "task",
+        conversation_handle: str = "",
+        mcp_server: Mapping[str, Any] | None = None,
+    ) -> list[str]:
+        del native_search, probe, session_scope
+        if self._resolved_command is None:
+            raise LocalAgentUnavailableError("OpenCode command was not resolved by probe")
+        if conversation_handle:
+            raise LocalAgentPolicyViolationError(
+                "OpenCode runs every call from a home of its own; there is no "
+                "conversation to resume"
+            )
+        self._call_local.root = capsule.root
+        self._write_config(capsule, mcp_server)
+        argv = [
+            *self._resolved_command, "run", "--standalone", "--format", "json",
+            "--agent", OPENCODE_AGENT_NAME, "--title", "finesub",
+        ]
+        if self.config.model:
+            # The thinking level is a variant of the model, `<model>#<level>`.
+            level = f"#{reasoning_effort}" if reasoning_effort else ""
+            argv.extend(("--model", f"{self.config.model}{level}"))
+        return argv
+
+    def _isolation_metadata(
+        self, probe: DriverProbe, reasoning_effort: str
+    ) -> dict[str, Any]:
+        return {
+            "sandbox_kind": probe.sandbox_kind,
+            "write_restriction": "no write or shell tool offered",
+            "session_persistence": "disabled",
+            "user_config": "excluded",
+            "global_instructions": rules_audit(self._global_rules_injected(probe)),
+            "read_isolation": "capsule_input",
+            "process_tree": "windows_job" if os.name == "nt" else "posix_session",
+            "reasoning_effort": reasoning_effort,
+        }
+
+    def _delivery_records(
+        self, capsule: AgentCapsule, normalized: Sequence[Mapping[str, Any]]
+    ) -> list[tuple[Path, str]]:
+        # A `tool_use` event's output is what the next request carried.
+        return [(capsule.raw_events_path, "model")]
+
+    def _output_cuts(
+        self, capsule: AgentCapsule, normalized: Sequence[Mapping[str, Any]]
+    ) -> int:
+        return sum(row.get("reason") == "length" for row in normalized)
+
+    def _settle_answer(
+        self,
+        capsule: AgentCapsule,
+        content: str,
+        attempt: dict[str, Any],
+        *,
+        tool_session: bool,
+    ) -> None:
+        """A one-shot answer that was cut is in pieces: ``content`` is only the
+        last one. A tool session's answer went through ``submit``."""
+
+        if not tool_session and (attempt.get("delivery") or {}).get("output_cuts"):
+            error = LocalAgentTransientError(
+                "OpenCode's reply ran into the output limit and came back in "
+                f"pieces (capsule {capsule.episode_id})"
+            )
+            setattr(error, "_harness_execution_attempts", [attempt])
+            raise error
+        super()._settle_answer(capsule, content, attempt, tool_session=tool_session)
+
+    def _normalize(
+        self,
+        raw_path: Path,
+        *,
+        native_search: bool,
+        max_bytes: int,
+        extra_entitled: frozenset[str] = frozenset(),
+    ) -> tuple[list[dict[str, Any]], dict[str, Any], list[str], str]:
+        del native_search
+        return _normalize_opencode_events(
+            raw_path, max_bytes=max_bytes, extra_entitled=extra_entitled
+        )
+
+    def _classify_stream_failure(
+        self, normalized: Sequence[Mapping[str, Any]]
+    ) -> LocalAgentError | None:
+        """By the typed `error.type` OpenCode puts on its `error` event."""
+
+        failed = [row for row in normalized if row.get("event") == "error"]
+        if not failed:
+            return None
+        kind = str(failed[-1].get("error_type") or "")
+        detail = f"{failed[-1].get('error')} [{kind or 'untyped'}]"
+        if kind in ("provider.quota", "provider.free-limit"):
+            # Its `retryAfterMs` is no reset time: refusals minutes apart all
+            # said 66-74 minutes (2026-12-22), so it is not passed on.
+            return LocalAgentQuotaError(f"OpenCode's provider reports the allowance is spent: {detail}")
+        if kind == "provider.auth":
+            return LocalAgentUnavailableError(f"OpenCode was refused by its provider: {detail}")
+        if kind == "provider.no-route":
+            return LocalAgentUnavailableError(
+                f"OpenCode does not serve {self.config.model or 'this model'} here: taken down, not offered "
+                f"in this region, a thinking level it lacks, or a model that needs a login ({detail})"
+            )
+        if kind == "provider.invalid-request":
+            return LocalAgentPolicyViolationError(f"OpenCode's provider rejected the request: {detail}")
+        # A rate limit included: OpenCode has retried it ten times by now.
+        return LocalAgentTransientError(f"OpenCode failed: {detail}")
+
+    def _nonzero_exit(
+        self, capsule: AgentCapsule, return_code: int
+    ) -> LocalAgentError:
+        """OpenCode exits 1 on every failure; what failed is in its events."""
+
+        try:
+            rows = list(jsonl.iter_records(capsule.events_path))
+            stderr = capsule.stderr_path.read_bytes()[-65_536:].decode("utf-8", errors="replace")
+        except OSError:
+            rows, stderr = [], ""
+        evidence = f"capsule {capsule.episode_id}; inspect events/stderr.log"
+        failure = self._classify_stream_failure(rows)
+        if failure is not None:
+            return type(failure)(f"{failure} ({evidence})")
+        if "unrecognized flag" in stderr.lower():
+            return LocalAgentUnavailableError(
+                f"OpenCode does not accept the required flags; update it ({evidence})"
+            )
+        return LocalAgentTransientError(f"OpenCode exited with status {return_code} ({evidence})")

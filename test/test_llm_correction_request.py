@@ -68,7 +68,8 @@ def test_retry_tiers_come_from_config_unless_given(tmp_path, monkeypatch) -> Non
 
     config = tmp_path / "config.toml"
     config.write_text(
-        "[llm]\nmax_retries_per_window = 2\nmax_replacements_per_window = 0\n", encoding="utf-8"
+        "[llm]\nmax_retries_per_window = 2\nmax_replacements_per_window = 0\n[run]\naccept_flawed = true\n",
+        encoding="utf-8",
     )
     monkeypatch.setenv("FINESUB_CONFIG_FILE", str(config))
     app_config.clear_config_cache()
@@ -78,6 +79,8 @@ def test_retry_tiers_come_from_config_unless_given(tmp_path, monkeypatch) -> Non
         assert (request.max_retries_per_window, request.max_replacements_per_window) == (2, 0)
         explicit = resolved_request(CorrectionRequest(**{**vars(base), "max_retries_per_window": 4}))
         assert explicit.max_retries_per_window == 4
+        assert request.accept_flawed is True
+        assert resolved_request(CorrectionRequest(**{**vars(base), "accept_flawed": False})).accept_flawed is False
     finally:
         app_config.clear_config_cache()
 
@@ -184,3 +187,31 @@ def test_a_research_only_dry_run_keeps_the_research_conflicts(tmp_path, monkeypa
         monkeypatch.setattr(sys, "argv", ["correction_translation", str(stable), "--research-only", *extra])
         assert ct.main() == 2
         assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("difficulty, labelled, refused", [
+    ("quality", True, True),
+    ("quality", False, False),  # nothing to judge: the judge makes no call
+    ("intermediate", True, False),  # folded into the windows, which read text here
+    ("intermediate", False, False),
+])
+def test_a_hearing_judge_waits_for_the_login_only_when_it_will_call(
+    tmp_path, monkeypatch, codex_without_login, difficulty, labelled, refused
+) -> None:
+    class Reached(Exception):
+        pass
+
+    def reached(*_args, **_kwargs):
+        raise Reached
+
+    monkeypatch.setattr(ct, "_record_dispatch", reached)  # the next step after the check
+    rows = [{"id": str(n), "start": n, "end": n + 1.0, "text": "一。",
+             **({"speaker": {"track": n, "block": 0}} if labelled else {})} for n in range(2)]
+    stable = tmp_path / "clip-stable.json"
+    stable.write_text(json.dumps({"language": "ja", "segments": rows}), encoding="utf-8")
+    request = CorrectionRequest(
+        stable_json=stable, output_path=tmp_path / "out" / "clip.srt", task_artifact_dir=tmp_path / "artifacts",
+        mode="execute", knowledge="none", profile=resolve_profile("text", "none", difficulty), speaker_judge="audio",
+        fast="off")
+    with pytest.raises(CorrectionRequestError if refused else Reached, match="--speaker-judge text" if refused else None):
+        ct.run_correction_task(request)

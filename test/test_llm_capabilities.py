@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,6 +15,7 @@ from finesub.llm.routing.capabilities import (
     CapabilityUnavailableError,
     ChainRequirement,
     endpoint_supports,
+    refuse_unmet_capabilities,
     required_chains,
     usable_endpoints,
     validate_profile_capabilities,
@@ -171,6 +173,68 @@ def test_agent_only_capability_check_uses_effective_policy(
     finally:
         app_config.clear_config_cache()
         default_model_routes.cache_clear()
+
+
+@pytest.mark.parametrize("media", ["audio", "video"])
+def test_a_text_only_model_is_refused_media_and_told_the_switch(text_only_model, media) -> None:
+    with pytest.raises(CapabilityUnavailableError) as excinfo:
+        refuse_unmet_capabilities(resolve_profile(media, "local", "quality"))
+    assert "--llm-media text" in str(excinfo.value)
+
+
+def test_a_text_only_model_runs_text_without_a_warning(text_only_model, reported) -> None:
+    with reporting_to(reported):
+        validate_profile_capabilities(resolve_profile("text", "local", "quality"))
+    assert reported.codes() == []
+
+
+def test_a_model_that_hears_but_does_not_see_is_told_audio(monkeypatch) -> None:
+    real = capabilities.endpoint_supports
+    monkeypatch.setattr(capabilities, "endpoint_supports",
+                        lambda endpoint, **needs: not needs.get("needs_video") and real(endpoint, **needs))
+    with pytest.raises(CapabilityUnavailableError, match="--llm-media audio"):
+        refuse_unmet_capabilities(resolve_profile("video", "local", "quality"))
+
+
+def test_no_media_switch_is_suggested_when_none_would_help(monkeypatch) -> None:
+    monkeypatch.setattr(api_keys, "provider_tier_enabled", lambda _tier: False)
+    with pytest.raises(CapabilityUnavailableError) as excinfo:
+        refuse_unmet_capabilities(resolve_profile("audio", "local", "quality"))
+    assert "--llm-media" not in str(excinfo.value)
+
+
+CODEX_HEARS = ModelEndpoint("local-codex", "gpt-6.3-astra", backend="local_agent")
+AGY_HEARS = ModelEndpoint("local-agy", "gemini-4-helium", backend="local_agent")
+
+
+@pytest.fixture
+def media_logins(monkeypatch):
+    """What each agent tier's driver answers about its login ("" for ready), and who was asked."""
+    answers, asked = {"local-codex": "log in"}, []
+
+    def driver(_settings, *, provider_tier, model):
+        asked.append(provider_tier)
+        return SimpleNamespace(media_login_command=lambda: answers.get(provider_tier, ""))
+
+    monkeypatch.setattr(capabilities.execution_policy, "driver_for_provider_tier", driver)
+    monkeypatch.setattr(capabilities, "_MEDIA_LOGIN_DONE", set())
+    return SimpleNamespace(answers=answers, asked=asked)
+
+
+def test_media_waits_for_a_login_only_when_every_model_does(media_logins) -> None:
+    ask = capabilities.media_login_command
+    assert ask([CODEX_HEARS]) == "log in"
+    assert ask([CODEX_HEARS, AGY_HEARS]) == "" and ask([]) == ""
+    media_logins.asked.clear()
+    assert ask([CODEX_HEARS, FLASH_36]) == "" and media_logins.asked == [], "an API model needs nobody asked"
+
+
+def test_a_login_made_meanwhile_is_seen_and_then_kept(media_logins) -> None:
+    ask = capabilities.media_login_command
+    assert ask([CODEX_HEARS]) == "log in"
+    media_logins.answers["local-codex"] = ""
+    assert ask([CODEX_HEARS]) == "" and ask([CODEX_HEARS]) == ""
+    assert media_logins.asked == ["local-codex"] * 2
 
 
 def test_test_profile_skips_the_check(monkeypatch) -> None:

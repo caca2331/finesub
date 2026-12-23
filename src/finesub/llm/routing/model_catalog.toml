@@ -35,6 +35,27 @@ context_window = 272000
 thinking = ["high", "high", "low"]
 capability = "high"
 
+[models.local-codex-gpt-6_3-astra]
+provider_tier = "LOCAL_CODEX"
+display_name = "GPT-6.3 Astra via Codex"
+api_model_id = "gpt-6.3-astra"
+max_input_tokens = 272000
+context_window = 272000
+supports_audio = true
+supports_video = true
+video_high_resolution_only = true
+speaker_judge_audio = true
+max_audio_seconds = 1380
+thinking = true
+capability = "high"
+note = """
+2026-12-21 接线：Codex 里第一个能听音频、看视频的模型（经 app-server，`codex_media_turn.py`；要先给 FineSub 单独登录 Codex）。
+视频不是整段送：音频全听，画面由它用 `video_read` 指定时间从原视频取帧，总量不超过规划给画面的那份。
+一次请求的音频合计 23 分 10 秒能过、23 分 30 秒被拒（官方说解码后 64 MiB，按 24 kHz 16 位算正好 23 分 18 秒），单段不超过 20 分钟。
+带音频当说话人裁判比它自己读纯文本强（owner 2026-12-21 准许），其他模型没量出这个好处。
+不在任何出厂模型组里，用 `--llm-model` 点名。
+"""
+
 [models.local-claude-opus]
 provider_tier = "LOCAL_CLAUDE"
 display_name = "Opus (latest) via Claude Code"
@@ -82,7 +103,7 @@ video_high_resolution_only = true
 thinking = ["medium", "medium", "low"]
 capability = "medium"
 quota_pool = "AGY_GEMINI"
-note = "agy 上唯一的 3.x Flash：3.7 Flash 2026-10-12 从 agy 的模型表下线，3.6 Flash 2026-10-23 前后下线（owner 2026-10-24：只留 3.8）。2026-11-13 起出厂 agy 组里 agy 的 Gemini 换成 Hydrogen，它不在出厂组里。"
+note = "agy 上唯一的 3.x Flash：3.7 Flash 2026-10-12 从 agy 的模型表下线，3.6 Flash 2026-10-23 前后下线（owner 2026-10-24：只留 3.8）。2026-11-13 起它不在出厂组里（agy 的 Gemini 换成 Hydrogen，2026-12-21 起由 Helium 打头）。"
 
 [models.local-agy-gemini-4-hydrogen]
 provider_tier = "LOCAL_AGY"
@@ -99,8 +120,26 @@ quota_pool = "AGY_GEMINI"
 note = """
 2026-11-12 上线，对标 Flash 系列；agy 1.4.11 的模型表里有 low / medium / high / xhigh 四档。`/usage` 里没有它自己的一组，
 所以记在 Gemini 那份（AGY_GEMINI，与 3.8 Flash 同池，没用请求核实过）。窗口与媒体能力照 3.8 Flash 填，没单独核实；
-思考映射与 3.8 Flash 相同，同档比较。出厂 agy 组里 agy 的 Gemini 就是它（owner 2026-11-13，代替 3.8 Flash：同定位、同价，
+思考映射与 3.8 Flash 相同，同档比较。每个出厂 agy 组里紧跟 Helium，当它的次选（owner 2026-12-21；2026-11-13 起代替 3.8 Flash：同定位、同价，
 在 agy 上同样的纠错思考约是 3.8 的四分之一到一半，读者判质量分不出高低）。
+"""
+
+[models.local-agy-gemini-helium]
+provider_tier = "LOCAL_AGY"
+display_name = "Gemini Helium via agy"
+api_model_id = "gemini-helium"
+max_input_tokens = 1048576
+context_window = 1048576
+supports_audio = true
+supports_video = true
+video_high_resolution_only = true
+thinking = ["medium", "medium", "low"]
+capability = "medium"
+quota_pool = "AGY_GEMINI"
+note = """
+2026-12-18 接线，与 Hydrogen 同定位的新 Gemini（agy 的模型表列出 `gemini-helium-low|medium|high|xhigh`），整体能力小幅高于
+Hydrogen，但不保证在纠错上更好。每个出厂 agy 组里 agy 的 Gemini 由它打头，Hydrogen 紧跟在后（owner 2026-12-21）。额度池照 Hydrogen 记作
+AGY_GEMINI（没用请求核实过）；窗口、媒体能力与 thinking 映射照 Hydrogen 填，没单独核实。
 """
 
 [models.local-agy-gemini-4-neon]
@@ -116,9 +155,9 @@ thinking = ["medium", "medium", "low"]
 capability = "high"
 quota_pool = "AGY_GEMINI"
 note = """
-2026-11-23 接线，比 Hydrogen 强的 agy Gemini。每个出厂 agy 组里紧跟 Hydrogen，当它的故障替补（超时、
+2026-11-23 接线，比 Hydrogen 强的 agy Gemini。每个出厂 agy 组里排在 Helium 与 Hydrogen 之后，当它们的故障替补（超时、
 不可用、限速与其他临时失败；owner 2026-11-23），不是额度替补：同一份额度，用完时 agy 的报错不明说，
-两个通常各失败一次、探一次后一起冻结。也可以 `--llm-model` 点名。
+三个通常各失败一次、探一次后一起冻结。也可以 `--llm-model` 点名。
 窗口与媒体能力照 Hydrogen 填，没单独核实；thinking 映射与 Hydrogen 相同，封在 medium（owner 2026-11-23）。
 """
 
@@ -178,6 +217,27 @@ note = """
 相同（owner 2026-11-12）；thinkingLevel 的 low / medium / high 实测都收。媒体能力与「免费档不能联网搜索」照 3.8 Flash 填，
 没单独核实（音频 2026-11-12 实测能收）；思考映射与 3.8 Flash 相同，同档比较。出厂组里紧挨免费 3.8 Flash：
 `correction-capable`、`agy-capable` 排在它之前，`research-default`、`knowledge-capable` 排在它之后。
+"""
+
+[models.gemini-free-4-helium]
+provider_tier = "GEMINI_FREE"
+display_name = "Gemini 4 Helium"
+api_model_id = "gemini/gemini-4-helium"
+max_input_tokens = 194000
+supports_audio = true
+supports_video = true
+supports_native_search = false
+thinking = ["medium", "medium", "low"]
+rpm = 5
+tpm = 250000
+rpd = 20
+is_free = true
+capability = "medium"
+note = """
+2026-12-18 接线，与 Hydrogen 同定位的新 Gemini（AI Studio 的 `models/gemini-4-helium`：输入 1048576、输出 65536），整体能力小幅
+高于 Hydrogen，但不保证在纠错上更好。免费档限额、媒体能力、「免费档不能联网搜索」与 thinking 映射照 Hydrogen 填，没单独核实。
+出厂组里紧挨免费 Hydrogen：`correction-capable`、`agy-capable` 排在它之前，`research-default`、`knowledge-capable` 排在它之后，
+有限的免费次数先给更难的纠错（owner 2026-12-21）。
 """
 
 [models.gemini-free-3_6-flash]
@@ -349,26 +409,40 @@ thinking = ["high", "low", "low"]
 capability = "medium"
 quota_pool = "CODEBUDDY_CREDITS"
 
+[models.local-opencode-muse-ember-1_1-free]
+provider_tier = "LOCAL_OPENCODE"
+display_name = "Muse Ember 1.1 (free) via OpenCode"
+api_model_id = "opencode/muse-ember-1.1-free"
+max_input_tokens = 1048576
+max_output_tokens = 270000
+context_window = 1048576
+is_free = true
+capability = "medium"
+note = """
+OpenCode 自带的限时免费线，不用登录；官方没给截止日期和限额，只说部分地区可用，数据保留 30 天、不用于训练（2026-12-22）。
+不在任何出厂模型组里，用 `--llm-model` 点名。窗口取 OpenCode 的模型目录（models.dev）；能力档没按字幕任务评测过。
+"""
+
 # Decision models: the chat-condense Decisions route (task group `chat-condense-decisions`, model group
 # `decisions-default`), nothing else. Gemini's two tiers use the Gemini keys; free is 200 RPM / 50K TPM / 10K RPD a
 # project, and a single request over 50K tokens is refused with a 429 for good (measured 2026-11-12), so
 # `max_input_tokens` is what a free request may carry. The free tier's data is used to improve Google's products.
-[models.gemini-free-decision-1]
+[models.gemini-free-decision-2]
 provider_tier = "GEMINI_FREE"
 provider_kind = "decision_gemini"
-display_name = "Gemini Decision 1"
-api_model_id = "gemini-decision-1"
+display_name = "Gemini Decision 2"
+api_model_id = "gemini-decision-2"
 max_input_tokens = 50000
 rpm = 200
 tpm = 50000
 rpd = 10000
 is_free = true
 
-[models.gemini-paid-decision-1]
+[models.gemini-paid-decision-2]
 provider_tier = "GEMINI_PAID"
 provider_kind = "decision_gemini"
-display_name = "Gemini Decision 1"
-api_model_id = "gemini-decision-1"
+display_name = "Gemini Decision 2"
+api_model_id = "gemini-decision-2"
 max_input_tokens = 262144
 
 # Declared endpoints in the two common dialects, enabled by their key (`.env`): OpenAI's Decisions API and

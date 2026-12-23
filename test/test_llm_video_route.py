@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from finesub.llm import correction_translation
 from finesub.llm.chunking import SubtitleSegment
@@ -92,6 +96,9 @@ def test_prefetcher_respects_clip_suffix(tmp_path) -> None:
     assert extracted[0][0].name == "v.mp4"
     assert extracted[0][1].name == "0001.mp4"
     assert ref is not None and ref.mime_type == "video/mp4"
+    assert ref.source_video == (str((tmp_path / "v.mp4").resolve()), window.clip_start)
+    assert attach_file_to_messages([{"role": "user", "content": "x"}], ref)[0]["content"][-1]["file"]["source_video"] == {
+        "path": ref.source_video[0], "start_seconds": window.clip_start}
 
 
 def test_video_run_carries_one_clip(tmp_path, monkeypatch) -> None:
@@ -243,3 +250,43 @@ def test_clip_sampling_rate_matches_what_the_rest_call_asks_for() -> None:
     assert VIDEO_SAMPLE_FPS == REQUESTED_FPS
     assert f"fps=fps={VIDEO_SAMPLE_FPS:g}" in VIDEO_FILTER
     assert f"setpts=N/({VIDEO_SAMPLE_FPS:g}*TB)" in VIDEO_FILTER
+
+
+def _clock(tmp_path: Path, seconds: int) -> Path:
+    """A video with sound whose every frame is as bright as its second."""
+
+    source = tmp_path / "clock.mp4"
+    subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", f"nullsrc=s=64x64:r=10:d={seconds}", "-f", "lavfi", "-i",
+         f"sine=d={seconds}", "-vf", "geq=lum='40+4*floor(N/10)':cb=128:cr=128", "-c:v", "libx264", "-qp", "0",
+         "-pix_fmt", "yuv420p", "-c:a", "aac", str(source)], check=True)
+    return source
+
+
+def _seconds_shown(clip: Path) -> list[int]:
+    lumas = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(clip), "-vf", "extractplanes=y,crop=1:1:32:32",
+         "-fps_mode", "passthrough", "-f", "rawvideo", "-"], capture_output=True, check=True).stdout
+    return [round((luma - 40) / 4) for luma in lumas]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
+def test_a_window_clip_frame_shows_what_is_on_screen_at_its_own_time(tmp_path: Path) -> None:
+    """The clip's n-th frame is the one 4n s in."""
+
+    from finesub.media.ffmpeg import transcode_video_for_agy
+
+    assert _seconds_shown(transcode_video_for_agy(_clock(tmp_path, 21), tmp_path / "clip.mp4")) == [0, 4, 8, 12, 16, 20]
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not on PATH")
+def test_the_pieces_of_a_long_window_clip_show_their_own_times_too(tmp_path: Path) -> None:
+    """Cut off the clip's 4 s grid, each piece still shows 0, 4, 8 ... s from its own start."""
+
+    from finesub.media.ffmpeg import extract_video_clip, split_video_for_agy
+
+    source = _clock(tmp_path, 50)
+    clip = extract_video_clip(source, 10.0, 46.0, tmp_path / "clip.mp4")
+    pieces = split_video_for_agy(clip, tmp_path / "out", "a", [11.0, 25.0], original=(source, 10.0))
+    assert [_seconds_shown(piece) for piece, _, _ in pieces] == [[10, 14, 18], [21, 25, 29, 33], [35, 39, 43]]
+    assert [round(end) for _, _, end in pieces] == [11, 25, 36]

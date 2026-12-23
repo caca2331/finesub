@@ -122,8 +122,8 @@ def test_windows_left_unmerged_or_asked_again_are_notes_in_the_stage_summary_not
     said = []
     reporter = SimpleNamespace(summary=lambda stage, metrics: said.append(("summary", dict(metrics))),
                                warning=lambda *args, **kwargs: said.append(("warning", args)))
-    run = SimpleNamespace(token_rows=[], progress=None, repair_rounds=0, content_filter_recoveries=0,
-                          unmerged_windows=["0003", "0001"], older_prompt_windows={},
+    run = SimpleNamespace(token_rows=[], flawed_windows={}, progress=None, repair_rounds=0, content_filter_recoveries=0,
+                          unmerged_windows=["0003", "0001"], older_prompt_windows={}, replayed_flawed={},
                           redone_windows=[("0004", ["unmerged"]), ("0002", ["zero_thinking", "unmerged"])],
                           inline_proofread=False, proofread_windows={}, speaker_book=None)
     with reporting_to(reporter):
@@ -170,6 +170,7 @@ def test_who_reports_thinking():
     assert reports_thinking("local_agent", {}, {"thinking_reported": True})
     # a Claude model thinks adaptively whichever CLI runs it, as on the API below
     assert not reports_thinking("local_agent", {}, {"thinking_reported": True, "reported_model": "claude-haiku-5-5"})
+    assert reports_thinking("local_agent", {}, {"thinking_reported": True, "driver": "codex", "reported_model": "gpt-6-luna"})
     # the factory Claude Code targets ask by alias, so the driver decides, not the name
     assert not reports_thinking("local_agent", {}, {"thinking_reported": True, "driver": "claude-code", "reported_model": "haiku"})
     assert not reports_thinking("local_agent", {"completion_tokens_details": {"reasoning_tokens": 0}}, {})
@@ -190,6 +191,15 @@ def test_how_much_a_call_thought():
     assert thinking_of(agent_result(4000, resumable=False)).fine, "a running total only overstates the turn"
     assert thinking_of(agent_result(0, resumable=False)).skipped, "and its 0 is this turn's 0 too"
     assert thinking_of(agent_result(4000, resumable=False, turn=0)) == Thinking(0, "medium")
+
+
+def test_a_high_tier_model_is_not_held_to_thinking():
+    from finesub.llm.routing.model_catalog import Capability
+
+    assert not thinking_of(api_result(capability=Capability.HIGH)).skipped
+    assert thinking_of(api_result(300, capability=Capability.HIGH)).tokens == 300, "a count it does report is kept"
+    for tier in (Capability.MEDIUM, Capability.LOW, Capability.VERY_LOW, None):
+        assert thinking_of(api_result(capability=tier)).skipped, tier
 
 
 def test_which_answer_a_window_keeps_after_asking_again():

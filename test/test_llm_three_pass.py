@@ -435,15 +435,15 @@ def test_a_three_pass_window_record_names_a_missing_pass_1_and_every_record_its_
 
     from finesub.llm.chunking import SubtitleSegment
 
-    grouping = Grouping((("1", "2"), ("3",)), {})
-    rows = [TranslatedCsvSegment(("1", "3"), 0.0, 3.0, "x", "x")]
-    grouped = replace(window("0001", [SubtitleSegment("1", 0.0, 2.0, "あ"), SubtitleSegment("3", 2.0, 3.0, "い")]),
+    grouping = Grouping((("1", "2", "3"), ("4", "5")), {})
+    rows = [TranslatedCsvSegment(("1", "4"), 0.0, 3.0, "x", "x")]
+    grouped = replace(window("0001", [SubtitleSegment("1", 0.0, 2.0, "あ"), SubtitleSegment("4", 2.0, 3.0, "い")]),
                       grouped=True)
     assert _pass_fields(SimpleNamespace(grouping=None), grouped, None) == {}
     assert _pass_fields(SimpleNamespace(grouping=grouping), SimpleNamespace(grouped=False), None) == {
         "pass1": "missing"}
     assert _pass_fields(SimpleNamespace(grouping=grouping), grouped, SimpleNamespace(segments=rows)) == {
-        "over_cap_rows": [["1", "2", "3"]],  # counted in original lines
+        "over_cap_rows": [["1", "2", "3", "4", "5"]],  # counted in original lines, past four
         "degeneration": {"may_seams": 0, "may_merged": 0, "tight_seams": 0, "tight_merged": 0, "signals": []}}
     # the version a window record carries, whatever the task's mode: a grouped window its own
     assert window_prompt_version(grouped) == GROUPED_PROMPT_VERSION
@@ -706,7 +706,9 @@ def test_a_three_pass_task_recorded_without_the_judge_resumes_on_one_pass_with_o
     three_pass.record_choice(art, recorded)
     seen, art, records = _run_seen(tmp_path, monkeypatch, replace(
         task_request(tmp_path, stable, mode="execute"), speaker_judge="off"))
-    assert three_pass.recorded_choice(art) == recorded, "the task keeps its own choice"
+    # the task keeps its own choice; a record from before the filler tier gets one resolved afresh
+    assert three_pass.recorded_choice(art) == replace(recorded, filler_tier="标准", filler_source="default"), \
+        "the task keeps its own choice"
     assert seen["grouping"] is not None and seen["proofread"] is True
     mode = next(record["payload"] for record in records if record["kind"] == "correction_mode")
     assert mode["mode"] == "three-pass" and mode["shape"] is None and mode["without_pass1"] == ["0001"]

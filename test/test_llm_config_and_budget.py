@@ -22,6 +22,7 @@ from finesub.llm.routing.config import (
     GEMINI_35_FLASH_LITE,
     GEMINI_38_FLASH,
     GEMINI_36_FLASH,
+    GEMINI_4_HELIUM,
     GEMINI_4_HYDROGEN,
     GEMINI_FREE_TIER,
     LLMRole,
@@ -56,7 +57,7 @@ def test_default_role_configs_use_expected_endpoint_chains() -> None:
     configs = default_role_configs()
     free_lite35 = ModelEndpoint(GEMINI_FREE_TIER, GEMINI_35_FLASH_LITE)
 
-    # Correction role (audio_multimodal): free Hydrogen → 3.8 → 3.6 → paid 3.8.
+    # Correction role (audio_multimodal): free Helium → Hydrogen → 3.8 → 3.6 → paid 3.8.
     # The lites left the high cell (no silent quality downgrade); they live in
     # /efficiency, and /intermediate shares the high cell's group.
     audio = configs[LLMRole.AUDIO_MULTIMODAL]
@@ -65,7 +66,7 @@ def test_default_role_configs_use_expected_endpoint_chains() -> None:
         for ep in audio.endpoints(test_profile=True)
     ] == [(free_lite35.provider_tier, free_lite35.api_model_id)]
     correction_models = [ep.api_model_id for ep in audio.endpoints(test_profile=False)]
-    assert correction_models == [GEMINI_4_HYDROGEN, GEMINI_38_FLASH, GEMINI_36_FLASH, GEMINI_38_FLASH]
+    assert correction_models == [GEMINI_4_HELIUM, GEMINI_4_HYDROGEN, GEMINI_38_FLASH, GEMINI_36_FLASH, GEMINI_38_FLASH]
     assert GEMINI_35_FLASH_LITE not in correction_models
     from finesub.llm.routing.config import role_config_for
 
@@ -85,12 +86,12 @@ def test_default_role_configs_use_expected_endpoint_chains() -> None:
     assert low_models == [GEMINI_35_FLASH_LITE, GEMINI_35_FLASH_LITE]
     assert GEMINI_31_FLASH_LITE not in low_models
 
-    # General capable (research): free 3.6 → 3.8 → Hydrogen → paid 3.8. No
+    # General capable (research): free 3.6 → 3.8 → Hydrogen → Helium → paid 3.8. No
     # lite fallback since the 2026-08-11 acceptance edit -- floor-quality work
     # stops instead of degrading.
     general = configs[LLMRole.GENERAL_CAPABLE]
     general_models = [ep.api_model_id for ep in general.endpoints(test_profile=False)]
-    assert general_models == [GEMINI_36_FLASH, GEMINI_38_FLASH, GEMINI_4_HYDROGEN, GEMINI_38_FLASH]
+    assert general_models == [GEMINI_36_FLASH, GEMINI_38_FLASH, GEMINI_4_HYDROGEN, GEMINI_4_HELIUM, GEMINI_38_FLASH]
     assert GEMINI_35_FLASH_LITE not in general_models
 
     assert configs[LLMRole.AUDIO_MULTIMODAL].thinking_level == "medium"
@@ -125,13 +126,14 @@ def test_model_catalog_loads_gemini_tier_facts() -> None:
     # 3.8 Flash joined both tiers on release (2026-09-02); 3.5 Flash left on
     # AI Studio's deprecation (2026-10-11) and 3.7 Flash once its quota merged
     # into 3.8's (2026-10-23), so the full-Flash rows are free 3.8 / 3.6 and
-    # paid 3.8; free Gemini 4 Hydrogen joined on release (2026-11-12).
-    assert len(free_entries) == 7
+    # paid 3.8; free Gemini 4 Hydrogen joined on release (2026-11-12), free Gemini 4 Helium on 2026-12-18.
+    assert len(free_entries) == 8
     assert len(paid_entries) == 2
     assert [(entry.fact_id, entry.api_model_id) for entry in local_entries] == [
         ("local-codex-gpt-6-luna", "gpt-6-luna"),
         ("local-codex-gpt-6_1-terra", "gpt-6.1-terra"),
         ("local-codex-gpt-6_2-sol", "gpt-6.2-sol"),
+        ("local-codex-gpt-6_3-astra", "gpt-6.3-astra"),
     ]
     # By fact_id, not by position: this list is one people insert into, and an
     # index would quietly start checking the neighbour's row instead of failing.
@@ -145,6 +147,8 @@ def test_model_catalog_loads_gemini_tier_facts() -> None:
     assert codex["local-codex-gpt-6-luna"].capability is Capability.MEDIUM
     assert codex["local-codex-gpt-6_2-sol"].thinking_levels == ("high", "high", "low")
     assert codex["local-codex-gpt-6_2-sol"].capability is Capability.HIGH
+    # The one Codex row that hears audio (2026-12-21).
+    assert [fact for fact, entry in codex.items() if entry.supports_audio] == ["local-codex-gpt-6_3-astra"]
     # 6.1 Terra's default reasoning level is `low`, as Sol's, so it takes Sol's
     # ladder; medium is an unmeasured estimate between Luna and Sol (2026-11-08).
     assert codex["local-codex-gpt-6_1-terra"].thinking_levels == ("high", "high", "low")
@@ -193,6 +197,9 @@ def test_model_catalog_loads_gemini_tier_facts() -> None:
     for tier, model, pool in (
         ("LOCAL_AGY", "gemini-4-hydrogen", "AGY_GEMINI"),
         ("GEMINI_FREE", "gemini/gemini-4-hydrogen", ""),
+        # Helium (2026-12-18), of Hydrogen's standing, is filled in as Hydrogen.
+        ("LOCAL_AGY", "gemini-helium", "AGY_GEMINI"),
+        ("GEMINI_FREE", "gemini/gemini-4-helium", ""),
     ):
         hydrogen = get_model_catalog_entry_for_tier(model, tier)
         assert hydrogen is not None and hydrogen.capability is Capability.MEDIUM

@@ -89,6 +89,22 @@ def test_text_only_segment_is_preserved_among_dp_eligible_segments() -> None:
     assert out[0]["words"][0][sp.SYNTHETIC_WORD_KEY] is True
 
 
+def test_a_zero_length_text_only_segment_does_not_stop_the_clip_from_being_split() -> None:
+    # The DP is global: one segment it cannot score used to leave every
+    # segment of the clip as it came, a 20 s line included.
+    long = _seg(0.0, 20.0, [_word("あ", i * 0.5, i * 0.5 + 0.4) for i in range(40)])
+    point = {"start": 20.5, "end": 20.5, "text": "えー"}
+    tail = _seg(21.0, 22.0, [_word("い", 21.0, 22.0)])
+    intervals = [{"start": 0.0, "end": 22.0}]
+
+    out = sp.split_segments([long, point, tail], intervals)
+
+    assert len(out) > 3
+    assert max(float(s["end"]) - float(s["start"]) for s in out) < 10.0
+    synthetic = [w for s in out for w in s["words"] if w.get(sp.SYNTHETIC_WORD_KEY)]
+    assert [(w["word"], w["start"], w["end"]) for w in synthetic] == [("えー", 20.5, 20.5)]
+
+
 def test_split_at_vad_gap_and_metric_inheritance() -> None:
     # 12s / many chars segment spanning the 2s VAD gap: must split there.
     words = (
@@ -483,3 +499,15 @@ def test_scaled_params_report_their_scale_in_metadata() -> None:
 
     assert meta["length_scale"] == 0.85
     assert meta["dur_ok"] == [0.6, pytest.approx(6.8)]
+
+
+def test_a_negative_length_text_only_segment_gets_a_point_word_at_its_start() -> None:
+    long = _seg(0.0, 20.0, [_word("あ", i * 0.5, i * 0.5 + 0.4) for i in range(40)])
+    backwards = {"start": 20.5, "end": 20.2, "text": "えー"}
+    tail = _seg(21.0, 22.0, [_word("い", 21.0, 22.0)])
+
+    out = sp.split_segments([long, backwards, tail], [{"start": 0.0, "end": 22.0}])
+
+    assert len(out) > 3
+    synthetic = [w for s in out for w in s["words"] if w.get(sp.SYNTHETIC_WORD_KEY)]
+    assert [(w["word"], w["start"], w["end"]) for w in synthetic] == [("えー", 20.5, 20.5)]

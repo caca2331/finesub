@@ -140,6 +140,31 @@ def test_the_pad_never_makes_an_overlap_across_speakers_that_was_not_there():
     assert [s[1] for s in _spans(out)] == [5.1, 6.1, 7.3]
 
 
+def test_a_backchannel_squeezed_between_another_speakers_lines_is_shown_for_the_minimum_over_them():
+    # B's "un" sits back to back inside A's talk: the pad cannot grow it (A2 starts at its end), the minimum display
+    # does, over A2 -- two people at once; A's own cues stay apart.
+    text = _srt([(0.0, 2.0, "a"), (2.0, 2.2, "un"), (2.2, 5.0, "a2")])
+    out, report = postprocess.postprocess_srt_text(text, profile=1, keys=["S01", "S02", "S01"], timeline=TIMELINE)
+    assert [s[:2] for s in _spans(out)] == [(0.0, 2.0), (2.0, 2.6), (2.2, 5.3)]
+    assert report.min_display_extended == 1 and report.min_display_seconds == 0.6
+
+
+def test_the_minimum_display_stops_at_the_same_speakers_next_start_and_the_audio_end():
+    text = _srt([(0.0, 0.2, "un"), (0.2, 0.4, "un2"), (0.4, 3.0, "other")])
+    out, _ = postprocess.postprocess_srt_text(text, profile=1, keys=["S02", "S02", "S01"], timeline=TIMELINE)
+    assert [s[1] for s in _spans(out)][:2] == [0.2, 0.8]  # the first meets its own next line; the second grows
+    out, _ = postprocess.postprocess_srt_text(text, profile=1, keys=["S02", "S02", "S01"], timeline=TIMELINE,
+                                               audio_end=0.5)
+    assert _spans(out)[1][1] == 0.5
+
+
+def test_a_zero_minimum_display_leaves_the_flash():
+    text = _srt([(0.0, 2.0, "a"), (2.0, 2.2, "un"), (2.2, 5.0, "a2")])
+    timeline = postprocess.TimelineParams(end_extend_seconds=0.3, flash_gap_seconds=0.2, min_display_seconds=0.0)
+    out, report = postprocess.postprocess_srt_text(text, profile=1, keys=["S01", "S02", "S01"], timeline=timeline)
+    assert _spans(out)[1][:2] == (2.0, 2.2) and report.min_display_extended == 0
+
+
 def test_a_keyless_cue_among_keyed_ones_keeps_its_overlap_and_unknown_is_one_speaker():
     text = _srt([(0.0, 4.0, "a"), (1.0, 2.0, "inserted"), (5.0, 8.0, "u1"), (6.0, 7.0, "u2")])
     out, _ = postprocess.postprocess_srt_text(text, profile=4, keys=["S01", None, "unknown", "unknown"])
@@ -361,17 +386,19 @@ def test_the_raw_srt_stage_keeps_two_speakers_through_both_timeline_passes(tmp_p
     assert _spans(paths.raw_srt.read_text(encoding="utf-8")) == RAW
     # What the passes changed, as counts for usage telemetry (`telemetry.collect._run_metadata`).
     fixed = json.loads(paths.metadata_json.read_text(encoding="utf-8"))["raw_srt_postprocess"]
-    assert set(fixed) == {"overlaps_fixed", "duration_extended", "flash_extended", "trimmed_lines", "squeezed_cues"}
+    assert set(fixed) == {"overlaps_fixed", "duration_extended", "flash_extended", "min_display_extended", "trimmed_lines",
+                          "squeezed_cues"}
     assert all(isinstance(value, int) for value in fixed.values()) and sum(fixed.values()) > 0
     # Rebuilt under a profile without the timeline: the counts are replaced by zeros, not left from the last build.
     paths.raw_srt.unlink()
     stages._write_raw_srt(paths, word=False, postprocess_profile=2, empty_cues=False)
     fixed = json.loads(paths.metadata_json.read_text(encoding="utf-8"))["raw_srt_postprocess"]
-    assert set(fixed) == {"overlaps_fixed", "duration_extended", "flash_extended", "trimmed_lines", "squeezed_cues"}
+    assert set(fixed) == {"overlaps_fixed", "duration_extended", "flash_extended", "min_display_extended", "trimmed_lines",
+                          "squeezed_cues"}
     assert not any(fixed.values())
 
 
-def test_the_correction_stage_rewrites_the_raw_srt_with_the_keys(tmp_path, monkeypatch):
+def test_the_correction_stage_writes_a_missing_raw_srt_with_the_keys_and_keeps_one_there(tmp_path, monkeypatch):
     from finesub.llm.stages.correction import run
 
     class Planned(Exception):
@@ -386,6 +413,11 @@ def test_the_correction_stage_rewrites_the_raw_srt_with_the_keys(tmp_path, monke
     with pytest.raises(Planned):
         run.execute_correction_windows(stable_json=stable, output_path=tmp_path / "x.srt", length_scale=1.0)
     assert _spans((tmp_path / "x-raw.srt").read_text(encoding="utf-8")) == RAW
+    # The pipeline's raw-srt stage wrote it first (`--word`, `--empty-cues`): the correction leaves it as it is.
+    (tmp_path / "x-raw.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nword\n", encoding="utf-8")
+    with pytest.raises(Planned):
+        run.execute_correction_windows(stable_json=stable, output_path=tmp_path / "x.srt", length_scale=1.0)
+    assert (tmp_path / "x-raw.srt").read_text(encoding="utf-8") == "1\n00:00:00,000 --> 00:00:01,000\nword\n"
 
 
 def test_each_overlap_lane_is_a_group_and_every_other_local_line_one_more():
@@ -428,7 +460,7 @@ def test_pass_3_reads_only_the_rows_in_the_subtitle(tmp_path, monkeypatch):
     monkeypatch.setattr(correction_run, "append_task_artifact", lambda *a, **k: None)
     run = SimpleNamespace(resume=False, max_retries_per_window=0, context_pack=None, client=None, task_id="t",
                           profile=SimpleNamespace(continuity="parallel"), parallel_window_limit=1)
-    out = correction_run._proofread_rows(run, rendered, passed, [], [], title="", extra_style="", artifact_dir=tmp_path)
+    out = correction_run._proofread_rows(run, rendered, passed, [], [], grouping=None, title="", extra_style="", artifact_dir=tmp_path)
 
     assert (seen["rows"], seen["lines"]) == (2, 2)
     assert [row.translation for row in out] == ["校过", "", "校过"]

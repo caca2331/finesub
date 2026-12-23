@@ -17,7 +17,7 @@ from __future__ import annotations
 import math
 import os
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from typing import List, Sequence, Tuple
 
@@ -39,7 +39,7 @@ from .config import (
     planning_limits_for,
     role_config_for,
 )
-from .profiles import TranslationProfile
+from .profiles import MEDIA, TranslationProfile
 
 
 @dataclass(frozen=True)
@@ -74,7 +74,7 @@ def endpoint_supports(
 
     The fact comes from the **merged** table (``runtime_fact_for``), not the
     packaged catalog: a user-declared HTTP model is text-only by construction
-    (media is supported only by packaged Gemini REST and local Agy targets), and resolving it against the
+    (media is supported only by packaged Gemini REST targets, local Agy ones and Codex's Astra), and resolving it against the
     packaged rows alone returned "unknown" -- which passes -- so a text
     transport used to accept an audio call and silently drop the attachment.
 
@@ -115,6 +115,53 @@ def usable_endpoints(requirement: ChainRequirement) -> List[ModelEndpoint]:
             needs_native_search=requirement.needs_native_search,
         )
     ]
+
+
+#: Agent targets this process found no login owed for, one it could not tell
+#: included. "Not logged in" is not kept: the user goes and changes that.
+_MEDIA_LOGIN_DONE: set[Tuple[str, str]] = set()
+
+
+def media_login_command(endpoints: Sequence[ModelEndpoint]) -> str:
+    """The login a media call to ``endpoints`` still waits for: "" when any of
+    them takes media as things stand (or it cannot be told), else the first
+    one's command. Codex takes media only from FineSub's own login
+    (`LocalAgentDriver.media_login_command`)."""
+
+    if any(endpoint.backend != "local_agent" for endpoint in endpoints):
+        return ""
+    commands = []
+    for endpoint in endpoints:
+        command = _agent_media_login(endpoint)
+        if not command:
+            return ""
+        commands.append(command)
+    return commands[0] if commands else ""
+
+
+def _agent_media_login(endpoint: ModelEndpoint) -> str:
+    key = (endpoint.provider_tier, endpoint.api_model_id)
+    if key in _MEDIA_LOGIN_DONE:
+        return ""
+    try:
+        command = execution_policy.driver_for_provider_tier(
+            execution_policy.load_execution_settings(),
+            provider_tier=endpoint.provider_tier,
+            model=endpoint.api_model_id,
+        ).media_login_command()
+    except Exception:  # noqa: BLE001 -- a pre-check that breaks leaves the reason to the call
+        return ""
+    if not command:
+        _MEDIA_LOGIN_DONE.add(key)
+    return command
+
+
+def media_login_refusal(what: str, command: str, way_out: str) -> CapabilityUnavailableError:
+    return CapabilityUnavailableError(
+        f"{what}，但还没有给 FineSub 单独登录 Codex（它只用这份登录收音视频，不用你自己的 ~/.codex）：\n"
+        f"  先运行 `{command}` 登录一次，再重跑这条命令\n"
+        f"  不想登录：{way_out}"
+    )
 
 
 def _endpoint_enabled(endpoint: ModelEndpoint) -> bool:
@@ -399,12 +446,28 @@ def _describe(requirement: ChainRequirement) -> str:
     return "；".join(parts)
 
 
-def validate_profile_capabilities(
+def _lower_media_hint(profile: TranslationProfile) -> str:
+    """The way out when it is the media switch nothing bound can serve: the
+    highest lower media the same bindings do serve; "" when there is none."""
+
+    for media in reversed(MEDIA[: MEDIA.index(profile.correction_media)]):
+        lower = replace(profile, correction_media=media)
+        if all(usable_endpoints(requirement) for requirement in required_chains(lower)):
+            return (
+                f"当前绑定的模型能跑 {media}：加上 `--llm-media {media}`"
+                f"（单独跑纠错模块或参考资料导入时是 `--media {media}`）；"
+                f"用自建预设时，也可以在它的 defaults 里写 `media = \"{media}\"`"
+            )
+    return ""
+
+
+def refuse_unmet_capabilities(
     profile: TranslationProfile,
     *,
     test_profile: bool = False,
 ) -> None:
-    """Fail fast when a switch combination has no endpoint able to serve it.
+    """Fail fast when a switch combination has no endpoint able to serve it, or
+    when the ones that could take its media all wait for a login.
 
     ``test_profile`` runs pin a single stub endpoint and never enable native
     search, so the check does not apply.
@@ -429,11 +492,32 @@ def validate_profile_capabilities(
             for requirement in unmet
             if requirement.needs_native_search
         ][:1]
+        media_hint = _lower_media_hint(profile)
+        if media_hint:
+            hints.append(media_hint)
         raise CapabilityUnavailableError(
             "所选开关组合没有可用 endpoint：\n"
             + "\n".join(f"  - {_describe(requirement)}" for requirement in unmet)
             + ("".join(f"\n  提示: {hint}" for hint in hints))
         )
+    for requirement in required_chains(profile):
+        if requirement.needs_audio or requirement.needs_video:
+            command = media_login_command(usable_endpoints(requirement))
+            if command:
+                raise media_login_refusal(
+                    "纠错要听音频或看视频", command, "加上 `--llm-media text`（单独跑纠错模块或参考资料导入时是 `--media text`）只读文字")
+
+
+def validate_profile_capabilities(
+    profile: TranslationProfile,
+    *,
+    test_profile: bool = False,
+) -> None:
+    """`refuse_unmet_capabilities`, then the routing warnings a run prints once."""
+
+    refuse_unmet_capabilities(profile, test_profile=test_profile)
+    if test_profile:
+        return
     for message in profile_warnings(profile):
         current_reporter().warning("routing-profile", message)
     # Binding-time advisory warnings for the **active** preset (model-routing v2).

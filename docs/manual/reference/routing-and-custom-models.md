@@ -7,12 +7,13 @@
 命令行 `--llm-model` 或在 `config.toml` 自定义预设/模型组时可直接使用以下出厂模型名：
 
 - **Gemini API**：
-  - 免费档：`gemini-free-4-hydrogen`、`gemini-free-3_8-flash`、`gemini-free-3_6-flash`、`gemini-free-3_5-flash-lite`
-  - 付费档：`gemini-paid-3_8-flash`、`gemini-paid-3_5-flash-lite`（挑弹幕 Decisions 专用另见 `gemini-paid-decision-1`）
-- **Antigravity（agy）**：`local-agy-gemini-4-hydrogen`、`local-agy-gemini-3_8-flash`、`local-agy-sonnet-5_5`、`local-agy-opus-5_5`
-- **Codex CLI**：`local-codex-gpt-6_2-sol`、`local-codex-gpt-6_1-terra`、`local-codex-gpt-6-luna`
+  - 免费档：`gemini-free-4-hydrogen`、`gemini-free-4-helium`、`gemini-free-3_8-flash`、`gemini-free-3_6-flash`、`gemini-free-3_5-flash-lite`
+  - 付费档：`gemini-paid-3_8-flash`、`gemini-paid-3_5-flash-lite`（挑弹幕 Decisions 专用另见 `gemini-paid-decision-2`）
+- **Antigravity（agy）**：`local-agy-gemini-4-hydrogen`、`local-agy-gemini-helium`、`local-agy-gemini-3_8-flash`、`local-agy-sonnet-5_5`、`local-agy-opus-5_5`
+- **Codex CLI**：`local-codex-gpt-6_3-astra`（能收音频、视频）、`local-codex-gpt-6_2-sol`、`local-codex-gpt-6_1-terra`、`local-codex-gpt-6-luna`
 - **Claude Code**：`local-claude-sonnet`、`local-claude-opus`、`local-claude-haiku`
 - **CodeBuddy**：`local-codebuddy-deepseek-v4_1-flash`、`local-codebuddy-hy4flash-free`、`local-codebuddy-hy4flash`
+- **OpenCode**：`local-opencode-muse-ember-1_1-free`
 
 将多个候选排成有序回退列表，在 `config.toml` 定义模型组并绑到预设格子：
 
@@ -96,7 +97,7 @@ finesub ep01.mp4 --stage final-srt --llm-difficulty quality --side-track tracks.
 ```
 
 - **出厂候选组**：
-  - `chat-condense-decisions` 默认绑 `decisions-default`（`gemini-free-decision-1` → `gemini-paid-decision-1` → `openai-decision-gpt-6-luna` → `typesafe-jev-1_14` → `literal`）。
+  - `chat-condense-decisions` 默认绑 `decisions-default`（`gemini-free-decision-2` → `gemini-paid-decision-2` → `openai-decision-gpt-6-luna` → `typesafe-jev-1_14` → `literal`）。
   - `chat-condense-llm` 默认绑 `condense-llm-default`（`gemini-free-3_5-flash-lite` → `gemini-paid-3_5-flash-lite` → `literal`）。
 - **哪些预设默认绑了它们**：`default`、`agy-hybrid`、`fast` 默认绑这两组；`agy` 与 `agy-fast` 未绑（也不回落到 `default`，`auto` 自动走字面匹配）。
 - **末尾的 `literal`**：`literal` 是字面匹配而非模型，只能写在模型组 `targets` 最后一项（前面至少一个模型）且仅限这两个任务组。
@@ -108,7 +109,7 @@ finesub ep01.mp4 --stage final-srt --llm-difficulty quality --side-track tracks.
 
 | 键 | 必填 | 说明 |
 | --- | :---: | --- |
-| `provider_tier` | ✅ | 服务商标识；本地 Agent 用 `LOCAL_AGY` / `LOCAL_CODEX` / `LOCAL_CLAUDE` / `LOCAL_DSH` / `LOCAL_CODEBUDDY` |
+| `provider_tier` | ✅ | 服务商标识；本地 Agent 用 `LOCAL_AGY` / `LOCAL_CODEX` / `LOCAL_CLAUDE` / `LOCAL_DSH` / `LOCAL_CODEBUDDY` / `LOCAL_OPENCODE` |
 | `api_model_id` | ✅ | 发给服务端的真实模型 ID |
 | `max_input_tokens` | ✅ | 接口允许的最大输入 token 数（没有乐观默认，需如实填写） |
 | `provider_kind` | | `openai_compat`（默认）/ `anthropic` / `gemini` / `local_agent` / Decisions 三种接口 |
@@ -118,7 +119,7 @@ finesub ep01.mp4 --stage final-srt --llm-difficulty quality --side-track tracks.
 | `thinking` | | `true`（默认，原样发 `high`/`medium`/`low`）、`false`（完全不发思考参数，**优先于全局覆盖**）、三元映射数组 `["max", "default", "minimal"]` 或三元整数预算 `[24576, 16384, 8192]` |
 | `supports_native_search` / `search_request` | | 是否支持 `--llm-retrieval native`（Gemini、本地 Agent、`anthropic` 默认 `true`；`openai_compat` 配了 `search_request` 才为 `true`） |
 | `rpm` / `tpm` / `rpd` / `tpd` | | 限速：本地 Agent 的 `rpm`/`tpm` 默认不限，其余默认 `100` / `4M`；`rpd`/`tpd` 默认 `-1`（不限） |
-| `capability` / `avoid` | | 能力档（`very-low`/`low`/`medium`/`high` 或 0–100 整数，不写按高算）与不推荐任务组（如 `avoid = { knowledge = "原因" }`）；均仅用于启动告警，不参与路由 |
+| `capability` / `avoid` | | 能力档（`very-low`/`low`/`medium`/`high` 或 0–100 整数，不写按高算）与不推荐任务组（如 `avoid = { knowledge = "原因" }`）；均不参与路由：用于启动告警，另外 `high`（含不写）的模型回答时没思考也不会自动重问一次 |
 | `quota_pool` | | 仅本地 Agent 用：决定哪些模型共用同一份额度（`per-model` 表示独享；agy 与 CodeBuddy 必填） |
 | `fallback_model` | | 仅免费/付费孪生模型用：免费额满后自动转付费的目标名，留空 `""` 禁用自动转付费 |
 | `token_scale` | | 默认 `1.0`，分词差异修正系数（组内取最大且不低于 `1.0`，只收紧窗口、不影响 API 计费；可参考 `task-report.md` 里的校准建议） |
@@ -132,7 +133,7 @@ finesub ep01.mp4 --stage final-srt --llm-difficulty quality --side-track tracks.
 
 ### 接一个 Decisions 服务（弹幕浓缩用）
 
-出厂已在 `decisions-default` 组内置四条 Decisions 模型（配对应 Key 即启用）：`gemini-free-decision-1` / `gemini-paid-decision-1`（`GEMINI_FREE` / `GEMINI_PAID`）、`openai-decision-gpt-6-luna`（`FINESUB_KEY_OPENAI`）、`typesafe-jev-1_14`（`FINESUB_KEY_TYPESAFE`）。
+出厂已在 `decisions-default` 组内置四条 Decisions 模型（配对应 Key 即启用）：`gemini-free-decision-2` / `gemini-paid-decision-2`（`GEMINI_FREE` / `GEMINI_PAID`）、`openai-decision-gpt-6-luna`（`FINESUB_KEY_OPENAI`）、`typesafe-jev-1_14`（`FINESUB_KEY_TYPESAFE`）。
 
 接入自定义 Decisions 服务时，在 `model_catalog.toml` 登记（`provider_kind` 选 `decision_gemini` / `decision_systemone` / `decision_openai`，按需设 `base_url`、`auth_header` 为 `bearer` / `api-key` / `x-api-key` 与 `max_questions`，Key 按 `FINESUB_KEY_<大写服务名>` 放 `.env`），再在 `config.toml` 建组并绑给 `chat-condense-decisions`：
 
@@ -175,6 +176,7 @@ Decisions 模型与普通模型**不能混在同一个模型组**（读配置即
 - **窗口硬门槛**：启动时只检查**当前 preset 用得到**的模型组（Decisions 组不受此限），直接比 `max_input_tokens` 与 `max_output_tokens`：
   - 最大输入 `< 192,000` 或最大输出 `< 64,000`：打告警提醒。
   - 低于 **`96,000 / 32,000`**：在转写开始前**直接拦下**。
-- **其他常见启动告警**：「能力档低于下限」（只查 `quality` 格，提醒不拦截）、「组内没有成员支持音频」（带音视频调用会因无候选报错，须换模型或改 `--llm-media text`）。
+- **媒体开关硬门槛**：这次的 `--llm-media`（默认 `audio`）在绑定的模型里没有一个能接时，在转写开始前**直接报错**（URL 输入在下载前），并提示能用的档，例如 `--llm-media text`；LLM 结果已经跑完的任务不受影响。用 `text` 跑时，没有绑定能听音频的模型不会告警。
+- **其他常见启动告警**：「能力档低于下限」（只查 `quality` 格，提醒不拦截）。
 
 > 出厂全部模型原值见 [`model_catalog.toml`](https://github.com/caca2331/finesub/blob/main/src/finesub/llm/routing/model_catalog.toml)；路由引擎与适配器底层契约见 [docs/llm_harness_routing.md](../../llm_harness_routing.md) 与 [docs/provider-adapters.md](../../provider-adapters.md)。

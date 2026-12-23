@@ -687,6 +687,7 @@ def validate_translated_csv_text(
     polished: bool = False,
     max_merged_sources: int = TRANSLATED_MAX_MERGED_SOURCES,
     long_merge_limits: Thresholds | None = None,
+    long_merge_over: int = 1,
     accept_media: bool = False,
     spk: SpkCheck | None = None,
 ) -> CsvValidationResult:
@@ -720,7 +721,8 @@ def validate_translated_csv_text(
     ``long_merge_limits``: given, a row merging sources whose span is over their ``absolute_seconds`` (at the
     0.1 s the window shows) or whose translation is over their ``absolute_chars`` weighted characters fails and goes
     back for repair, counted in ``long_merges`` (owner Q13, 2026-10-30: the single pass capableC, at the window's
-    thresholds); a single source past them passes. None rejects no merge for its length.
+    thresholds); a single source past them passes. None rejects no merge for its length. ``long_merge_over``: only
+    rows merging more sources than this are held to them.
 
     ``spk``: capableC-tracked's rows carry a `spk` column after ``position``; a `sub` row whose cell is missing,
     empty or not a speaker fails and goes back for repair (`SpkCheck`). `discard` rows carry none.
@@ -938,7 +940,7 @@ def validate_translated_csv_text(
         first = source_segments[positions[0]]
         # the last source's end, or later where a source of another speaker ends later
         end = line_groups.run_end(source_segments[positions[0]:positions[-1] + 1])
-        if long_merge_limits is not None and len(positions) > 1:
+        if long_merge_limits is not None and len(positions) > long_merge_over:
             long_merge = _long_merge_errors(source_ids, first.start, end, shown_text, long_merge_limits)
             if long_merge:
                 errors.extend(long_merge)
@@ -1081,6 +1083,7 @@ def validate_correction_output_text(
     accept_media: bool = False,
     spk_allowed: Callable[[Sequence[str]], frozenset[int]] | None = None,
     spk_unchecked: bool = False,
+    flawed: bool = False,
 ) -> CsvValidationResult:
     """Validate one correction reply against the exact served prompt variant. ``accept_media``: a row may be `media`
     where every source it stands for is marked (`_unmarked_media_as_sub`).
@@ -1093,6 +1096,10 @@ def validate_correction_output_text(
     it only the cell's form is checked. That set merges by its own `spk` calls, so a merge over a `turn` mark is not
     recorded as one (the tracks are a clue there, never a reason to merge less).
 
+    ``flawed``: the answer of a window accepted once its retries ran out (`--accept-flawed`): rows that slid off
+    their sources and merges past the length limits within the variant's own row cap are taken, and `spk` cells
+    are not checked. Every source must still be accounted for.
+
     The variant owns which columns the CSV rows carry. Keeping that projection here prevents
     production, resume, and replay call sites from silently validating a reply
     against a different variant than the answering endpoint received.
@@ -1101,6 +1108,7 @@ def validate_correction_output_text(
     if grouped:
         variant = grouped_variant(variant)
     thresholds = variant.own_thresholds(thresholds)
+    merged_cap = variant.max_merged_sources or TRANSLATED_MAX_MERGED_SOURCES
     result = validate_translated_csv_text(
         text,
         source_segments,
@@ -1109,10 +1117,11 @@ def validate_correction_output_text(
         require_start_column=variant.output_has_start,
         forbid_start_column=not variant.output_has_start,
         polished=variant.correct_only,
-        max_merged_sources=variant.max_merged_sources or TRANSLATED_MAX_MERGED_SOURCES,
+        max_merged_sources=merged_cap,
         long_merge_limits=thresholds if variant.rejects_long_merges else None,
+        long_merge_over=merged_cap if flawed else 1,
         accept_media=accept_media,
-        spk=SpkCheck(spk_allowed, spk_unchecked) if variant.tracked else None,
+        spk=SpkCheck(spk_allowed, spk_unchecked or flawed) if variant.tracked else None,
     )
     if accept_media:
         result = _unmarked_media_as_sub(result, source_segments)
@@ -1127,8 +1136,9 @@ def validate_correction_output_text(
     if result.ok:
         # Only once the structure holds: a placeholder answer is well-formed by construction, and a malformed
         # one already has its repair errors.
-        result = _with_placeholder(result, source_segments)
-    result = _with_shift(result, source_segments)
+        result = with_placeholder(result, source_segments)
+    if not flawed:
+        result = _with_shift(result, source_segments)
     if not variant.correct_only:
         result = replace(result, translation_shift=find_translation_shift(
             [(segment.source_ids, segment.translation) for segment in result.segments if segment.kind == KIND_SUB],
@@ -1168,7 +1178,7 @@ PLACEHOLDER_CELLS = frozenset({"text", "test", "placeholder", "todo", "tbd"})
 UNIFORM_ROWS_MIN = 5
 
 
-def _with_placeholder(result: CsvValidationResult, source_segments: Sequence[SubtitleSegment]) -> CsvValidationResult:
+def with_placeholder(result: CsvValidationResult, source_segments: Sequence[SubtitleSegment]) -> CsvValidationResult:
     """Send back a well-formed answer that is not one: every subtitle row the same, or most of them a placeholder
     word. Judged on the whole window, never on one row -- a single short line may well be either -- and a window
     whose sources all say the same thing (a chant repeated) may well be answered by one line repeated. The error
@@ -1200,7 +1210,7 @@ def _with_placeholder(result: CsvValidationResult, source_segments: Sequence[Sub
 def _with_shift(result: CsvValidationResult, source_segments: Sequence[SubtitleSegment]) -> CsvValidationResult:
     """Send back an answer whose rows slid off their sources (`serial_shift`), naming where each slide starts
     and what its start source itself says. One error for all of them; each slide's rows go back on their own.
-    `media` rows stay out, as in `_with_placeholder`: their text follows a side track, so it may well read far
+    `media` rows stay out, as in `with_placeholder`: their text follows a side track, so it may well read far
     from its source."""
 
     text = {segment.id: segment.text for segment in source_segments}
@@ -1306,6 +1316,7 @@ def validate_correction_window_output(
     variant: CorrectionVariant,
     spk_unchecked: bool = False,
     spk_any_track: bool = False,
+    flawed: bool = False,
 ) -> CsvValidationResult:
     """Validate local model positions, then restore harness source ids. The thresholds are the window's, taken
     first: a window no path wrote its task's length ratio into fails here, whatever the reply holds.
@@ -1313,20 +1324,25 @@ def validate_correction_window_output(
     ``spk_unchecked``: a window that names who speaks (`SubtitleWindow.speakers`) accepted once its repairs ran out
     with only its `spk` column wrong (owner Q10): its cells are not checked, and an answer without the column at
     all is read as the cell's own set's (no `spk`; its rows keep their acoustic labels). ``spk_any_track``: the
-    cells' form is checked, not which tracks they may name (a replay: `ResumeLedger.replay`)."""
+    cells' form is checked, not which tracks they may name (a replay: `ResumeLedger.replay`). ``flawed``: a window
+    accepted under `--accept-flawed` (`validate_correction_output_text`); implies ``spk_unchecked``."""
 
     from .prompt_variants import for_window, resolve_variant
 
-    if spk_unchecked and window.speakers is not None:
-        loose = _validate_window(text, window, for_window(variant, window), spk_unchecked=True)
+    if (spk_unchecked or flawed) and window.speakers is not None:
+        loose = validate_window_as(text, window, for_window(variant, window), spk_unchecked=True, flawed=flawed)
         if loose.ok:
             return loose
-        return _validate_window(text, replace(window, speakers=None), resolve_variant(for_window(variant, window).base))
-    return _validate_window(text, window, for_window(variant, window), spk_any_track=spk_any_track)
+        return validate_window_as(text, replace(window, speakers=None), resolve_variant(for_window(variant, window).base),
+                                flawed=flawed)
+    return validate_window_as(text, window, for_window(variant, window), spk_any_track=spk_any_track, flawed=flawed)
 
 
-def _validate_window(text: str, window: SubtitleWindow, variant: CorrectionVariant, *,
-                     spk_unchecked: bool = False, spk_any_track: bool = False) -> CsvValidationResult:
+def validate_window_as(text: str, window: SubtitleWindow, variant: CorrectionVariant, *,
+                       spk_unchecked: bool = False, spk_any_track: bool = False,
+                       flawed: bool = False) -> CsvValidationResult:
+    """`validate_correction_window_output` read as exactly ``variant``, whatever else the window could be read as."""
+
     thresholds = Thresholds.at(window.length_scale)
     id_map = WindowIdMap.from_window(window)
     media = judges_media(window.grouped or has_seams(window.segments), window.side_tracks)
@@ -1340,6 +1356,7 @@ def _validate_window(text: str, window: SubtitleWindow, variant: CorrectionVaria
         accept_media=media,
         spk_allowed=None if spk_any_track else _spk_allowed(window, id_map),
         spk_unchecked=spk_unchecked,
+        flawed=flawed,
     )
     return remap_validation_source_ids(result, id_map)
 

@@ -114,7 +114,7 @@ def test_no_driver_config_carries_the_global_thinking_level(tmp_path: Path, monk
 
     _config(tmp_path, monkeypatch, '[llm]\nlocal_agent_reasoning_effort = "xhigh"\n')
     settings = load_execution_settings()
-    for tier in ("LOCAL_CODEX", "LOCAL_CLAUDE", "LOCAL_AGY", "LOCAL_DSH", "LOCAL_CODEBUDDY"):
+    for tier in ("LOCAL_CODEX", "LOCAL_CLAUDE", "LOCAL_AGY", "LOCAL_DSH", "LOCAL_CODEBUDDY", "LOCAL_OPENCODE"):
         config = settings.driver_config_for(provider_tier=tier, model="m")
         assert "effort" not in {field.name for field in fields(config)}, tier
         assert not any(
@@ -185,6 +185,13 @@ def test_agent_media_planning_uses_high_resolution_envelope(
     limits = planning_limits_for("correction-mm", "quality")
 
     assert limits.video_high_resolution is True
+    assert limits.max_audio_seconds == 0
+
+
+def test_only_astra_limits_the_audio_of_a_call() -> None:
+    from finesub.llm.routing.model_catalog import load_model_catalog
+
+    assert {fact.fact_id for fact in load_model_catalog() if fact.max_audio_seconds} == {"local-codex-gpt-6_3-astra"}
 
 
 @pytest.mark.parametrize(

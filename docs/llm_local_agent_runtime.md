@@ -171,9 +171,9 @@ followups 里也早写明「只读 sandbox 挡写不挡读」：agent 能不能�
 
 **全局配置隔离。** 目标是 agent 的**行为**只由本次任务决定，不继承这台机器的个性化配置（规则文件、MCP、插件、
 hooks）；**连到哪、用哪个号**则跟随用户，Codex 的做法见 [`llm_local_agent.md`](llm_local_agent.md)
-[§14 当前实现与迁移注意事项](llm_local_agent.md#14-当前实现与迁移注意事项)。用户级的**全局规则文件**五家都挡（2026-11-14）：Claude Code
+[§14 当前实现与迁移注意事项](llm_local_agent.md#14-当前实现与迁移注意事项)。用户级的**全局规则文件**六家都挡：Claude Code
 （`--setting-sources ""`）、dsh（关掉 `agent-instructions`）、Codex（换 home：凭据走环境变量用 harness home，ChatGPT 登录用 FineSub 专用的登录 home）、
-CodeBuddy（2.178.1 起 `CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD=1`）、agy（agent 文档的 `excludeDefaultComponents: true`）。
+CodeBuddy（2.178.1 起 `CODEBUDDY_DISABLE_SYSTEM_REMINDER_MD=1`）、agy（agent 文档的 `excludeDefaultComponents: true`）、OpenCode（每次调用自己的 home，加两个禁用开关）。
 还会进来的几种回落（Codex 的登录 home 没登录、CodeBuddy 版本过低、agy 的 agent 文档被丢弃）开场加一句规则提示，审计写 `global_instructions: injected`。当前实测
 （Claude Code，`--safe-mode` + `--setting-sources ""`）：`skills: []`、`plugins: []`、
 `mcp_servers: []`、`slash_commands: []`；**`CLAUDE.md` 自动发现已于 2026-08-13 实测确认关闭**
@@ -307,7 +307,7 @@ session（以及会话宿主的 CLI）的最终文本**没有产物语义**（�
 
 **单 task 工具会话默认 accept 后立刻结束 CLI**（`[llm] local_agent_exit_on_accept`，`auto | on | off`，默认 `auto`，
 2026-09-30）。`auto` 只对能从逐请求事件补全用量的 driver 打开（agy、CodeBuddy、Claude Code）；Codex 只在
-`turn.completed` 报一次用量、提前结束就整次未知，dsh 的补全没验证，二者在 `auto` 下不提前结束（owner 2026-09-30），
+`turn.completed` 报一次用量、提前结束就整次未知，dsh 的补全没验证，二者在 `auto` 下不提前结束（owner 2026-09-30）；OpenCode 要等交稿那条回复回去之后才报那次请求的用量，也不提前结束。
 `on` 强制打开。在 agy 的一个纠错窗口里，省下的那次请求约 2.8 万全价的未缓存输入。按 driver 的取舍在 `ExecutionSettings.exit_on_accept_for`。这是预期的结束，不是回收：attempt 记 `ended_on_accept`，被杀的退出码与被截断的最后
 半行都不算数（读事件流时丢掉末尾不完整的一行），照常 settle、删 capsule（`local_agent_keep_episodes`
 打开时照常留下）。只有工具会话入口（`RoleClient._run_agent_tool_session`）按设置传

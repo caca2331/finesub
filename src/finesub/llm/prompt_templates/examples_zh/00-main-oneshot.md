@@ -199,7 +199,7 @@ sub | s43 | 嗯嗯 | 嗯嗯 | high |
 3. 局部序号 {ref:s18} 的复读串判定为复读幻觉→以 discard 显式丢弃。{ref:s10} 的垫词无独立残值→与 {ref:s11} 合并成一句；{ref:s26}「呃」整行只有垫词→corrected_text 照写、polished 留空，不 discard；{ref:s27}「好」有独立语用功能→完整保留。
 4. polished：先照抄本行 corrected_text，再做局部编辑——{ref:s08}、{ref:s19} 删垫词「那个」，{ref:s23} 口吃「那个那个」压成一次，{ref:s17} 顺语序，{ref:s22}「待了家里」→「待在家里」，{ref:s25}「一个歌」→「一首歌」；其余读得通的行两列相同（{ref:s01}–{ref:s07} 的旁白、{ref:s28}）。{ref:s29}「对不起对不起」是强调、{ref:s39}「不、不是的」是角色的结巴，都有表演价值，照留；{ref:s37} 的「耶」照写。听错的字（{ref:s03}「双精」、{ref:s15}「期」、{ref:s29}「爬」）两列一起改。
 5. `turn` 列没标「可并」的行（如 {ref:s20}、{ref:s25}）即使与上一行语义相关也不合并。
-6. 上一步已把多数同句碎片并成单行（{ref:s03}、{ref:s24}、{ref:s28}、{ref:s35}、{ref:s36}）：单源长句原样输出，{thr:hard_chars} 字/{thr:hard_seconds} 秒的一般长度只约束**合并行**；合并最多两个连续源；三源仅限 filler 三明治（见下方专例）。
+6. 上一步已把多数同句碎片并成单行（{ref:s03}、{ref:s24}、{ref:s28}、{ref:s35}、{ref:s36}）：单源长句原样输出，{thr:hard_chars} 字/{thr:hard_seconds} 秒的一般长度只约束**合并行**；合并最多 {thr:fused_max_sources} 个连续源。
 7. 标着「可并」的三处：{ref:s09}、{ref:s11} 并到上一行，并完在一般长度内；{ref:s34} 与 {ref:s33} 是同一句，但合并约 {calc:cc:s33,s34} 字，句子较长，在「但」前自然分成两条。{ref:s40}–{ref:s42} 展示说话轮替交错时源不连续禁止合并。
 8. `<preceding_context>` 中的 -1、0 为只读前文：未出现在终稿中，也未跨边界合并。
 9. conf 只用 high/median/low。

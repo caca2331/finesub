@@ -30,6 +30,10 @@ MOSS_DIAR_ALIGNER = "moss-diarization-aligner"
 BACKENDS = (LOCAL, MAI2, GEMINI_TRANSCRIBE, MOSS_PRO, MOSS_LOCAL, SCRIBE, QWEN, MOSS_DIAR_ALIGNER)
 #: Where `moss-diarization-aligner` takes its lines from (`--asr-rows`): the word backends.
 ROWS_BACKENDS = (MAI2, SCRIBE, GEMINI_TRANSCRIBE)
+#: Backends whose answers are checked against `--language` (`wrongscript`): what `--asr-fallback` applies to.
+SCRIPT_CHECKED = (MOSS_PRO, QWEN)
+#: What `--asr-fallback` may name (`fallback`): the word backends.
+FALLBACK_BACKENDS = ROWS_BACKENDS
 #: Backends computing on this machine's GPU: their batch items go on the GPU lane.
 GPU_BACKENDS = (LOCAL, MOSS_LOCAL, MOSS_DIAR_ALIGNER)
 #: Backends running local MOSS: they need its card (checked before anything is spent) and take GPU_LOCK.

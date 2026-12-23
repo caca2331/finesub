@@ -118,7 +118,7 @@ finesub 试跑.mp4 --language ja --extra-info "主播某某，游戏实况切片
 | **陪看与弹幕旁轨** | 喂入作品字幕与直播弹幕，辅助区分作品台词、参考弹幕理解梗 | [背景媒体与直播弹幕](docs/manual/guide/side-tracks.md) |
 | **学习型知识库** | 沉淀主播专名、一键拉取游戏官方专名表、固定翻译风格、多人共享词库 | [知识库与翻译风格](docs/manual/guide/knowledge.md) |
 | **批量流水线** | 一次传多文件或任务清单（`tasks.jsonl`），支持运行中加任务、插队与断点续批 | [批量处理](docs/manual/guide/batch.md) |
-| **本机 AI 工具** | 支持调用本机 Antigravity / Codex / Claude Code / CodeBuddy（已有订阅或额度）及 dsh（DeepSeek Key）运行 LLM 层 | [用本机 AI 订阅跑](docs/manual/guide/agent.md) |
+| **本机 AI 工具** | 支持调用本机 Antigravity / Codex / Claude Code / CodeBuddy（已有订阅或额度）、dsh（DeepSeek Key）及 OpenCode（免费模型）运行 LLM 层 | [用本机 AI 订阅跑](docs/manual/guide/agent.md) |
 | **用外部 Agent 驱动** | 通过自然语言 Prompt 让 Claude Code / Codex / Antigravity / Cursor 替你配置、跑任务、抽查与排错 | [让 AI Agent 替你调用与维护](docs/manual/guide/use-with-agent.md) |
 | **自定义模型** | 接入 DeepSeek、OpenRouter 或自建 OpenAI / Anthropic 兼容端点 | [接入自定义模型与端点](docs/manual/guide/custom-models.md) |
 

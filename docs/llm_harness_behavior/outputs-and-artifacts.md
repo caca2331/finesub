@@ -94,8 +94,9 @@
 ### Profile 语义与顺序不变量
 
 - **`-1`（`NO_POSTPROCESS_PROFILE`）**：不做时间轴或文本修改，但仍会解析并重新渲染 SRT（语义不变，**不保证字节级原样复制**）。
-- **`1`（`DURATION_POSTPROCESS_PROFILE`，时长）**：先按 `audio_end`（若提供）把越界尾字幕约束在音频内，再将每条末端后延 `TimelineParams.end_extend_seconds`（不越过下一条开始或 `audio_end`），随后将小于 `TimelineParams.flash_gap_seconds` 的剩余短闪轴空隙闭合到下一条开始。两项时长默认来自 `config.toml` 的 `[postprocess]`（`src/finesub/settings.py::END_EXTEND`、`FLASH_GAP`），经 `TimelineParams` 校验非负。
-  - ⚠ **`audio_end` 是上限而非禁止延长尾条**：有余量的最后一条仍照常后延。若字幕起点已超过 `audio_end`，`_bound_cues_to_audio_end` 将其逆向压至结尾前约 1 ms 并记入 `squeezed_cues`；由交付写侧调用 `warn_squeezed_tail` 告警 `tail-cues-squeezed`（`correction_translation` 重写 `-raw.srt` 时故意不重复告警，因 pipeline 的 raw-srt 阶段已报过，独立跑纠错模块、或续跑时 raw-srt 阶段早先在别的 `--postprocess-profile` 或 audio end 下跑过，都可能漏报该提示。`postprocess_srt_file` 本身不告警，因为它也写 pass 2 中间产物，告警归交付写侧）。
+- **`1`（`DURATION_POSTPROCESS_PROFILE`，时长）**：先按 `audio_end`（若提供）把越界尾字幕约束在音频内，再将每条末端后延 `TimelineParams.end_extend_seconds`（不越过下一条开始或 `audio_end`），然后把仍短于 `postprocess.min_display_duration` 的字幕拉到这个时长：`min(1.2, weighted_char_count(text) × 0.1)`，至少 `TimelineParams.min_display_seconds`（`0` 关闭这一步）；在末端延长之后算，所以已经够长的不再多加；最后将小于 `TimelineParams.flash_gap_seconds` 的剩余短闪轴空隙闭合到下一条开始（排在最短显示之后，才合得上最短显示留下的空隙）。这就是 2026-07 之前时长步骤的按字数规则（当时直接取代末端延长、且受任何下一条开始限制），现在排在末端延长之后、只受同组限制。三项时长默认来自 `config.toml` 的 `[postprocess]`（`src/finesub/settings.py::END_EXTEND`、`FLASH_GAP`、`MIN_DISPLAY`），经 `TimelineParams` 校验非负。
+  - 带说话人键（`line_groups`）时，末端延长与合空隙的上界是「同组下一条开始」与「任何组里不早于本条结束的最早开始」，**不新造跨组重叠**；最短显示只受同组下一条开始与 `audio_end` 限制，**有意跨组重叠**（只有云端一体转写写 `line_speaker`，所以只在它们上发生）：云端转写的时间线首尾相接，夹在别人两句之间的附和在末端延长里没有余地、只剩零点几秒，最短显示让它与别人的行同时显示。叠拉道（`overlap_lane`，裁判跨插话合并的行）与没有键的行各自成组，所以同一个人的短行被拉长时，可能盖到他自己那条在叠拉道上或没有键的下一行（至多 1.2 秒，罕见，不处理）。没有键（本地任务一组）时最短显示也被下一条开始挡住，只往空隙里长。逐词的 `-raw.srt`（`--word`）不做最短显示（`stages._write_raw_srt` 传 `min_display_seconds=0`）：词时间是那份文件的用处。报告里各记 `duration_extended`、`flash_extended`、`min_display_extended`。
+  - ⚠ **`audio_end` 是上限而非禁止延长尾条**：有余量的最后一条仍照常后延。若字幕起点已超过 `audio_end`，`_bound_cues_to_audio_end` 将其逆向压至结尾前约 1 ms 并记入 `squeezed_cues`；由交付写侧调用 `warn_squeezed_tail` 告警 `tail-cues-squeezed`（纠错阶段只在独立跑纠错模块、且 `-raw.srt` 不存在时才写它（`run._write_missing_raw_srt`），写时不告警，所以那种情况会漏报该提示；管线里 `-raw.srt` 由 raw-srt 阶段写、由它告警。`postprocess_srt_file` 本身不告警，因为它也写 pass 2 中间产物，告警归交付写侧）。
 - **`2`（`PUNCTUATION_POSTPROCESS_PROFILE`，标点）**：将中文逗号、句号、全角空格替换为英文空格，并 trim 每行首尾空白；不改时间轴。
 - **`3`（`T2S_POSTPROCESS_PROFILE`，繁简）**：整篇 opencc `t2s` 试转，字符差异率 ≥ `T2S_DIFF_THRESHOLD` 才判定为繁体并整体转简。
 - **`4`（`OVERLAP_POSTPROCESS_PROFILE`，重叠）**：检测相邻字幕重叠并将前条结束提前到后条开始，同时告警 `overlapping-cues-trimmed`（重叠是上游时间轴缺陷而非渲染选择，必须可见）。乱序输入压成零时长而不倒置。
@@ -103,7 +104,7 @@
   - **强制顺序不变量**：`4` 必须先于 `1`。否则 `1` 的「不越过下一条开始」会把重叠字幕截短并错误计入 `duration_extended`；先解重叠后该截断才退化为 no-op。
 - **多说话人分组键（`keys`）**：云端重叠语音传入 `line_groups` 分组键时，`4` 与 `1` 均在同组内防重叠，同时 `_end_caps` 确保后延不会制造原本不存在的跨组重叠。
 - **与 `*-raw.srt` 共用单一来源**：`*-raw.srt`（见[中间与最终产物](#中间与最终产物)）复用 `src/finesub/subtitles/postprocess.py::TIMELINE_POSTPROCESS_PROFILES`（`4 → 1`），与 profile `0` 共享同一常量，禁止各写各的。
-- **记录**：`final_srt` artifact 与 `task-report.md` 记 `profile`、`applied_profiles`、`overlaps_fixed`、`duration_extended`、`flash_extended`、`punctuation_replacements`、`trimmed_lines`（及 `SrtPostprocessReport` 的 `squeezed_cues`/时长参数）。
+- **记录**：`final_srt` artifact 与 `task-report.md` 记 `profile`、`applied_profiles`、`overlaps_fixed`、`duration_extended`、`flash_extended`、`min_display_extended`、`punctuation_replacements`、`trimmed_lines`（及 `SrtPostprocessReport` 的 `squeezed_cues`/时长参数）。
 
 ---
 

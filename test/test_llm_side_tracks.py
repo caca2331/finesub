@@ -362,7 +362,21 @@ def test_a_resumed_window_whose_side_tracks_push_it_past_the_cap_is_split_for_qu
                               token_counter_source="t", side_track_tokens=90)
     window = dataclasses.replace(_window(None), budget=budget)
     assert envelope.failures(window) == ["quality_cap"]
-    assert envelope.failures(dataclasses.replace(window, budget=dataclasses.replace(budget, side_track_tokens=0))) == []
+    window = dataclasses.replace(window, budget=dataclasses.replace(budget, side_track_tokens=0))
+    assert envelope.failures(window) == []
+    # a plan made for another model: the audio a call of this one holds
+    seconds = int(window.clip_end - window.clip_start)
+    assert dataclasses.replace(envelope, audio_seconds_limit=seconds - 1).failures(window) == ["audio_envelope"]
+    assert dataclasses.replace(envelope, audio_seconds_limit=seconds + 1).failures(window) == []
+
+
+def test_the_refit_envelope_takes_the_audio_limit_only_where_windows_hear():
+    from finesub.llm.routing.profiles import DEFAULT_LIMITS, resolve_profile
+    from finesub.llm.stages.correction.run import _RefitEnvelope
+
+    limits = dataclasses.replace(DEFAULT_LIMITS, max_audio_seconds=1380)
+    for media, expected in (("audio", 1380), ("video", 1380), ("text", 0)):
+        assert _RefitEnvelope.of(resolve_profile(media, "local", "quality"), limits, None).audio_seconds_limit == expected
 
 
 def test_fast_mode_weighs_the_side_tracks_at_a_third_against_the_cap(tmp_path):

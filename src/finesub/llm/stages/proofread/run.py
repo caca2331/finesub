@@ -10,7 +10,8 @@ Changes from the windows that answered are applied even when another failed; the
 lines, and the status says `failed` so a rerun asks them again.
 
 A change rewrites a line's corrected text and translation; its source ids, kind, times, doubt and note
-stay -- pass 3 never touches the split.
+stay. The split stays too, but where the script marked a break the model may close (`marks`): the lines joined
+become one, over their sources and their span.
 """
 
 from __future__ import annotations
@@ -37,11 +38,12 @@ from ...routing.model_router import FailureKind, classify_failure
 from ...run_context import bind_llm_worker, llm_worker_context
 from ...side_tracks.tracks import render_window_tracks
 from ...token_books import append_call_error, call_trace
-from .answers import AnswerError, Change, answer_of, parse_changes, restored
+from .answers import SAME, AnswerError, Change, answer_of, parse_changes, restored
+from .marks import Limits, MergeRules, merge_rules
 from .prompt import Line, Window, proofread_prompt, window_context_of
 
 #: Pass 3's own prompt version, recorded with each call.
-PROMPT_VERSION = "proofread-v12"
+PROMPT_VERSION = "proofread-v15"
 SIDECAR_NAME = "proofread.json"
 #: What every window was built from, in the task artifact dir: `tools/session_replay`'s `proofread` session
 #: rebuilds a window's prompt from it (docs/session_replay.md).
@@ -98,9 +100,10 @@ class ProofreadInputs:
 @dataclass
 class ProofreadResult:
     """The rows after pass 3, and what happened: `status` is `done` when every window answered; `changes` lists
-    each line it changed (1-based row, window, source ids, category, before and after, why)."""
+    each line it changed (1-based row, window, source ids, category, before and after, why). `segments` has one
+    entry per row it was given, None for a row joined into the one above it."""
 
-    segments: list[TranslatedCsvSegment]
+    segments: list[TranslatedCsvSegment | None]
     status: str
     changes: list[dict[str, Any]]
     windows: int = 0
@@ -156,9 +159,9 @@ def planning_limits(difficulty: str) -> Any:
 
 
 def lines_of(segments: Sequence[TranslatedCsvSegment], seconds: Sequence[float],
-             asr: Mapping[str, str]) -> list[Line]:
+             asr: Mapping[str, str], marks: Sequence[str] | None = None) -> list[Line]:
     """The finished rows as pass 3 reads them: `seconds` each stays on screen (in row order), `asr` the ASR
-    text by source id (a row's is its sources' joined)."""
+    text by source id (a row's is its sources' joined), `marks` each row's (`marks.break_marks`)."""
     from ...grouping import joined_text
 
     if len(seconds) != len(segments):
@@ -166,7 +169,8 @@ def lines_of(segments: Sequence[TranslatedCsvSegment], seconds: Sequence[float],
     marked = os.environ.get(SIDE_TRACKS_ENV) == "1"
     return [Line(seconds=float(shown), asr=joined_text(asr.get(str(key), "") for key in segment.source_ids),
                  corrected=segment.corrected_text, translation=segment.translation, conf=segment.conf,
-                 note=_note(segment, marked)) for segment, shown in zip(segments, seconds)]
+                 note=_note(segment, marked), mark=mark)
+            for segment, shown, mark in zip(segments, seconds, marks or [""] * len(segments), strict=True)]
 
 
 def _note(segment: TranslatedCsvSegment, marked: bool) -> str:
@@ -188,20 +192,25 @@ def run_proofread(
     parallel: int = 1,
     resume: bool = True,
     retries: int | None = None,
+    limits: Limits | None = None,
     warn: Callable[[str], None] = lambda message: None,
 ) -> ProofreadResult:
     """Ask every window the record does not already hold an answer for (`resume=False`: every window), then
     apply every window's changes. `retries` is the calls a window may make after its first (a reply that does
-    not read is asked again with the reason): the correction windows' `max_retries_per_window`."""
+    not read is asked again with the reason): the correction windows' `max_retries_per_window`. `limits`: the
+    bounds of a joined row, needed when lines are marked."""
     artifact_dir = Path(artifact_dir)
     path = sidecar_path(artifact_dir)
     stored = _stored(path) if resume else {}
     prompts = {window.chunk_id: proofread_prompt(window, lines, title=inputs.title, context_pack=inputs.context_pack,
                                                  style=inputs.style, kb_terms=inputs.kb_terms.get(window.chunk_id, ""),
-                                                 side_tracks=inputs.side_tracks.get(window.chunk_id, ""))
+                                                 side_tracks=inputs.side_tracks.get(window.chunk_id, ""), limits=limits)
                for window in windows}
     digests = {window.chunk_id: _input_digest(window, lines, inputs) for window in windows}
-    _dump_inputs(artifact_dir, lines, windows, inputs, profile=profile, task_id=task_id)
+    rules = {window.chunk_id: found for window in windows if (found := merge_rules(
+        [lines[index].mark for index in window.rows],
+        [(segments[index].start, segments[index].end) for index in window.rows], limits)) is not None}
+    _dump_inputs(artifact_dir, lines, windows, inputs, rules, profile=profile, task_id=task_id)
     entries: dict[str, dict[str, Any]] = {}
     todo = []
     older: dict[str, int] = {}
@@ -230,7 +239,7 @@ def run_proofread(
             return
         system, user = prompts[window.chunk_id]
         try:
-            entry = _ask(session, window, system, user, digests[window.chunk_id])
+            entry = _ask(session, window, system, user, digests[window.chunk_id], rules.get(window.chunk_id))
         except ProofreadStopped as stop:
             with lock:
                 stopped.append(str(stop))
@@ -274,7 +283,7 @@ def _input_digest(window: Window, lines: Sequence[Line], inputs: ProofreadInputs
     requests = list(getattr(inputs.context_pack, "user_requests", ()))
     own = window_context_of(inputs.context_pack, window.source_ids)
     shown = (*window.before, *window.rows, *window.after)
-    payload = {"window": asdict(window), "lines": [asdict(lines[index]) for index in shown], "title": inputs.title,
+    payload = {"window": asdict(window), "lines": [_line_fields(lines[index]) for index in shown], "title": inputs.title,
                "general_context": general, **({"user_requests": requests} if requests else {}),
                **({"window_context": own} if own else {}), "style": inputs.style,
                "kb_terms": inputs.kb_terms.get(window.chunk_id, ""),
@@ -283,8 +292,13 @@ def _input_digest(window: Window, lines: Sequence[Line], inputs: ProofreadInputs
     return hashlib.sha256(encoded).hexdigest()[:16]
 
 
-def _dump_inputs(artifact_dir: Path, lines: Sequence[Line], windows: Sequence[Window], inputs: ProofreadInputs, *,
-                 profile: Any, task_id: str) -> None:
+def _line_fields(line: Line) -> dict[str, Any]:
+    """A line as it is recorded; one without a mark reads as before there were marks, so its digest holds."""
+    return {key: value for key, value in asdict(line).items() if key != "mark" or value}
+
+
+def _dump_inputs(artifact_dir: Path, lines: Sequence[Line], windows: Sequence[Window], inputs: ProofreadInputs,
+                 rules: Mapping[str, MergeRules] | None = None, *, profile: Any, task_id: str) -> None:
     # pass 3 reads the preparation task's general context (`prompt.general_blocks`; a chunked one is picked by
     # window, which needs the chunks' ranges) and each window's own background, which needs the source order
     pack = inputs.context_pack
@@ -292,18 +306,20 @@ def _dump_inputs(artifact_dir: Path, lines: Sequence[Line], windows: Sequence[Wi
                "title": inputs.title, "context_pack": pack.to_dict() if pack is not None else {},
                "source_order": list(getattr(pack, "source_order", ())), "style": inputs.style,
                "kb_terms": dict(inputs.kb_terms), **({"side_tracks": dict(inputs.side_tracks)} if inputs.side_tracks else {}),
-               "lines": [asdict(line) for line in lines],
+               **({"merge_rules": {key: found.to_params() for key, found in rules.items()}} if rules else {}),
+               "lines": [_line_fields(line) for line in lines],
                "windows": [asdict(window) for window in windows]}
     artifact_dir.mkdir(parents=True, exist_ok=True)
     (artifact_dir / INPUT_NAME).write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
 
 
 def apply_changes(segments: Sequence[TranslatedCsvSegment], windows: Sequence[Window],
-                  entries: Mapping[str, Mapping[str, Any]]) -> tuple[list[TranslatedCsvSegment], list[dict[str, Any]]]:
+                  entries: Mapping[str, Mapping[str, Any]]
+                  ) -> tuple[list[TranslatedCsvSegment | None], list[dict[str, Any]]]:
     """The rows with each answered window's changes written in, and the changes that changed something. A text
     the reply left as `answers.SAME` is the row's own -- in answers kept from before the prompt allowed it too: a
-    lone `=` never was a subtitle."""
-    rows = list(segments)
+    lone `=` never was a subtitle. Rows joined into one leave None below the first."""
+    rows: list[TranslatedCsvSegment | None] = list(segments)
     changes = []
     for window in windows:
         entry = entries.get(window.chunk_id) or {}
@@ -311,7 +327,15 @@ def apply_changes(segments: Sequence[TranslatedCsvSegment], windows: Sequence[Wi
             continue
         for change in entry.get("changes") or ():
             index = window.rows[int(change["position"]) - 1]
-            row = rows[index]
+            if change.get("through"):
+                joined = [segments[at] for at in window.rows[int(change["position"]) - 1:int(change["through"])]]
+                rows[index:index + len(joined)] = [_joined(joined, change), *[None] * (len(joined) - 1)]
+                changes.append({
+                    "row": index + 1, "window": window.chunk_id, "source_ids": list(rows[index].source_ids),
+                    "category": int(change["category"]), "why": str(change.get("why") or ""), "joined": len(joined),
+                    "translation": [" / ".join(row.translation for row in joined), rows[index].translation]})
+                continue
+            row = segments[index]
             corrected = restored(str(change["corrected"]), row.corrected_text)
             translation = restored(str(change["translation"]), row.translation)
             if corrected == row.corrected_text and translation == row.translation:
@@ -326,13 +350,28 @@ def apply_changes(segments: Sequence[TranslatedCsvSegment], windows: Sequence[Wi
     return rows, changes
 
 
+def _joined(rows: Sequence[TranslatedCsvSegment], change: Mapping[str, Any]) -> TranslatedCsvSegment:
+    """One row out of consecutive ones: all their sources over their whole span, the reply's texts (`SAME`: their
+    corrected texts joined), the least sure of their doubts and every note."""
+    from ...grouping import joined_text
+
+    corrected = str(change["corrected"])
+    doubt = {None: 0, "high": 1, "median": 2, "low": 3}
+    return replace(
+        rows[0], source_ids=tuple(key for row in rows for key in row.source_ids), end=max(row.end for row in rows),
+        corrected_text=joined_text(row.corrected_text for row in rows) if corrected == SAME else corrected,
+        translation=str(change["translation"]), conf=max((row.conf for row in rows), key=lambda conf: doubt.get(conf, 0)),
+        note="；".join(row.note for row in rows if row.note))
+
+
 def _retries(retries: int | None) -> int:
     from ....settings import MAX_RETRIES_PER_WINDOW
 
     return MAX_RETRIES_PER_WINDOW.resolve(retries)
 
 
-def _ask(session: "_Session", window: Window, system: str, user: str, digest: str) -> dict[str, Any]:
+def _ask(session: "_Session", window: Window, system: str, user: str, digest: str,
+         rules: MergeRules | None = None) -> dict[str, Any]:
     """One window's calls: its record entry (under `digest`, `_input_digest`), `success` with the changes or
     `failed`. The window's rounds after
     its first call -- asking again with the reason a reply did not read, the repair rounds an agent session ran
@@ -355,7 +394,7 @@ def _ask(session: "_Session", window: Window, system: str, user: str, digest: st
         attempt += 1
         try:
             result = session.call(name, messages if held is None else messages[:2], count=len(window.rows),
-                                  repairs=max(0, session.retries - spent), fresh=held is not None)
+                                  rules=rules, repairs=max(0, session.retries - spent), fresh=held is not None)
         except ProofreadStopped as stop:
             if held is not None:  # the answer it had stands; the stop goes on up
                 raise ProofreadStopped(str(stop), kept=success(held, redo_record(
@@ -372,7 +411,7 @@ def _ask(session: "_Session", window: Window, system: str, user: str, digest: st
         reply = result.content or ""
         text = answer_of(reply)  # reasoning shipped as the reply: the answer at its end
         try:
-            changes = parse_changes(text, len(window.rows))
+            changes = parse_changes(text, len(window.rows), rules)
         except AnswerError as refused:
             record_refusal(session.artifact_dir, "proofread", session.task_id, name,
                            [from_exception("proofread_answer", refused)])
@@ -400,7 +439,8 @@ def _ask(session: "_Session", window: Window, system: str, user: str, digest: st
 
 def _change_fields(change: Change) -> dict[str, Any]:
     return {"position": change.position, "category": change.category, "corrected": change.corrected,
-            "translation": change.translation, "why": change.why}
+            "translation": change.translation, "why": change.why,
+            **({"through": change.through} if change.through else {})}
 
 
 def _stored(path: Path) -> dict[str, Any]:
@@ -426,12 +466,13 @@ class _Session:
         self._lock = threading.Lock()
 
     def call(self, name: str, messages: list[dict[str, str]], *, count: int, repairs: int,
-             fresh: bool = False) -> Any:
+             rules: MergeRules | None = None, fresh: bool = False) -> Any:
         """One call; ``fresh`` asks for a new session (a `resume` lane's conversation is retired there)."""
         try:
             result = self.client.complete(
                 LLMRole.AUDIO_MULTIMODAL, messages, task_group=TASK_GROUP, difficulty=self.profile.difficulty,
-                validator_spec={"id": VALIDATOR_ID, "params": {"count": count}}, max_repair_attempts=repairs,
+                validator_spec={"id": VALIDATOR_ID, "params": {
+                    "count": count, **({"rules": rules.to_params()} if rules is not None else {})}}, max_repair_attempts=repairs,
                 **({"fresh_session": True} if fresh else {}))
         except Exception as error:  # noqa: BLE001 - classified below; the window decides what to do
             append_call_error(self.artifact_dir, "proofread_call_error", self.task_id, name, error)

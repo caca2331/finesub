@@ -896,10 +896,10 @@ def test_agy_sends_a_video_without_a_picture_as_audio_pieces_and_a_prepared_vide
     media, content = send()
     assert [row["mode"] for row in media] == ["audio_container_repaired_piece_mp4"] and len(probed) == 1
     assert [block["type"] for block in content] == ["file"], "one piece: no note on the pieces"
-    media, content = send(agy_prepared=True)
+    media, content = send(agy_prepared=True, source_video={"path": "C:/v.mp4", "start_seconds": 3.0})
     assert [row["mode"] for row in media] == ["video_pre_sampled_0.25fps_copy"]
     assert len(probed) == 1, "a prepared video is not probed"
-    assert [block["type"] for block in content] == ["file"] and "speech_spans" not in content[0]["file"]
+    assert [block["type"] for block in content] == ["file"] and not {"speech_spans", "source_video"} & set(content[0]["file"])
 
 
 def test_agy_sends_a_video_over_five_minutes_as_pieces_cut_between_rows(tmp_path: Path, monkeypatch) -> None:
@@ -912,8 +912,8 @@ def test_agy_sends_a_video_over_five_minutes_as_pieces_cut_between_rows(tmp_path
         seen["speech"] = speech
         return [298.0]
 
-    def fake_split(input_path, out_dir, stem, at, **_kwargs):
-        seen["at"] = at
+    def fake_split(input_path, out_dir, stem, at, *, original=None, **_kwargs):
+        seen.update(at=at, original=original)
         pieces = []
         for k, (start, end) in enumerate([(0.0, 298.0), (298.0, 540.0)], 1):
             piece = Path(out_dir) / f"{stem}-p{k}.mp4"
@@ -927,10 +927,11 @@ def test_agy_sends_a_video_over_five_minutes_as_pieces_cut_between_rows(tmp_path
     result = driver.run(
         [{"role": "user", "content": [
             {"type": "file", "file": {"format": "video/mp4", "local_path": str(source.resolve()), "agy_prepared": True,
+                                      "source_video": {"path": "C:/v.mp4", "start_seconds": 3.0},
                                       "speech_spans": [[1.0, 297.0], [299.0, 539.0]]}}]}],
         task="correction", profile_id="agent-only", reasoning_effort="high")
 
-    assert seen == {"speech": [(1.0, 297.0), (299.0, 539.0)], "at": [298.0]}
+    assert seen == {"speech": [(1.0, 297.0), (299.0, 539.0)], "at": [298.0], "original": ("C:/v.mp4", 3.0)}
     media = result.execution_attempt["input_preparation"]["media"]
     assert [(row["mode"], row["piece_seconds"]) for row in media] == [
         ("video_piece_0.25fps", [0.0, 298.0]), ("video_piece_0.25fps", [298.0, 540.0])]
@@ -2893,11 +2894,11 @@ def test_a_pieces_note_does_not_reopen_media_a_resumed_session_already_heard() -
     and all, while the media is already in context: the note must not send it
     back to open every piece again (cold read round 4, P444)."""
 
-    from finesub.llm.agent.local_agent import agy_pieces_note
+    from finesub.llm.agent.local_agent import media_pieces_note
 
     pieces = [("a-01.mp4", 0.0, 290.0), ("a-02.mp4", 290.0, 560.0)]
     for note in ("agy_audio_pieces_v1.md", "agy_video_pieces_v1.md"):
-        text = agy_pieces_note(note, pieces)
+        text = media_pieces_note(note, pieces)
         assert "还没打开过的，用 read_file 打开" in text
         assert "每个都要用 read_file 打开" not in text
 

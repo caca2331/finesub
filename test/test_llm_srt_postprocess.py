@@ -69,6 +69,55 @@ def test_profile_one_caps_extension_at_next_start_and_closes_flash_gap() -> None
     assert report.flash_extended == 1
 
 
+def test_profile_one_grows_a_short_cue_to_the_minimum_display_only_into_a_gap_without_keys() -> None:
+    # One group: the next start bounds the minimum display, so nothing comes to overlap.
+    source = (
+        "1\n00:00:00,000 --> 00:00:00,100\n嗯\n\n"
+        "2\n00:00:01,000 --> 00:00:01,100\n好\n\n"
+        "3\n00:00:01,500 --> 00:00:03,000\n下一句\n"
+    )
+
+    rendered, report = postprocess_srt_text(
+        source, profile=1, timeline=TimelineParams(end_extend_seconds=0.1, flash_gap_seconds=0.0)
+    )
+
+    assert _segment_times(rendered)[:2] == [(0.0, 0.6), (1.0, 1.5)]
+    assert report.min_display_extended == 2
+
+
+def test_the_minimum_display_comes_after_the_pad_and_grows_with_the_text() -> None:
+    # 1: one character, 0.4 s; the pad takes it to 0.7 s, past the 0.6 s floor: no second extension on top.
+    # 2: twelve characters, 0.3 s; padded to 0.6 s, then grown to 1.2 s (0.1 s a character).
+    # 3: thirty characters, 0.2 s; padded to 0.5 s, then grown to the 1.2 s cap.
+    source = (
+        "1\n00:00:00,000 --> 00:00:00,400\n嗯\n\n"
+        "2\n00:00:05,000 --> 00:00:05,300\n这是一句十二个字的字幕呀\n\n"
+        f"3\n00:00:10,000 --> 00:00:10,200\n{'长' * 30}\n"
+    )
+
+    rendered, report = postprocess_srt_text(
+        source, profile=1, timeline=TimelineParams(end_extend_seconds=0.3, flash_gap_seconds=0.3)
+    )
+
+    assert _segment_times(rendered) == [(0.0, 0.7), (5.0, 6.2), (10.0, 11.2)]
+    assert report.duration_extended == 3 and report.min_display_extended == 2
+
+
+def test_the_flash_fill_closes_the_gap_the_minimum_display_leaves() -> None:
+    # 嗯 padded to 0.4 s, grown to 0.6 s; the next line starts at 0.75: the 0.15 s left is a flash, closed.
+    source = (
+        "1\n00:00:00,000 --> 00:00:00,100\n嗯\n\n"
+        "2\n00:00:00,750 --> 00:00:02,000\n下一句\n"
+    )
+
+    rendered, report = postprocess_srt_text(
+        source, profile=1, timeline=TimelineParams(end_extend_seconds=0.3, flash_gap_seconds=0.3)
+    )
+
+    assert _segment_times(rendered)[0] == (0.0, 0.75)
+    assert report.min_display_extended == 1 and report.flash_extended == 1
+
+
 def test_profile_two_cleans_text_without_changing_timeline() -> None:
     source = (
         "1\n"

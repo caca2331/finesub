@@ -20,9 +20,10 @@ from finesub.media.ffmpeg import (
     VIDEO_ENCODER_ARGS,
     build_audio_clip_command,
     build_video_clip_command,
-    agy_audio_cuts,
+    audio_cuts,
     agy_media_cuts,
     containerize_audio_for_agy,
+    containerize_audio_for_codex,
     extract_audio_clip,
     probe_media_duration,
     split_audio_for_agy,
@@ -289,38 +290,81 @@ def _steady(seconds: float, quiet: list[tuple[float, float, float]]):
     return samples
 
 
-def test_agy_audio_cuts_land_between_rows_before_quieter_audio_inside_one() -> None:
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe not on PATH",
+)
+def test_codex_audio_container_copies_a_window_clip_and_encodes_the_rest(tmp_path, monkeypatch) -> None:
+    from finesub.media import ffmpeg as module
+
+    run = module._run_ffmpeg
+    commands = []
+    monkeypatch.setattr(module, "_run_ffmpeg", lambda argv: (commands.append(argv), run(argv))[1])
+    wav, clip = tmp_path / "tone.wav", tmp_path / "tone.aac"
+    run([shutil.which("ffmpeg"), "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=2", str(wav)])
+    run([shutil.which("ffmpeg"), "-y", "-i", str(wav), "-ac", "1", "-ar", "16000", str(clip)])
+
+    for source in (clip, wav):
+        out = containerize_audio_for_codex(source, tmp_path / "media" / f"{source.suffix[1:]}.m4a")
+        assert out.read_bytes()[4:8] == b"ftyp"
+        assert probe_media_duration(out) == pytest.approx(2.0, abs=0.15)
+    assert ["copy" in argv for argv in commands] == [True, False]
+
+
+@pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="ffmpeg/ffprobe not on PATH",
+)
+def test_sound_for_codex_is_cut_only_past_its_limit(tmp_path, monkeypatch) -> None:
+    import subprocess
+
+    from finesub.media import ffmpeg
+
+    clip = tmp_path / "clip.aac"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=d=20:r=16000", "-ac", "1", "-c:a", "aac",
+                    "-b:a", "32k", str(clip)], check=True)
+    [(whole, start, end)] = ffmpeg.split_audio_for_codex(clip, tmp_path / "one", "a")
+    assert whole.name == "a.m4a" and start == 0 and end == pytest.approx(20, abs=0.2)
+    monkeypatch.setattr(ffmpeg, "CODEX_AUDIO_PIECE_SECONDS", 12.0)
+    pieces = ffmpeg.split_audio_for_codex(clip, tmp_path / "two", "a", speech=[(0, 9.0), (9.6, 20.0)])
+    assert [piece.name for piece, _, _ in pieces] == ["a-p1.m4a", "a-p2.m4a"]
+    assert sorted(p.name for p in (tmp_path / "two").iterdir()) == ["a-p1.m4a", "a-p2.m4a"]
+    assert 9.0 <= pieces[0][2] == pieces[1][1] <= 9.7
+    assert pieces[1][2] == pytest.approx(20, abs=0.2)
+
+
+def test_audio_cuts_land_between_rows_before_quieter_audio_inside_one() -> None:
     # 400 s: one cut near 200 s. Inside the row 190-205 is a near-silent breath; the gap
     # 207-208 between two rows is only a little quieter than speech.
     samples = _steady(400.0, [(196.0, 197.0, 0.01), (207.0, 208.0, 0.5)])
     rows = [(150.0, 205.0), (205.0, 207.0), (208.0, 260.0)]
-    assert agy_audio_cuts(samples) == [pytest.approx(196.4, abs=0.6)]
-    [cut] = agy_audio_cuts(samples, speech=rows)
+    assert audio_cuts(samples) == [pytest.approx(196.4, abs=0.6)]
+    [cut] = audio_cuts(samples, speech=rows)
     assert 207.0 <= cut <= 208.0
 
 
-def test_agy_audio_cuts_fall_back_to_the_quietest_point_when_rows_fill_the_search() -> None:
+def test_audio_cuts_fall_back_to_the_quietest_point_when_rows_fill_the_search() -> None:
     samples = _steady(400.0, [(210.0, 211.0, 0.01)])
-    [cut] = agy_audio_cuts(samples, speech=[(100.0, 300.0)])
+    [cut] = audio_cuts(samples, speech=[(100.0, 300.0)])
     assert 210.0 <= cut <= 211.0
 
 
-def test_agy_audio_cuts_keep_every_piece_under_the_limit() -> None:
+def test_audio_cuts_keep_every_piece_under_the_limit() -> None:
     samples = _steady(1210.0, [])
-    cuts = agy_audio_cuts(samples)
+    cuts = audio_cuts(samples)
     bounds = [0.0, *cuts, 1210.0]
     assert len(cuts) == 4
     assert all(0 < b - a <= 295.0 for a, b in zip(bounds, bounds[1:]))
-    assert agy_audio_cuts(_steady(290.0, [])) == []
+    assert audio_cuts(_steady(290.0, [])) == []
 
 
-def test_agy_audio_cuts_with_rows_keep_pieces_under_the_limit_in_order() -> None:
+def test_audio_cuts_with_rows_keep_pieces_under_the_limit_in_order() -> None:
     # 1210 s in five pieces; rows everywhere but a 1 s gap 20 s after each equal-length target
     samples = _steady(1210.0, [])
     gaps = [1210.0 * k / 5 + 20.0 for k in range(1, 5)]
     edges = [0.0, *[x for g in gaps for x in (g, g + 1.0)], 1210.0]
     rows = list(zip(edges[::2], edges[1::2]))
-    cuts = agy_audio_cuts(samples, speech=rows)
+    cuts = audio_cuts(samples, speech=rows)
     bounds = [0.0, *cuts, 1210.0]
     assert all(g <= cut <= g + 1.0 for g, cut in zip(gaps, cuts)), "each cut in its gap between rows"
     assert all(1.0 <= b - a <= 295.0 for a, b in zip(bounds, bounds[1:]))

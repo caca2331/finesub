@@ -653,12 +653,13 @@ def audio_layout(rows: Sequence[Row], window: JudgeWindow, samples: Mapping[int,
     return AudioLayout(pieces, text, cursor, origin)
 
 
-def shape_section(source: str = "acoustic", *, correct_only: bool = False) -> str:
+def shape_section(source: str = "acoustic", *, correct_only: bool = False, filler_tier: str | None = None) -> str:
     """Pass 1's shape section for tracks from `source` (`SOURCE_WORDS`). Its criteria are the ones the single
     pass prompt shares (`shape_criteria`), worded for a step of their own; what pass 2 weighs follows the
-    task's mode (`correct_only`: a Chinese source, no translation)."""
+    task's mode (`correct_only`: a Chinese source, no translation), and what it drops the task's ``filler_tier``
+    (`filler_tier`; None: `保留`, a caller with no task)."""
     criteria = shape_criteria("pass1", same_person=_phrase(SHAPE_SAME_PERSON_TEMPLATES[source]),
-                              correct_only=correct_only)
+                              correct_only=correct_only, filler_tier=filler_tier)
     return load_prompt_template(SHAPE_TEMPLATE, strict=True, join_criteria=criteria["join"],
                                 may_criteria=criteria["may_join"], drop_criteria=criteria["drop"],
                                 **task_mode_texts(correct_only))
@@ -700,6 +701,7 @@ def judge_prompt(
     audio: AudioLayout | None = None,
     shape: bool = False,
     correct_only: bool = False,
+    filler_tier: str | None = None,
     people: str | None = None,
     prepared: bool = False,
     side: SideTracks | None = None,
@@ -707,7 +709,7 @@ def judge_prompt(
 ) -> tuple[str, str, list[str]]:
     """`(system, user, ids)` for one window; `ids` are the judged rows' `q<row id>`. `profile` is
     `profiles(rows, window)`, and `audio` the layout built from its samples. `shape` adds pass 1's shape
-    section and the rows' timing; with audio as well, the shape section adds what only listening finds:
+    section (its drops at `filler_tier`, the task's) and the rows' timing; with audio as well, the shape section adds what only listening finds:
     `split` (where a line changes speaker), `fill` (the rest of a line's sentence the ASR missed) and `insert`
     (a whole line it missed). `people` is the person table's section (`people_io.table_section`), given exactly for a
     cloud task's rows (`run.unit_prompt`): the judge is shown it instead of the candidates, reads the cloud wording of
@@ -741,7 +743,7 @@ def judge_prompt(
         row_format=row_format,
         fields=_phrase(FIELDS_TEMPLATES["heard" if split else "shaped" if shape else "alone"])
         + (side_words["cat_field"] if side_words else ""),
-        shape=(shape_section(source, correct_only=correct_only)
+        shape=(shape_section(source, correct_only=correct_only, filler_tier=filler_tier)
                + (load_prompt_template(SHAPE_AUDIO_TEMPLATE, strict=True) if split else ""))
         if shape else "",
         split_hint=_phrase(SPLIT_HINT_TEMPLATE) if split else "",

@@ -10,7 +10,7 @@
 - `local_agent_max_parallel`：本机同时活跃的 Agent 进程上限（默认 `4`）。**不要设得比 `--max-parallel-tasks` 小**，否则多余任务在起步处干等。
 - `local_agent_timeout_seconds`：单次 Agent 调用超时秒数（默认 `1680`，即 28 分钟）。
 - `local_agent_reasoning_effort`：全局覆盖本机 Agent 思考深度（默认留空 `""` 按模型表走，盖不过 `thinking = false`；全局压低可设 `"low"`）。
-- `local_agent_exit_on_accept`：交稿通过后是否提前结束 Agent（默认 `auto`，agy / Claude Code / CodeBuddy 启用，Codex 关闭以保留用量统计；对 Codex 强行设 `on` 会导致本次调用用量记为未知、不进任务报告 token 合计）。
+- `local_agent_exit_on_accept`：交稿通过后是否提前结束 Agent（默认 `auto`，agy / Claude Code / CodeBuddy 启用，Codex、dsh、OpenCode 关闭以保留用量统计；对 Codex 强行设 `on` 会导致本次调用用量记为未知、不进任务报告 token 合计）。
 - `local_agent_keep_episodes`：默认 `false`；设为 `true` 排查问题时，**成功调用也会全部留存且不封顶**（同时 Codex 保留自身会话），磁盘会持续增长，查完务必关闭再跑 `finesub agent-clean`。
 
 ### 会话档位（`agent_session`）
@@ -19,7 +19,7 @@
 
 - `per-window`（默认）：一个窗口连同格式修复重试共用一次会话。
 - `api`：每次调用全新会话，完全独立（dsh 不支持）。
-- `resume`（实验）：整次运行跨窗口续同一会话，历史无上限，长素材易撑满上下文（dsh 不支持）。
+- `resume`（实验）：整次运行跨窗口续同一会话，历史无上限，长素材易撑满上下文（dsh、OpenCode 不支持）。
 - `pseudo-conversational`（已冻结）：整次运行常驻单个 CLI，按整会话记账（报告里逐窗看到 `0 token` 不等于没花钱，且实测常比 `resume` 更贵）。
 - **带音视频调用**在任何档位下都单独开一次会话。
 
@@ -33,7 +33,7 @@
 
 ### 各工具补充边界、探测与现场清理
 
-- **agy**：`agy --version` 需 `≥ 1.5.20`（旧版 `agy update`）。全局 hook 会打 `Warning:` 提示但不拦截，只要求 FineSub 自己的只读边界 hook 完好。**Gemini 池**（`AGY_GEMINI`，Hydrogen 与 Neon 共用，Hydrogen 失败由 Neon 接续）与 **Claude 池**（`AGY_ANTHROPIC`，Sonnet / Opus 共用）分开计量，Claude 池耗尽不影响音视频任务继续用 agy Gemini。
+- **agy**：`agy --version` 需 `≥ 1.5.20`（旧版 `agy update`）。全局 hook 会打 `Warning:` 提示但不拦截，只要求 FineSub 自己的只读边界 hook 完好。**Gemini 池**（`AGY_GEMINI`，Helium、Hydrogen 与 Neon 共用，Helium 失败依次由 Hydrogen、Neon 接续）与 **Claude 池**（`AGY_ANTHROPIC`，Sonnet / Opus 共用）分开计量，Claude 池耗尽不影响音视频任务继续用 agy Gemini。
 - **Codex**：
   - 独立登录命令为 `finesub agent-codex-login`（`--device-auth` / `--status` / `--logout`；源码运行 `python -m finesub.llm.agent.codex_login`），存在 `user-data` 或源码根 `.agent-codex-home` 下（卸载默认保留除非 `--purge-user-data`）。
   - 沿用 `~/.codex/config.toml` 里选的 `model_provider`——若指向本机代理而端口未监听，判为不可用并切其他候选，**不会悄悄改走直连登录号**。
@@ -47,11 +47,12 @@
   - FineSub 用 dsh 的 `headless` 配置，**不读 `~/.dsh/.credentials.yaml`**（报 `MISSING_CREDENTIAL` 多半因此），把 `DEEPSEEK_API_KEY` 设环境变量或写进 `~/.dsh/.env`。开 `--llm-retrieval native` 时搜索走这把 Key 且**每次搜索扣少量费用**（接自定义网关也走它）。
   - 出厂模型组：`dsh-capable`（`local-dsh-deepseek-v4_1-flash` → `local-dsh-deepseek-v4-pro`）与 `dsh-basic`（`local-dsh-deepseek-v4_1-flash`），无预设自动绑定。
   - **接自定义网关**：在 `~/.dsh/profiles/headless/cordis.patch.yml` 的 `llm-pi-ai` 声明 provider（Key 放 `~/.dsh/.env`），再在 `model_catalog.toml` 登记 `provider_tier = "LOCAL_DSH"` 与 `api_model_id = "<provider>/<model>"`（不想触发搜索扣费设 `supports_native_search = false`）。
+- **OpenCode**：需 `≥ 2.3.2`。仅纯文本，不能续会话，没有原生搜索。每次调用用自己的临时配置与数据目录，不读写你的 OpenCode 配置、会话与登录，因此只能用免费模型，付费模型会报不可用。
 - **探测、自动停用与现场清理**：
   - `finesub agent-ping [--tier LOCAL_AGY|<池名>] [--timeout <秒>] [--json]`（默认等 120 秒，`--timeout` 可改；耗微量额度，探 CodeBuddy 付费模型扣微量积分，探 `hy4flash-free` 不触发转付费）。
   - 运行中途崩溃先按重试次数重试；同一额度池连续失败两次后自动探测一次，再失败停用 2 小时（`finesub quota thaw agent` 提前解冻）。探测复用同一配置，额度耗尽与配置错误在探测看来相同，遇到停用请先读**实际报错原文**。
   - 失败现场最多保留最近 20 份（成功不留）：`finesub agent-clean` 清空；`finesub agent-clean --all-domains` 跨位置清理（**务必先停掉所有 FineSub 任务**；交互输 `DELETE`，脚本自动化加 `--force`）；`finesub agent-clean --locate '<JSON>'` 按日志定位串查路径（搬盘后也有效，不删文件）。
-  - **会话记录与隐私**：每次调用（含失败与 `agent-ping`）记在 `user-data\agent-sessions.jsonl`（清理和搬盘不改动）；五家客户端还会各自留存会话记录（未单独登录时 Codex 进 `~/.codex`，CodeBuddy 归在 FineSub 工作目录名下），`finesub agent-clean` **不会**删客户端记录，须手动删各客户端 `sessions` 目录或删 `.agent-codex-home` 重登。
+  - **会话记录与隐私**：每次调用（含失败与 `agent-ping`）记在 `user-data\agent-sessions.jsonl`（清理和搬盘不改动）；除 OpenCode 外，各家客户端还会各自留存会话记录（未单独登录时 Codex 进 `~/.codex`，CodeBuddy 归在 FineSub 工作目录名下），`finesub agent-clean` **不会**删客户端记录，须手动删各客户端 `sessions` 目录或删 `.agent-codex-home` 重登。
 
 ## 硬件平台细节、下载镜像与运行环境维护
 
@@ -97,6 +98,7 @@ Remove-Item Env:FINESUB_DOWNLOAD_REGION     # 恢复自动探测
 - **Gemini 计数与镜像**：
   - 本地离线计数工具 `tokcount`（约 9 MB）首次跑 LLM 自动下载（自备版本可设 `GEMINI_TOKEN_COUNTER_EXE` 或放 PATH）；装不上退回免费 `countTokens` 接口，再不可用退回本地估算并打告警。
   - `GEMINI_BASE_URL` 仅替换生成接口地址（文件上传、计数与联网检索仍直连 Google；完整代理用 `[api] proxy`）。
+- **LLM API 临时过载**：模型与 Key 的组合耗尽临时错误重试次数后，20 分钟内跳过该组合，之后先试一次。音视频文件只能用上传它的 Key 读取，因此遇到冷却直接尝试下一候选模型。没有可用候选时会报错。调试日志里的 `llm api backoff` 记录每次重试前的等待，和请求本身耗时、限流排队分开。
 - **各服务冷却时长与 `finesub quota thaw`**：
   - Gemini 纠错模型连续 3 次撞日上限、`gemini-transcribe` 撞 1 次日上限（免费档 300 次/项目/日，付费 Key 按它所在项目的档位）→ 该 Key 在该模型上冻结至太平洋时间零点（其他模型照用）。
   - MOSS Pro 遇 HTTP 402 → 冻结至北京时间零点（本机另记当日时长估免费余量）。

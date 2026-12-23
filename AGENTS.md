@@ -44,7 +44,7 @@ python -m compileall -q src test && ruff check && python -m pytest -q && git sta
 - 改一个文件时：只跑它对应的测试文件（通常同名，对不上就 `git grep -l <模块名> -- test`），`-n 0`，秒级。
 - 一批改动做完（合并或交给 owner 之前）：跑上面「一批改动做完」那一行，一批只跑一次；同一批里中间的提交只跑改到的文件对应的测试。
 - 只改了文档（改动全是 `src/`、`test/` 之外的 `.md`），提交前：只跑文档守卫
-  `python -m pytest -q test/test_doc_links.py test/test_doc_facts.py test/test_doc_style.py test/test_publish_filter.py test/test_settings.py test/test_packaging.py test/test_llm_coldread_scripts.py`，
+  `python -m pytest -q test/test_doc_links.py test/test_doc_facts.py test/test_doc_style.py test/test_publish_filter.py test/test_settings.py test/test_packaging.py test/test_llm_coldread_scripts.py test/test_quality_compare_gate.py`，
   加上 `git grep -l <被改文件名> -- test` 找到的测试，再 `git status --short`。
 
 其余情形（动顶层模块、设备解析、换 CT2、worktree、发版）与按组跑的命令见 [`docs/test-runs.md`](docs/test-runs.md)。
@@ -125,9 +125,9 @@ python -m compileall -q src test && ruff check && python -m pytest -q && git sta
 
 ## Claude Code 专用
 
-- 暂不用 EnterWorktree / ExitWorktree（它的隔离守卫会拒掉大部分复合命令；守卫放宽后改回 `path` 形式，
-  `.claude/settings.json` 的 `worktree.baseRef: "head"` 让它从本地 HEAD 分叉；这个文件只在 `dev` 上，公开 clone 里没有）：会话留在主 checkout，用
+- 不用 EnterWorktree / ExitWorktree（维护者的设置里已禁用）：会话留在主 checkout，用
   `git worktree add .worktrees/<槽> -b <分支>` 开槽，合并就在主 checkout 里 `git merge <分支>`。
+  子 agent 自带的 worktree 隔离从本地 HEAD 分叉，靠 `.claude/settings.json` 的 `worktree.baseRef: "head"`；这个文件只在 `dev` 上，公开 clone 里没有。
   由于你实际位于主 checkout，因此请务必注意环境的区别：相对路径、Bash 的 cwd、Grep / Glob 的默认搜索范围和自动加载的入口文件，都是主 checkout 的。
   - 读改槽里的文件用槽内绝对路径；搜索给 `path=<槽>`。不给时，Grep 只搜主 checkout（`.worktrees/` 被 `.gitignore` 挡着，槽里的文件搜不到）；Glob 则把主 checkout 和槽里的同名文件一起列出来。两种情况下都别把主 checkout 的文件当成槽里的。
   - git 用 `git -C <槽>`。

@@ -3,8 +3,8 @@
 The rules are the 2026-10 experiment's (arms M1 for MAI2, G1s for Gemini, S5b / S6b for MOSS Pro) and the 2026-11
 Scribe round's (E1st, MAI2's route); readouts and reasons in `docs/joint-asr.md`. The readers preferred them:
 
-* words in DP shape: punctuation folded into the word before it, `space_before` between Latin words, cut at
-  the audio's end;
+* words in DP shape: punctuation folded into the word before it (not a word a service masked with stars, `masks`),
+  `space_before` between Latin words, cut at the audio's end;
 * a derived VAD: the words' own spans, gaps shorter than VAD_GAP closed (no VAD runs on a cloud task);
 * input segments ("seams", the role an ASR segment plays in production's DP): at every speaker change and
   every pause over SEAM_PAUSE (Gemini, MAI2), or every MOSS Pro line after merging its short segments;
@@ -31,6 +31,7 @@ from ..postprocessing import segmentation as seg
 from ..recognition import segments as segment_ops
 from ...subtitles import line_groups
 from ...subtitles.metrics import weighted_char_count
+from .masks import as_latin, is_mask, is_spoken
 from .model import UNKNOWN_SPEAKER
 
 #: A pause longer than this starts a new input segment (Gemini, MAI2; arm M1's, owner 2026-10-30).
@@ -152,14 +153,17 @@ def join_pieces(sentences: Iterable[Iterable[dict]]) -> list[dict]:
 
 def spaced(prev: str, word: str) -> bool:
     """`space_before` for a model word: it starts with a Latin letter or digit, and so does the end of the word
-    before it once trailing punctuation is set aside ("what?" + "I" -> "what? I")."""
+    before it once trailing punctuation is set aside ("what?" + "I" -> "what? I"). A masked word counts as one
+    (`masks.as_latin`)."""
+    prev, word = as_latin(prev), as_latin(word)
     core = prev.rstrip("".join(ch for ch in prev if unicodedata.category(ch)[0] in "PS"))
     return bool(core) and bool(word) and bool(_LATIN.match(core[-1])) and bool(_LATIN.match(word[0]))
 
 
 def dp_words(units: Iterable[dict], *, duration: float, keep_order: bool = False) -> list[dict]:
     """Units (`start`, `end`, `text`, `speaker`) as DP words, cut at `duration`: punctuation folded into the
-    word before it, `space_before` between Latin words. Sorted by start unless `keep_order`."""
+    word before it, a masked word (`masks.is_spoken`) kept as one, `space_before` between Latin words. Sorted by
+    start unless `keep_order`."""
     raw = list(units) if keep_order else sorted(units, key=lambda w: w["start"])
     words: list[dict] = []
     kept: dict | None = None  # the unit before this one, if it was kept
@@ -178,7 +182,7 @@ def dp_words(units: Iterable[dict], *, duration: float, keep_order: bool = False
                 kept = None
             continue
         kept = w
-        if all(unicodedata.category(ch)[0] in "PZ" for ch in text) and words:
+        if all(unicodedata.category(ch)[0] in "PZ" for ch in text) and words and not is_spoken(w):
             words[-1]["word"] += text
             continue
         prev = words[-1]["word"] if words else ""
@@ -343,6 +347,9 @@ def _words(text: str) -> tuple[tuple[str, bool], ...]:
     out: list[list] = []  # [word, glued, part of speech]
     for tok in _TOKEN.findall(text):
         for piece, pos in [(tok, "")] if tok.isascii() else _japanese_words(tok):
+            if is_mask(piece):  # part of the word before it (ピ**), or a word of its own after a mark
+                out.append([piece, bool(out) and out[-1][2] != "punct", "mask"])
+                continue
             if all(_is_punct(ch) for ch in piece) and out:
                 out[-1][0] += piece
                 out[-1][2] = "punct"
@@ -356,14 +363,17 @@ def _words(text: str) -> tuple[tuple[str, bool], ...]:
 def units_of(text: str) -> list[str]:
     """A MOSS segment's units, which Silero times (`moss_timing.warp`): CJK by character, Latin by word (a run of
     Latin letters -- accented too -- and digits inside CJK text is one word, or lines would spell `bug` as `b u g`;
-    an e-mail address or URL is one unit, `_PIECE`); punctuation joins the unit before it."""
+    an e-mail address or URL is one unit, `_PIECE`); punctuation joins the unit before it, a run of stars (`masks`)
+    is a unit."""
     out: list[str] = []
     for tok in _TOKEN.findall(text):
         if tok.isascii():
             out.append(tok)
             continue
         for piece in _PIECE.findall(tok):
-            if len(piece) == 1 and _is_punct(piece) and out:
+            if is_mask(piece) and out and is_mask(out[-1]):
+                out[-1] += piece  # one masked word
+            elif len(piece) == 1 and _is_punct(piece) and out and not is_mask(piece):
                 out[-1] += piece
             else:
                 out.append(piece)

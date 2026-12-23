@@ -192,7 +192,7 @@ def test_the_export_follows_the_sidecar_and_leaves_no_stale_file(tmp_path):
     (folder / "clip-speakers-speaker9.srt").write_text("old", encoding="utf-8")
     (folder / "clip-speakers.ass").write_text("old", encoding="utf-8")
     write_sidecar(stable, [("1", "3", [{"row": "1", "track": 1, "from": 0}, {"row": "3", "label": "甲", "from": 0}])])
-    _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False, announce=lambda *a, **k: None)
+    _run_speaker_export_stage(SimpleNamespace(stable_json=stable), speaker_tracks="srt", empty_cues=False, announce=lambda *a, **k: None, lanes=False)
     assert sorted(p.name for p in folder.iterdir()) == ["clip-speakers-s1.srt", "clip-speakers-s2.srt"]
     assert "line 1" in (folder / "clip-speakers-s1.srt").read_text(encoding="utf-8")
     assert "line 3" in (folder / "clip-speakers-s2.srt").read_text(encoding="utf-8"), "甲's new track reads s2"

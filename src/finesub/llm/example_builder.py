@@ -167,10 +167,6 @@ class Example:
     # The labels whose `turn` cell reads 可并 in three passes' pass 2: every row the example merges into the
     # one before it (a voided merge too), and any it keeps apart only for length.
     may: Tuple[str, ...] = ()
-    # `single_pass_skip:` -- the variants the example is not shown to in single pass (it still is in three
-    # passes' pass 2, which reads the variant's examples): the filler sandwich teaches the one three-source
-    # shape, which capableC, merging up to four lines, does not have.
-    single_pass_skip: Tuple[str, ...] = ()
 
 
 # --- Material parsing --------------------------------------------------------
@@ -377,7 +373,6 @@ def parse_example(text: str, *, source: str) -> Example:
         notes=notes,
         grouped=grouped,
         may=may,
-        single_pass_skip=_parse_list(meta.get("single_pass_skip", "")),
     )
 
 
@@ -730,8 +725,6 @@ def render_example(
     if not profile_satisfies(example, profile):
         return ""
     if example.grouped == ("no" if grouped else "only"):
-        return ""
-    if not grouped and variant in example.single_pass_skip:
         return ""
     example = _scaled_example(example, thresholds.scale)
     turns = turns or grouped

@@ -8,6 +8,16 @@
   "proofread-v12": {
     "proofread.txt": "f8abfacdecd572937e8b21729f38359ce58a8bb836320ea645864ad547a6892d"
   },
+  "proofread-v13": {
+    "proofread.txt": "8d6b5e8aad7a23212432efc8fda6363d83d196ba0a5734668ee70134aeb1b3bf"
+  },
+  "proofread-v14": {
+    "proofread.txt": "3378991bcdff1252019f32f7690de97f7372dbee42c013c62f74b970bf9608dc"
+  },
+  "proofread-v15": {
+    "proofread-marks.txt": "298891f46f0bbe9b6cd63f976e8de57d4b101061dee8ce22626a69c7880e85b7",
+    "proofread.txt": "3378991bcdff1252019f32f7690de97f7372dbee42c013c62f74b970bf9608dc"
+  },
   "proofread-v2": {
     "proofread.txt": "1b522d1136388dab10b51f9d3e9b0c808c0dcc340f07f1c4851b4748ed7bfca1"
   },
@@ -95,6 +105,24 @@
     "speaker-judge-shape-correct.txt": "eee1071b5727faef66804481f1e74b47119df44d99c6fc63a3babebbda8f5a6d",
     "speaker-judge-shape-heard.txt": "7a4ceb619777db222ccad3602f51293f27b2b4965b23a7c155acc8a83937bad5",
     "speaker-judge-shape.txt": "ae67b4d8020ee2d9ff15499a8d3551a35ffb3981d4640d2d15c3b984fbb8bb4e"
+  },
+  "speaker-judge-v35": {
+    "speaker-judge-alone.txt": "a52f319eb48960e7d01b7650d67317fa376c5d9d505e4c272ea407e6dd98d57c",
+    "speaker-judge-cloud-seams.txt": "2307539ad21e0c24b85460ef533f5610d209359ac15cd8a6e581e9cbe7ee98b1",
+    "speaker-judge-cloud-shape-heard.txt": "14cd8553d1ad542949e4b3a5e93e51ca854574ce4e629d67191631dd2dd7643a",
+    "speaker-judge-cloud-voice.txt": "74894b564d17bb94068fc4a7cdf1001e24c1c90bb01b4ae33c7111225e8f69e8",
+    "speaker-judge-shape-correct.txt": "cf9fa1fedfc7ef91fad30e5bf83473c2a400dee6219817de98e936d341251855",
+    "speaker-judge-shape-heard.txt": "02bd70099bef3d8ae7f334fe764e2daae072bc7a77a0767b007a41a2d3924d56",
+    "speaker-judge-shape.txt": "9afb3297926e4f3e483eac436480e5b71812f86066ef3d2b6aa7a3768621b28e"
+  },
+  "speaker-judge-v36": {
+    "speaker-judge-alone.txt": "a52f319eb48960e7d01b7650d67317fa376c5d9d505e4c272ea407e6dd98d57c",
+    "speaker-judge-cloud-seams.txt": "b5c175bc999d6e16117c71cf303783c94237d37471dbc7d2763049ec7574a8ff",
+    "speaker-judge-cloud-shape-heard.txt": "3b3d61efad29dd40c35d38f2ca310dded411afaeb27e08a153ca87f0a0299bbd",
+    "speaker-judge-cloud-voice.txt": "687a4e9b57f0e71b256fe776e19bf916727a5b19a4807521f6bf7633997b0f3d",
+    "speaker-judge-shape-correct.txt": "bc512da7a6d44e50ded02c48388026b27d125de225bde69d08ce14c49a0d4f21",
+    "speaker-judge-shape-heard.txt": "cb7f439482bcb754acfa43e5f2402b9d4fc66f9393111ae7470c813520a3113d",
+    "speaker-judge-shape.txt": "a9837ef44a2db3ea662d0840f627c63892d7111ad58e6f1abffef99a4fab5648"
   },
   "speaker-judge-v6": {
     "speaker-judge-alone.txt": "47c044b78a7bc242b37ffbe8a01b00c4f232512a83821d7564e37f28f2f6cd38",
@@ -302,9 +330,27 @@
     "audio-local-high-grouped__capableC.txt": "5484dbd2ecaf90dd4552feec13b6196659fbee0d15e85dc60f58990e0488b58a",
     "text-none-high-grouped__capableC.txt": "58828839dc84e5897e0e3ec5e75304bfa4c3da8a80bcced27f7209087270726e"
   },
+  "zh-subtitle-correction-3pass-v39": {
+    "audio-local-high-cloud-grouped__capableC.txt": "d124f47430f636dc8ce82225ffc9b28dc2245fdef04cb88d9978ec027e0fce4d",
+    "audio-local-high-grouped__capableC-polish.txt": "9854bfe82e83897cefaf434da2aebcb68ad18ec8fbd4341244fcfe2752cddb67",
+    "audio-local-high-grouped__capableC.txt": "6e6e5b27253146f811fb680b4a9fec440ca874e055b0c8bed9fc31cad7b699a4",
+    "text-none-high-grouped__capableC.txt": "5e2a51ab0bd864ccfd4a22145e7f77dada4c8aec05040dbaf27a8e2ab3d0ab28"
+  },
   "zh-subtitle-correction-3pass-v4": {
     "audio-local-high-grouped__capableC.txt": "62bde962422c270b289ac9fbf65c1f74ea695f7640f67a5faf7e46454006944d",
     "text-none-high-grouped__capableC.txt": "eca40b248fccb9f06c6e713215b804a86167076ef18b3f08cfc23589772e11cb"
+  },
+  "zh-subtitle-correction-3pass-v40": {
+    "audio-local-high-cloud-grouped__capableC.txt": "83b2a8289061f74202e0a389973f27f887d8736e6c7c06221a2e6ae8a85017ea",
+    "audio-local-high-grouped__capableC-polish.txt": "bbeb15ac01e51df8f03e41b9c6f61962e622517acd854cce83fecdac2eb5bbfb",
+    "audio-local-high-grouped__capableC.txt": "b34ad83d299816deaacfc5b95a415f9409f0442c51b55d2d2b46347a58115dfc",
+    "text-none-high-grouped__capableC.txt": "e62e79116a8c1c038d098488c6eb68f14df21160e7f8398cb01957a55ad7b4c5"
+  },
+  "zh-subtitle-correction-3pass-v41": {
+    "audio-local-high-cloud-grouped__capableC.txt": "83b2a8289061f74202e0a389973f27f887d8736e6c7c06221a2e6ae8a85017ea",
+    "audio-local-high-grouped__capableC-polish.txt": "bbeb15ac01e51df8f03e41b9c6f61962e622517acd854cce83fecdac2eb5bbfb",
+    "audio-local-high-grouped__capableC.txt": "b34ad83d299816deaacfc5b95a415f9409f0442c51b55d2d2b46347a58115dfc",
+    "text-none-high-grouped__capableC.txt": "e62e79116a8c1c038d098488c6eb68f14df21160e7f8398cb01957a55ad7b4c5"
   },
   "zh-subtitle-correction-3pass-v5": {
     "audio-local-high-grouped__capableC.txt": "7cf78c4c97e78292302188eda8caab49e41fb56b8bcd793c11fa9d2dda64e9dd",
@@ -1182,6 +1228,75 @@
     "video-local-high__capableC.txt": "4ea3f550cace985662645f0947f53d1289aeb2636f2accac670b86163011b1be",
     "video-local-med__basicA.txt": "06f8dcc6c8a6b18d5dd7b8791b40956855410d37c45b6afc1eed251c6ab0eeb7",
     "video-local-med__capableC.txt": "4ea3f550cace985662645f0947f53d1289aeb2636f2accac670b86163011b1be"
+  },
+  "zh-subtitle-correction-csv-v137": {
+    "audio-local-high-cloud__capableC.txt": "8bc678d2f3af06ab18cc0bfc86d79f73be4b13e4026c2b512bb78443aa80ee80",
+    "audio-local-high-turns__basicA.txt": "9bad899bd3ae254f99908ff0317ac4d2add01c6762a48eae6fa2bfe0aba7eee1",
+    "audio-local-high-turns__capableC-polish.txt": "f3389f070ec6860655e21e32dde872cbf281d6afbdab85d24f35c7445dac5ff2",
+    "audio-local-high-turns__capableC.txt": "3c221775cf4c2dbffd9a77821f8558f2e519d6ccb44b6f02b3b97f7c5d507f64",
+    "audio-local-high__basicA.txt": "aedfaaa5c64e034abb31bd8c3695b812845c59e925e91518dd3250901b4efd91",
+    "audio-local-high__capableC.txt": "32a2eb25cf3f9c7066a5fc2a47fd9bf273f42dcfa43597398c87c78e752f5b33",
+    "audio-none-high__basicA.txt": "4ef9b91c8baaa2ba385729e148307b7dbbc776cc18f962934642c14faec7d17d",
+    "audio-none-high__capableC.txt": "2b58d3e2ed17fe5fdc9311780272695e7447a2bdb0223c09a28affef3743dfee",
+    "text-local-high__basicA.txt": "1ff0727861e3cdfb395aa690ce8cbe9d3601927f28934fc68cecf7743123d50b",
+    "text-local-high__capableC.txt": "a92c2d5a8063a5fb9a2a3591672bad647e7627d75f2f8469df0461de2bac9f15",
+    "text-native-high__basicA.txt": "65d7526a72c8ee251f9cf72f3ce198e69b9682800b2aee0e962565bf3e0cb948",
+    "text-native-high__capableC.txt": "d814a4aa1f9e5a34b0d949caeffb634794aa39bbbdbb5e854915077e0f808342",
+    "text-none-high__basicA.txt": "3c45c6e25841db3af66a3dd9e1ee1329fc4ea85814abfa5db73ab3a10015dbe1",
+    "text-none-high__capableC.txt": "d7159321c2d56106351c01103494e5ff469aedf23e4169af298d9f070be00603",
+    "text-none-minimum__basicA-polish.txt": "5c1f4fb6c56d0ea04da5823c087b31ee07a4454355cb8b4e63d2ee648ec8a4bd",
+    "text-none-minimum__basicA.txt": "61b06ad171af26056c3a510dd0cbb29f3dbc001deecbf662e93de3637e37ac1e",
+    "text-none-minimum__capableC.txt": "98b5fe871ffad505c0595b1859e358d8a167d4b9b36c154ee81154d63748ddb4",
+    "video-local-high__basicA.txt": "3f40f6030b053882be27b5b52dcb3c7ff86ea01077f64ca24ac56e1d729f0f81",
+    "video-local-high__capableC.txt": "b021ffbd009f981cf1082159a5a5c0c6ee603a387e7d6b9cbea0d22d800bf237",
+    "video-local-med__basicA.txt": "3f40f6030b053882be27b5b52dcb3c7ff86ea01077f64ca24ac56e1d729f0f81",
+    "video-local-med__capableC.txt": "b021ffbd009f981cf1082159a5a5c0c6ee603a387e7d6b9cbea0d22d800bf237"
+  },
+  "zh-subtitle-correction-csv-v138": {
+    "audio-local-high-cloud__capableC.txt": "adb1b537177099dde5e19436a4926d14f931e5ba3369a9b1c45af82b2a2edacc",
+    "audio-local-high-turns__basicA.txt": "9bad899bd3ae254f99908ff0317ac4d2add01c6762a48eae6fa2bfe0aba7eee1",
+    "audio-local-high-turns__capableC-polish.txt": "b3865baebacd8247205dd9cdd7e7f4ab5e1daa0141cb94189365bc74f216673b",
+    "audio-local-high-turns__capableC.txt": "f2053dec42a5a626e6bff49198c53b298caa6ea8cf6f37a90187b3367dde87bd",
+    "audio-local-high__basicA.txt": "aedfaaa5c64e034abb31bd8c3695b812845c59e925e91518dd3250901b4efd91",
+    "audio-local-high__capableC.txt": "0914f0922c9bbd9605f84e4c80acdc5a714bb1e2b6bd81791ec2caad882fd319",
+    "audio-none-high__basicA.txt": "4ef9b91c8baaa2ba385729e148307b7dbbc776cc18f962934642c14faec7d17d",
+    "audio-none-high__capableC.txt": "e8750d9ecbc632a1f0b5c144c6adeee43f2343836c391a1b295013b78c7ba6bb",
+    "text-local-high__basicA.txt": "1ff0727861e3cdfb395aa690ce8cbe9d3601927f28934fc68cecf7743123d50b",
+    "text-local-high__capableC.txt": "87c9a533f5d7aa02b37f43e9176addda7908eb50c219c093f9b64947535e3d5c",
+    "text-native-high__basicA.txt": "65d7526a72c8ee251f9cf72f3ce198e69b9682800b2aee0e962565bf3e0cb948",
+    "text-native-high__capableC.txt": "6539f9b57a1a1a909e2604d6db2e3278a1d9d86ca9b54dc65b0482b401f1558a",
+    "text-none-high__basicA.txt": "3c45c6e25841db3af66a3dd9e1ee1329fc4ea85814abfa5db73ab3a10015dbe1",
+    "text-none-high__capableC.txt": "28d6b46903dbd89493a25ce0b0f9439862523cb57b9f8d6c96d727b7647ff829",
+    "text-none-minimum__basicA-polish.txt": "5c1f4fb6c56d0ea04da5823c087b31ee07a4454355cb8b4e63d2ee648ec8a4bd",
+    "text-none-minimum__basicA.txt": "61b06ad171af26056c3a510dd0cbb29f3dbc001deecbf662e93de3637e37ac1e",
+    "text-none-minimum__capableC.txt": "8e3e85080ca790d3b1f7c83ef9591233c0f0d2525ca53724b4ebe21a11e64ddc",
+    "video-local-high__basicA.txt": "3f40f6030b053882be27b5b52dcb3c7ff86ea01077f64ca24ac56e1d729f0f81",
+    "video-local-high__capableC.txt": "2c3f14a8835459ace7a2f842710166217b6a02a48b7137ef8c2d626d44d3da3f",
+    "video-local-med__basicA.txt": "3f40f6030b053882be27b5b52dcb3c7ff86ea01077f64ca24ac56e1d729f0f81",
+    "video-local-med__capableC.txt": "2c3f14a8835459ace7a2f842710166217b6a02a48b7137ef8c2d626d44d3da3f"
+  },
+  "zh-subtitle-correction-csv-v139": {
+    "audio-local-high-cloud__capableC.txt": "adb1b537177099dde5e19436a4926d14f931e5ba3369a9b1c45af82b2a2edacc",
+    "audio-local-high-turns__basicA.txt": "9bad899bd3ae254f99908ff0317ac4d2add01c6762a48eae6fa2bfe0aba7eee1",
+    "audio-local-high-turns__capableC-polish.txt": "b3865baebacd8247205dd9cdd7e7f4ab5e1daa0141cb94189365bc74f216673b",
+    "audio-local-high-turns__capableC.txt": "f2053dec42a5a626e6bff49198c53b298caa6ea8cf6f37a90187b3367dde87bd",
+    "audio-local-high__basicA.txt": "aedfaaa5c64e034abb31bd8c3695b812845c59e925e91518dd3250901b4efd91",
+    "audio-local-high__capableC.txt": "0914f0922c9bbd9605f84e4c80acdc5a714bb1e2b6bd81791ec2caad882fd319",
+    "audio-none-high__basicA.txt": "4ef9b91c8baaa2ba385729e148307b7dbbc776cc18f962934642c14faec7d17d",
+    "audio-none-high__capableC.txt": "e8750d9ecbc632a1f0b5c144c6adeee43f2343836c391a1b295013b78c7ba6bb",
+    "text-local-high__basicA.txt": "1ff0727861e3cdfb395aa690ce8cbe9d3601927f28934fc68cecf7743123d50b",
+    "text-local-high__capableC.txt": "87c9a533f5d7aa02b37f43e9176addda7908eb50c219c093f9b64947535e3d5c",
+    "text-native-high__basicA.txt": "65d7526a72c8ee251f9cf72f3ce198e69b9682800b2aee0e962565bf3e0cb948",
+    "text-native-high__capableC.txt": "6539f9b57a1a1a909e2604d6db2e3278a1d9d86ca9b54dc65b0482b401f1558a",
+    "text-none-high__basicA.txt": "3c45c6e25841db3af66a3dd9e1ee1329fc4ea85814abfa5db73ab3a10015dbe1",
+    "text-none-high__capableC.txt": "28d6b46903dbd89493a25ce0b0f9439862523cb57b9f8d6c96d727b7647ff829",
+    "text-none-minimum__basicA-polish.txt": "5c1f4fb6c56d0ea04da5823c087b31ee07a4454355cb8b4e63d2ee648ec8a4bd",
+    "text-none-minimum__basicA.txt": "61b06ad171af26056c3a510dd0cbb29f3dbc001deecbf662e93de3637e37ac1e",
+    "text-none-minimum__capableC.txt": "8e3e85080ca790d3b1f7c83ef9591233c0f0d2525ca53724b4ebe21a11e64ddc",
+    "video-local-high__basicA.txt": "32ce8b8ccd25222bb3cd70fbadb54b61f9fc7872a4e2e94f6606c685de27f676",
+    "video-local-high__capableC.txt": "e147eb9076515ae6a59fe55e93d314ad061410283d8a85c22dc7566e5e154702",
+    "video-local-med__basicA.txt": "32ce8b8ccd25222bb3cd70fbadb54b61f9fc7872a4e2e94f6606c685de27f676",
+    "video-local-med__capableC.txt": "e147eb9076515ae6a59fe55e93d314ad061410283d8a85c22dc7566e5e154702"
   },
   "zh-subtitle-correction-csv-v70": {
     "audio-local-high__basicA.txt": "c9ed436651c6475236bac5e79816ed4582e225edca8d2a7327301f6808f0dd14",
@@ -2224,6 +2339,18 @@
   "zh-subtitle-correction-tracked-v13": {
     "audio-local-med-tracked__capableC-polish.txt": "880b5277359a42959638855c905e7f04c4133b226c2958efa66ad6ceee573fe3",
     "audio-local-med-tracked__capableC.txt": "dbd091d7462d969ab9877a47481d80d2b77b82c73bb495d7f109b5ef0471a1fc"
+  },
+  "zh-subtitle-correction-tracked-v14": {
+    "audio-local-med-tracked__capableC-polish.txt": "8d64cf70404be6c25af1a3ac2ebe119669e2349c8cf627705d93639d814e92c3",
+    "audio-local-med-tracked__capableC.txt": "2fed09eb763b0dfa6fc4c5d75628fa6c2919018793f5dc14958792d636c50f4a"
+  },
+  "zh-subtitle-correction-tracked-v15": {
+    "audio-local-med-tracked__capableC-polish.txt": "8d431074f81b80fe690c28e51582872dcf42b72f83978bd788799228d31dff0c",
+    "audio-local-med-tracked__capableC.txt": "f13507181077d306ec480e91ba120d78770dfa11f84146da35774a7f62cfb9b5"
+  },
+  "zh-subtitle-correction-tracked-v16": {
+    "audio-local-med-tracked__capableC-polish.txt": "8d431074f81b80fe690c28e51582872dcf42b72f83978bd788799228d31dff0c",
+    "audio-local-med-tracked__capableC.txt": "f13507181077d306ec480e91ba120d78770dfa11f84146da35774a7f62cfb9b5"
   },
   "zh-subtitle-correction-tracked-v3": {
     "audio-local-med-tracked__capableC-polish.txt": "bef4b7214faf54c1c2434232c137f67e64f2f8611e1e42fca78934afbe9d9eab",

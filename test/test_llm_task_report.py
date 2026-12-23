@@ -345,7 +345,7 @@ def test_render_task_report_describes_composed_postprocess_profiles() -> None:
     )
 
     assert "profile 0: steps 1→2, 3 segments" in text
-    assert "duration 2, flash 1, punctuation 4, trimmed 1" in text
+    assert "duration 2, flash 1, min display 0, punctuation 4, trimmed 1" in text
 
 
 def test_render_task_report_includes_core_timing_workers_and_rounds() -> None:

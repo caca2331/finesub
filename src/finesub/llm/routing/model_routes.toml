@@ -1,5 +1,5 @@
 # Hand-written targets: the Gemini API rows and the attached conversational
-# agent. Every local agent (Codex, Claude Code, agy, dsh, CodeBuddy) and every
+# agent. Every local agent (Codex, Claude Code, agy, dsh, CodeBuddy, OpenCode) and every
 # user-declared HTTP endpoint gets one target per catalog model, named after the
 # model (`model_routes._wire_unclaimed_catalog_target`). Whether a target may
 # search is the model's `supports_native_search` with its tier's tool
@@ -19,6 +19,11 @@ enabled_by = "GEMINI_FREE"
 [targets.gemini-free-4-hydrogen]
 backend = "gemini_rest"
 fact = "gemini-free-4-hydrogen"
+enabled_by = "GEMINI_FREE"
+
+[targets.gemini-free-4-helium]
+backend = "gemini_rest"
+fact = "gemini-free-4-helium"
 enabled_by = "GEMINI_FREE"
 
 # Retired ids AI Studio still answers under another model's quota buy
@@ -78,8 +83,14 @@ enabled_by = "GEMINI_PAID"
 # daily allowance: ahead of 3.8 where 3.8 leads 3.6 (correction), after it where
 # 3.6 leads (research, knowledge). Its correction and knowledge-update readings
 # did not differ from 3.8's.
+#
+# Free Gemini 4 Helium, the newer model of Hydrogen's standing, sits right beside it. Each free
+# model has its own small daily allowance, so Helium's goes to the harder job first (owner
+# 2026-12-21): ahead of Hydrogen where the pair leads (correction), behind it where the pair is
+# the backup (research, knowledge).
 [model_groups.correction-capable]
 targets = [
+    "gemini-free-4-helium",
     "gemini-free-4-hydrogen",
     "gemini-free-3_8-flash",
     "gemini-free-3_6-flash",
@@ -98,6 +109,7 @@ targets = [
     "gemini-free-3_6-flash",
     "gemini-free-3_8-flash",
     "gemini-free-4-hydrogen",
+    "gemini-free-4-helium",
     "gemini-paid-3_8-flash",
 ]
 
@@ -106,6 +118,7 @@ targets = [
     "gemini-free-3_6-flash",
     "gemini-free-3_8-flash",
     "gemini-free-4-hydrogen",
+    "gemini-free-4-helium",
     "gemini-paid-3_8-flash",
 ]
 
@@ -123,21 +136,22 @@ targets = [
 # Note agy reports the *query* but no source URLs, so native provenance on this
 # backend is thinner than the Codex/Claude paths.
 #
-# Free Hydrogen leads `agy-capable` the way it leads `correction-capable`
-# (owner 2026-11-12); `agy-basic`, headed by free 3.6, has no 3.8 to sit next to.
-# agy's own Gemini is Hydrogen in every agy group, in 3.8 Flash's old place
-# (owner 2026-11-13: same tier and price; on agy it thinks a quarter to half as much
-# and was no worse in the comparison).
-# Neon follows Hydrogen in every agy group as the standby for Hydrogen's
+# Free Helium and Hydrogen lead `agy-capable` the way they lead `correction-capable`
+# (owner 2026-11-12, 2026-12-21); `agy-basic`, headed by free 3.6, has no 3.8 to sit next to.
+# agy's own Gemini is Helium in every agy group, Hydrogen right behind it as its second
+# choice (owner 2026-12-21).
+# Neon follows both in every agy group as the standby for their
 # failures -- a timeout, the model unavailable, a rate limit, any transient one
-# (owner 2026-11-23). It is not a quota standby: both spend the Gemini allowance,
+# (owner 2026-11-23). It is not a quota standby: all three spend the Gemini allowance,
 # and since agy's spent error says nothing FineSub reads, each fails once and one
 # probe runs before that allowance freezes.
 [model_groups.agy-capable]
 targets = [
+    "gemini-free-4-helium",
     "gemini-free-4-hydrogen",
     "gemini-free-3_8-flash",
     "local-agy-sonnet-5_5",
+    "local-agy-gemini-helium",
     "local-agy-gemini-4-hydrogen",
     "local-agy-gemini-4-neon",
 ]
@@ -148,15 +162,16 @@ targets = [
 targets = [
     "gemini-free-3_6-flash",
     "local-agy-sonnet-5_5",
+    "local-agy-gemini-helium",
     "local-agy-gemini-4-hydrogen",
     "local-agy-gemini-4-neon",
 ]
 
 # The `agy-fast` preset's efficiency cells (owner 2026-10-01): agy's Gemini
-# (Hydrogen, Neon behind it) only, so a spent subscription stops the run instead of
+# (Helium, then Hydrogen, then Neon) only, so a spent subscription stops the run instead of
 # moving it to an API.
 [model_groups.agy-only-fast]
-targets = ["local-agy-gemini-4-hydrogen", "local-agy-gemini-4-neon"]
+targets = ["local-agy-gemini-helium", "local-agy-gemini-4-hydrogen", "local-agy-gemini-4-neon"]
 
 # The same two groups with the API head removed -- the `agy` preset's pair.
 #
@@ -173,6 +188,7 @@ targets = ["local-agy-gemini-4-hydrogen", "local-agy-gemini-4-neon"]
 [model_groups.agy-only-capable]
 targets = [
     "local-agy-sonnet-5_5",
+    "local-agy-gemini-helium",
     "local-agy-gemini-4-hydrogen",
     "local-agy-gemini-4-neon",
 ]
@@ -180,6 +196,7 @@ targets = [
 [model_groups.agy-only-basic]
 targets = [
     "local-agy-sonnet-5_5",
+    "local-agy-gemini-helium",
     "local-agy-gemini-4-hydrogen",
     "local-agy-gemini-4-neon",
 ]
@@ -243,8 +260,8 @@ targets = ["gemini-free-2_5-flash", "gemini-paid-3_8-flash"]
 # bucket none of them answers takes the literal match; a group without it stops the task instead.
 [model_groups.decisions-default]
 targets = [
-    "gemini-free-decision-1",
-    "gemini-paid-decision-1",
+    "gemini-free-decision-2",
+    "gemini-paid-decision-2",
     "openai-decision-gpt-6-luna",
     "typesafe-jev-1_14",
     "literal",

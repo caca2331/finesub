@@ -83,6 +83,7 @@ from .output_tags import (
 from .routing.profiles import DEFAULT_PROFILE, TranslationProfile
 from .prompt_compose import PROMPT_VERSION
 from . import general_context
+from .content_filter import ContentFilterExhaustedError
 from .general_context import (
     NAME_FIELD_KEYS,
     NAME_TABLE_KEY,
@@ -473,6 +474,14 @@ def _mark_unverified_sources(parsed: Any, execution_attempts: Any) -> Any:
     return dataclass_replace(parsed, general_context=general)
 
 
+class ResearchReplyError(RuntimeError):
+    """Every try's reply failed to parse; ``content`` is the last one."""
+
+    def __init__(self, message: str, content: str = "") -> None:
+        super().__init__(message)
+        self.content = content
+
+
 def _call_and_parse(
     client: RoleClient,
     messages: List[Dict[str, Any]],
@@ -742,9 +751,10 @@ def _call_and_parse(
             # always transient file readiness (upload probe should prevent it,
             # but keep a backstop) — give the backend time before retrying.
             time.sleep(min(30.0, 10.0 * (attempt + 1)))
-    raise RuntimeError(
+    raise ResearchReplyError(
         f"Research {round_name} output could not be parsed after "
-        f"{max_parse_retries + 1} attempts: {last_error}"
+        f"{max_parse_retries + 1} attempts: {last_error}",
+        result.content or "",
     )
 
 
@@ -1258,6 +1268,45 @@ def _warn_name_disputes(records: Sequence[Mapping[str, Any]]) -> None:
         )
 
 
+def warn_flawed_kept(where: str) -> None:
+    """A background an earlier run accepted flawed is used again: nothing is asked, so nothing else would say so."""
+
+    current_reporter().warning(
+        "research-flawed-kept", f"沿用了以前按 --accept-flawed 照收的{where}",
+        impact="那次准备任务失败或没有选出风格，这次没有重做", action="删掉译后字幕、不带 --accept-flawed 再跑（配置里开着就写 --no-accept-flawed）就会重做")
+
+
+def _prepared(runner: Callable[..., Dict[str, Any]], *, accept_flawed: bool, **kwargs: Any) -> Dict[str, Any]:
+    """The preparation task's payload. Under ``accept_flawed`` one whose reply never parsed, or that the content
+    filter blocked, leaves the user's notes alone as the background, marked ``flawed``: it is reused only while the
+    run accepts such results, else prepared again. A call that failed (network, quota) stops the task either way."""
+
+    if not accept_flawed:
+        return runner(**kwargs)
+    try:
+        return runner(**kwargs, accept_flawed=True)
+    except (ResearchReplyError, ContentFilterExhaustedError) as exc:
+        from . import glossary_store
+        from .stages.plan import fast_context_pack
+
+        reason = "content_filter" if isinstance(exc, ContentFilterExhaustedError) else "unparsed_reply"
+        chunk = str(kwargs.get("chunk_label") or "")
+        where = f"准备任务分块 {chunk}" if chunk else "准备任务"
+        current_reporter().warning(
+            "research-flawed", f"{where}重试用尽仍没有可用的回答（{exc}），按 --accept-flawed 继续",
+            impact=("这一段的" if chunk else "整个任务的") + "纠错窗口没有素材背景和逐窗提示，只有你给的说明",
+            action="不带 --accept-flawed 再续跑（配置里开着就写 --no-accept-flawed）会重做准备任务；已经纠错完的窗不会跟着重做")
+        if kwargs["task_artifact_dir"]:
+            append_task_artifact(kwargs["task_artifact_dir"], kind="research_flawed", task_id=kwargs["task_id"],
+                                 payload={"chunk": chunk, "reasons": [reason], "error": str(exc)})
+        profile, notes = kwargs["profile"], kwargs["extra_info"]
+        glossaries = (glossary_store.selection(kwargs["knowledge_root"], notes, ())
+                      if kwargs["knowledge_enabled"] and not profile.correct_only else [])
+        return {"context_pack": fast_context_pack(notes).to_dict(), "keep_entries": [], "rounds": {},
+                "injected_entries": [], "task_update_feedback": "", "flawed": {"reasons": [reason]},
+                **({"glossary_selection": glossaries} if glossaries else {})}
+
+
 def _run_chunked_research(
     chunk_plan: Sequence[Sequence[SubtitleWindow]],
     *,
@@ -1278,6 +1327,7 @@ def _run_chunked_research(
     research_runner: Callable[..., Dict[str, Any]],
     research_runner_kwargs: Mapping[str, Any] | None = None,
     chunk_side_tracks: Sequence[str] = (),
+    accept_flawed: bool = False,
 ) -> Dict[str, Any]:
     """Run research per chunk and assemble one payload (plan W7 / P8).
 
@@ -1298,6 +1348,8 @@ def _run_chunked_research(
     ``chunk_side_tracks`` is each chunk's share of the media tracks (`research_side_tracks`), not part of its
     input hash: tracks added or changed later do not redo a finished chunk, as they do not redo the whole stage, as long
     as the chunk boundaries stay put (`plan_research_chunks` counts the tracks' tokens, so new tracks can move them).
+
+    ``accept_flawed``: a chunk that failed keeps an empty background and casts no style vote (`_prepared`).
     """
 
     # `--style auto` on an over-long material (auto-style-gaps plan B, owner
@@ -1378,7 +1430,9 @@ def _run_chunked_research(
                     # The prompt version is no longer in the hash, so a chunk in a shape this code cannot
                     # read is redone here rather than failing the stage on every resume.
                     payload = None
-            if payload is not None and auto_style and not isinstance(
+            if payload is not None and payload.get("flawed") and not accept_flawed:
+                payload = None
+            if payload is not None and auto_style and not payload.get("flawed") and not isinstance(
                 payload.get("style_selection"), Mapping
             ):
                 # A chunk finished before it carried a vote (or under a run
@@ -1387,8 +1441,11 @@ def _run_chunked_research(
                 # (README_DEV 复用的依据是任务身份).
                 payload = None
         replayed = payload is not None
+        if payload is not None and payload.get("flawed"):
+            warn_flawed_kept(f"准备任务分块 {chunk_id}")
         if payload is None:
-            payload = research_runner(
+            payload = _prepared(
+                research_runner, accept_flawed=accept_flawed,
                 **chunk_runner_kwargs,
                 transcript=chunk_transcript,
                 extra_info=extra_info,
@@ -1478,14 +1535,12 @@ def _run_chunked_research(
 
         # Each chunk's pick already passed that chunk's own delivery check
         # (the forced-pick contract), so there is no invalid name to handle.
-        style_choice = tally_style_votes(
-            [
-                (outcome["record"]["chunk_id"], StyleChoice.from_dict(outcome["payload"]["style_selection"]))
-                for outcome in outcomes
-            ],
-            style_catalog,
-            style_vote_facts(knowledge_root, style_catalog),
-        )
+        votes = [
+            (outcome["record"]["chunk_id"], StyleChoice.from_dict(outcome["payload"]["style_selection"]))
+            for outcome in outcomes if outcome["payload"].get("style_selection")  # none from a flawed chunk
+        ]
+        if votes:
+            style_choice = tally_style_votes(votes, style_catalog, style_vote_facts(knowledge_root, style_catalog))
     if task_artifact_dir:
         append_task_artifact(
             task_artifact_dir,
@@ -1496,8 +1551,10 @@ def _run_chunked_research(
                 "chunks": chunk_records,
             },
         )
+    flawed = [outcome["record"]["chunk_id"] for outcome in outcomes if outcome["payload"].get("flawed")]
     return {
         "context_pack": merged_pack.to_dict(),
+        **({"flawed": {"chunks": flawed}} if flawed else {}),
         "keep_entries": list(dict.fromkeys(keep_union))[:keep_cap],
         "rounds": dict(rounds_meta),
         # `--style auto` on chunked material: the tallied votes, persisted in
@@ -1536,6 +1593,8 @@ def run_research_stage(
     runner_kwargs: Mapping[str, Any] | None = None,
     # The task's side tracks when it uses them: the windows are planned as the correction plans them.
     side_tracks: SideTracks | None = None,
+    # `--accept-flawed`: a preparation that failed leaves an empty background (`_prepared`).
+    accept_flawed: bool = False,
 ) -> ContextPack:
     """Plan the correction windows, run the preparation task, persist the
     research context JSON next to the output, and return the ContextPack.
@@ -1598,7 +1657,8 @@ def run_research_stage(
     research_runner_kwargs: Dict[str, Any] = dict(runner_kwargs or {})
     if len(chunk_plan) <= 1:
         whole_side_tracks = _chunk_side_tracks(windows)
-        research_payload = research_runner(
+        research_payload = _prepared(
+            research_runner, accept_flawed=accept_flawed,
             **research_runner_kwargs,
             **({"side_tracks": whole_side_tracks} if whole_side_tracks else {}),
             transcript=render_research_transcript(segments, windows),
@@ -1634,7 +1694,7 @@ def run_research_stage(
             transcript_cap=transcript_cap,
             research_runner=research_runner,
             research_runner_kwargs=research_runner_kwargs,
-            chunk_side_tracks=[_chunk_side_tracks(chunk) for chunk in chunk_plan],
+            chunk_side_tracks=[_chunk_side_tracks(chunk) for chunk in chunk_plan], accept_flawed=accept_flawed,
         )
     # The model names the research windows, while the harness owns their exact
     # source-id coverage. Persist both so later correction geometry changes do

@@ -15,13 +15,14 @@ import re
 import threading
 from typing import Any, Callable, Dict, List, Mapping, Sequence
 
-from finesub.reporting import current_reporter
+from finesub.reporting import current_reporter, format_clock
 
 from ...agent.agent_validators import judge_style_pick, serialize_window, style_pick_params
 from ...routing.capabilities import correction_task_group
 from ...chunking import SubtitleWindow, WindowIdMap
 from ...client import (
     GeminiPromptBlockedError,
+    LLMCallResult,
     extract_finish_reason,
     extract_token_distribution,
     is_prompt_blocked,
@@ -47,7 +48,7 @@ from ...knowledge.style import record_style_injected, render_style_block
 from ...length_tier import warn_window_pick
 from ... import inline_proofread
 from ...correction_patch import PATCH_TAG, PatchMerge, RepairBase, apply_patch, patch_instruction, repair_base
-from ...validation_codes import coded
+from ...validation_codes import coded, error_code
 from ...output_protocol import (
     PACING_PASS_RATIO,
     PACING_PASS_RATIO_TEST_PROFILE,
@@ -65,6 +66,7 @@ from ...prompts import ContextPack
 from ...token_truncate import cap_tokens
 from .commit import WindowEntries, _window_input_hash, window_prompt_version
 from .context import CorrectionRun, RequestTurnProduct, _WindowRunOutcome
+from .flawed import salvage
 from .metadata import (
     _output_budget_row,
     _output_limit_check,
@@ -425,10 +427,29 @@ def _compose_window_messages(
     ``style_catalog`` is the attempt's own snapshot of ``run.style_catalog``:
     an agentic window's pick can pin the style mid-run (`_pin_style_pick`),
     and the messages an attempt is logged with must be the ones it was sent.
+    A window going on without a pick and without a fill turn (`--accept-flawed`)
+    has its style in the opening and is not asked to pick.
     """
 
+    task_kwargs = window_task_kwargs(
+        run,
+        window,
+        audio_label=audio_label,
+        previous_advice=previous_advice,
+        entry_details=entry_details,
+        phonetic_hints=phonetic_hints,
+        entries_slimmed=entries_slimmed,
+        search_results=search_text,
+        # The request turn's <window_notes> reach the delivery inside the
+        # replayed assistant message; the opening's notes slot stays empty.
+        variant=variant or None,
+    )
+    request_channel = run.request_channel
+    if request_product.style_fill_block is not None and not request_product.request_reply:
+        style_catalog, request_channel = None, run.window_requests
+        task_kwargs["style_block"] = request_product.style_fill_block
     return build_window_task_messages(
-        request_channel=run.request_channel,
+        request_channel=request_channel,
         agentic=run.agent_fetches,
         request_reply=request_product.request_reply,
         knowledge_indexes=run.knowledge_index_texts if run.knowledge_enabled else None,
@@ -438,20 +459,8 @@ def _compose_window_messages(
         max_search_queries=run.max_search_queries_per_window,
         style_catalog=style_catalog.render() if style_catalog else "",
         extra_style_hint=run.extra_style,
-        style_fill_block=request_product.style_fill_block,
-        **window_task_kwargs(
-            run,
-            window,
-            audio_label=audio_label,
-            previous_advice=previous_advice,
-            entry_details=entry_details,
-            phonetic_hints=phonetic_hints,
-            entries_slimmed=entries_slimmed,
-            search_results=search_text,
-            # The request turn's <window_notes> reach the delivery inside the
-            # replayed assistant message; the opening's notes slot stays empty.
-            variant=variant or None,
-        ),
+        style_fill_block=request_product.style_fill_block or "",
+        **task_kwargs,
     )
 
 
@@ -686,18 +695,20 @@ def _write_window_feedback(run: CorrectionRun, current: SubtitleWindow, answer: 
 
 def _accept(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, injected_keys: List[str],
             entries: WindowEntries, redo: Mapping[str, Any] | None = None,
-            spk_unchecked: bool = False, proofread: Mapping[str, Any] | None = None) -> _WindowRunOutcome:
+            spk_unchecked: bool = False, proofread: Mapping[str, Any] | None = None,
+            flawed: Mapping[str, Any] | None = None) -> _WindowRunOutcome:
     """Commit ``answer`` as the window's: its ledger record (``redo``: the one retry of a held answer, as
     `degeneration.redo_record` says it went; ``spk_unchecked``: accepted with its `spk` column unfixed,
-    `_accept_unfixed_speakers`; ``proofread``: the proofread turn's record, `_proofread`) and the tallies the
-    closing summary reads."""
+    `_accept_unfixed_speakers`; ``proofread``: the proofread turn's record, `_proofread`; ``flawed``: accepted
+    under `--accept-flawed`, `_accept_flawed`) and the tallies the closing summary reads."""
 
     validation, content = answer.validation, answer.result.content
     _warn_accepted_turns(current, validation)
     _warn_translation_shift(current, validation)
     if answer.style_choice is not None:
         _pin_style_pick(run, current, answer.style_choice)
-    _log_window_exposures(run, current, injected_keys, entries.extent)
+    if flawed is None:  # an answer that failed says nothing about the entries it was shown
+        _log_window_exposures(run, current, injected_keys, entries.extent)
     pass_fields = _pass_fields(run, current, validation)
     if "unmerged" in pass_fields.get("degeneration", {}).get("signals", ()):
         run.note_unmerged(current.chunk_id)
@@ -749,10 +760,13 @@ def _accept(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, inj
             "edits": _edit_counts(current, validation.segments),
             **({"redo": dict(redo)} if redo is not None else {}),
             **({"spk_unchecked": True} if spk_unchecked else {}),
+            **({"flawed": dict(flawed)} if flawed is not None else {}),
             **({"inline_proofread": str(proofread.get("status") or "")} if proofread is not None else {}),
             **pass_fields,
         },
     )
+    run.note_accepted(current.chunk_id, None if flawed is None else len(flawed["uncorrected"]),
+                      blocked=flawed is not None and "content_filter" in flawed["reasons"])
     return _WindowRunOutcome(
         window=current,
         validation=validation,
@@ -781,6 +795,44 @@ def _accept_unfixed_speakers(run: CorrectionRun, current: SubtitleWindow, answer
                                    skip="accepted with its spk column unfixed")
     return _accept(run, current, answer, injected_keys=injected_keys, entries=entries, spk_unchecked=True,
                    proofread=proofread)
+
+
+def _accept_flawed(run: CorrectionRun, current: SubtitleWindow, failed: Sequence[_Answer], *, injected_keys: List[str],
+                   entries: WindowEntries, chained: bool, blocked: bool = False) -> _WindowRunOutcome | None:
+    """A window whose retries ran out, under `--accept-flawed`: of its ``failed`` answers the one leaving the fewest
+    sources uncorrected (the later on a tie), completed by `flawed.salvage`; every source's own text when there is
+    none (``blocked``: the content filter let no answer through). None when the task has to stop after all."""
+
+    made = [(salvage(answer.result.content, current, answer.variant), answer) for answer in reversed(failed)]
+    kept, answer = min(((one, answer) for one, answer in made if one is not None),
+                       key=lambda pair: len(pair[0].uncorrected), default=(None, None))
+    if kept is None:
+        variant = resolve_variant(_default_variant(run) or None)
+        kept = salvage("", current, variant)
+        if kept is None:
+            return None
+        result = LLMCallResult("", correction_role_for_profile(run.profile), "none", False, {})
+        answer = _Answer(result, None, variant, None, "", list(run.carried.keys) if chained else [],
+                         Draw(thinking_of(result)))
+    reasons = list(dict.fromkeys([*(["content_filter"] if blocked else []),
+                                  *(error_code(error) for error in (failed[-1].validation.errors if failed else ()))]))
+    record = {"reasons": reasons or ["truncated"], "uncorrected": list(kept.uncorrected),
+              "start": round(current.segments[0].start, 3), "end": round(current.segments[-1].end, 3)}
+    current_reporter().warning(
+        "correction-flawed",
+        f"窗口 {current.chunk_id}（{format_clock(record['start'])}–{format_clock(record['end'])}）重试用尽仍没过校验"
+        f"（{'、'.join(record['reasons'])}），按 --accept-flawed 照收",
+        impact=f"{len(current.segments)} 条里有 {len(kept.uncorrected)} 条没有纠错，照用识别原文" if kept.uncorrected
+        else "用的是模型的回答，但它没过校验，可能有错位、过长的行或标错的说话人",
+        action="删掉译后字幕、不带 --accept-flawed 再续跑（配置里开着就写 --no-accept-flawed），就会重问这一窗")
+    if run.task_artifact_dir:
+        append_task_artifact(run.task_artifact_dir, kind="correction_window_flawed", task_id=run.task_id,
+                             payload={"chunk_id": current.chunk_id, "sources": len(current.segments), **record})
+    answer = dataclass_replace(answer, result=dataclass_replace(answer.result, content=kept.content),
+                               validation=kept.validation, update_feedback="")
+    answer, proofread = _proofread(run, current, answer, exchange_block=None, skip="accepted flawed")
+    return _accept(run, current, answer, injected_keys=injected_keys, entries=entries, proofread=proofread,
+                   flawed=record)
 
 
 def _call_kb_reads(result: Any) -> List[Mapping[str, Any]]:
@@ -896,6 +948,9 @@ def run_window_attempts(
     attempt gets it too; under `resume` the chain goes on there). The window
     keeps one of the two (`degeneration.pick_after_retry`), the held one when
     the retry cannot answer (owner 2026-10-17, 2026-11-21).
+
+    Under `--accept-flawed` a window that would stop the task here is completed and accepted instead
+    (`_accept_flawed`).
     """
 
     base_chunk_id = current.chunk_id.split("-", 1)[0]
@@ -916,6 +971,15 @@ def run_window_attempts(
     skip_until = 0
     # A passing answer held for a sign of degeneration, waiting on the one fresh retry it gets.
     held: _Answer | None = None
+    # The answers to the window as it stands that failed: what `--accept-flawed` picks from.
+    failed: List[_Answer] = []
+
+    def out_of_tries(problem: Exception, blocked: bool = False) -> _WindowRunOutcome:
+        accepted = _accept_flawed(run, current, failed, injected_keys=injected_keys, entries=entries, chained=chained,
+                                  blocked=blocked) if run.accept_flawed else None
+        if accepted is None:
+            raise problem
+        return accepted
 
     def keep_held(error: str) -> _WindowRunOutcome:
         assert held is not None
@@ -1041,7 +1105,7 @@ def run_window_attempts(
             )
         except Exception as exc:  # pragma: no cover - provider behavior
             if isinstance(exc, ContentFilterExhaustedError) and held is None:
-                raise
+                return out_of_tries(exc, blocked=True)
             if run.task_artifact_dir:
                 # Failure-path request snapshot for the error artifact
                 # (never sent): complete() raised, so no LLMCallResult
@@ -1373,6 +1437,7 @@ def run_window_attempts(
         if passed:
             answer, proofread = _proofread(run, current, answer, exchange_block=exchange_block)
             return _accept(run, current, answer, injected_keys=injected_keys, entries=entries, proofread=proofread)
+        failed.append(answer)
         current_reporter().debug(
             "correction window validation failed",
             {
@@ -1415,9 +1480,7 @@ def run_window_attempts(
             if unfixed is not None:
                 return unfixed
             errors = "; ".join(validation.errors) or "output appears truncated"
-            raise RuntimeError(
-                f"Window {current.chunk_id} failed validation: {errors}"
-            )
+            return out_of_tries(RuntimeError(f"Window {current.chunk_id} failed validation: {errors}"))
         failed_window = current
         second_half: SubtitleWindow | None = None
         if output_limited or truncated_output:
@@ -1426,10 +1489,10 @@ def run_window_attempts(
                 # Splitting again spends another pair of calls on the same
                 # failure, so the task stops here with what it knows.
                 errors = "; ".join(validation.errors) or "output appears truncated"
-                raise RuntimeError(
+                return out_of_tries(RuntimeError(
                     f"Window {current.chunk_id} still fails after "
                     f"{run.geometry.MAX_SPLITS} splits: {errors}"
-                )
+                ))
             halves = run.geometry.split(current)
             if halves is None:
                 if final_attempt:
@@ -1437,13 +1500,14 @@ def run_window_attempts(
                         "; ".join(validation.errors)
                         or "output appears truncated"
                     )
-                    raise RuntimeError(
+                    return out_of_tries(RuntimeError(
                         f"Window {current.chunk_id} failed validation "
                         f"(truncated, unsplittable): {errors}"
-                    )
+                    ))
                 retry_reason = "output_limited_unsplittable_same_window"
             else:
                 current, second_half = halves
+                failed.clear()
                 retry_reason = "output_limited_split_in_half"
         else:
             retry_reason = "validation_same_window"

@@ -570,6 +570,47 @@ def test_the_task_summary_does_not_name_a_retired_ledger(tmp_path, monkeypatch) 
     assert "常见翻译错误库" not in summary
     assert "知识库词条更新" in summary
 
+
+@pytest.mark.parametrize("preset, finished, refused", [
+    ("prod", False, True),
+    ("prod", True, False),  # `stage_llm` skips the correction
+    ("text", False, False),
+    ("mm-med", False, False),  # a test profile answers with its own model
+])
+@pytest.mark.parametrize("url", [True, False])
+def test_media_the_bound_model_cannot_take_is_refused_before_the_download(
+    tmp_path, monkeypatch, text_only_model, preset, finished, refused, url
+) -> None:
+    import argparse
+
+    fetched: list[str] = []
+
+    def fetch(media, *_args, **_kwargs):
+        fetched.append(media)
+        return "vid", tmp_path / "a.ogg"
+
+    monkeypatch.setattr(reference_ingest, "resolve_video_id", lambda *_args: "vid")
+    monkeypatch.setattr(reference_ingest, "download_audio", fetch)
+    monkeypatch.setattr(reference_ingest, "download_video", fetch)
+    monkeypatch.setattr(reference_ingest, "resolve_media_source", lambda *_args: ("vid", tmp_path / "a.ogg"))
+    task = reference_ingest.build_task(
+        reference_ingest.TaskRow(srt=str(tmp_path / "refined.srt"), media="https://example.test/v" if url else "",
+                                 note="", preset=preset, args=""),
+        None, reference_ingest.ResolvedSettings())
+    pair_dir = tmp_path / "vid"
+    if finished:
+        pair_dir.mkdir()
+        (pair_dir / "vid.srt").write_text("done", encoding="utf-8")
+    args = argparse.Namespace(work_dir=str(tmp_path), data_dir=str(tmp_path))
+    if refused:
+        with pytest.raises(ValueError, match="--media text"):
+            reference_ingest.stage_download(task, args)
+        assert fetched == []
+    else:
+        assert reference_ingest.stage_download(task, args)["pair_dir"] == pair_dir
+        assert len(fetched) == url
+
+
 def _stage_llm_calls(tmp_path, monkeypatch, *, cli_style, cli_mode, config_mode, efficiency=False):
     """Run `stage_llm` with both halves faked, and report what they received."""
 

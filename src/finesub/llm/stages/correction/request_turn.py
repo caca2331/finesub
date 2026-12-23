@@ -24,6 +24,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List
 
+from finesub.reporting import current_reporter
+
 from ...chunking import SubtitleWindow
 from ...client import (
     GeminiPromptBlockedError,
@@ -33,7 +35,7 @@ from ...client import (
     is_prompt_blocked,
     validation_retry_sampling_kwargs,
 )
-from ...content_filter import run_injection_ladder, split_rendered_search_block
+from ...content_filter import ContentFilterExhaustedError, run_injection_ladder, split_rendered_search_block
 from ...exchange_log import ExchangeBlock, ExchangeLogger
 from ...exchange_metadata import (
     correction_input_components,
@@ -361,10 +363,12 @@ def run_window_request_turn(
                             "route_decision": dict(getattr(exc, "_harness_route_decision", {}) or {}),
                         },
                     )
-                if run.style_catalog is not None:
-                    # The pick cannot be skipped: no request turn, no style.
-                    raise
-                return RequestTurnProduct(carried_entries_text=carried_entries_text)
+                if run.style_catalog is None:
+                    return RequestTurnProduct(carried_entries_text=carried_entries_text)
+                if not (run.accept_flawed and isinstance(exc, ContentFilterExhaustedError)):
+                    raise  # The pick cannot be skipped: no request turn, no style.
+                return RequestTurnProduct(carried_entries_text=carried_entries_text,
+                                          style_fill_block=_unpicked_style(run, window, str(exc)))
             shape_errors = reply_shape_errors(run, result.content)
             if not shape_errors or attempt >= REQUEST_TURN_FORMAT_RETRIES:
                 break
@@ -406,20 +410,18 @@ def run_window_request_turn(
             )
             attempt += 1
         messages = compose(result.variant)
-        if shape_errors and run.style_catalog is not None:
+        if shape_errors and run.style_catalog is not None and not run.accept_flawed:
             # The forced pick's end state (auto-style-gaps plan 「已裁定」 8):
             # the retries are spent and the reply still has not picked
             # validly. Parsing on would accept a direct delivery, or a request
             # with no style, as if no pick had been asked for.
-            raise RuntimeError(
-                f"Window {window.chunk_id} request turn: no valid style pick after "
-                f"{attempt + 1} attempt(s): {'; '.join(shape_errors)}"
-            )
+            raise RuntimeError(f"Window {window.chunk_id} request turn: no valid style pick after "
+                               f"{attempt + 1} attempt(s): {'; '.join(shape_errors)}")
 
     delivered = delivered_directly(result.content)
     parsed = (
         {"pairs": [], "requested": [], "keep": [], "parse_error": ""}
-        if delivered
+        if delivered or not run.window_requests  # a turn only for the pick has nothing to ask for
         else _parse_requests(
             result.content,
             remaining_new=remaining_new,
@@ -431,8 +433,10 @@ def run_window_request_turn(
     # (auto-style plan §4), already validated by the shape check above; the
     # picked rules ride in the fill, before anything is translated.
     style_choice: StyleChoice | None = None
-    style_fill_block = ""
-    if run.style_catalog is not None:
+    style_fill_block: str | None = None
+    if run.style_catalog is not None and shape_errors:
+        style_fill_block = _unpicked_style(run, window, "; ".join(shape_errors))
+    elif run.style_catalog is not None:
         style_choice = run.style_catalog.choose(
             find_top_level_tag_blocks(result.content, STYLE_SELECTION_TAG)
         )
@@ -489,6 +493,7 @@ def run_window_request_turn(
             delivered=result,
             carried_entries_text=carried_entries_text,
             style_choice=style_choice,
+            style_fill_block=style_fill_block,
         )
     search_text = ""
     if queries and run.search_client is not None:
@@ -528,6 +533,16 @@ def run_window_request_turn(
         style_choice=style_choice,
         style_fill_block=style_fill_block,
     )
+
+
+def _unpicked_style(run: CorrectionRun, window: SubtitleWindow, why: str) -> str:
+    """The style of a window going on without a pick (`--accept-flawed`): as when the task chose none. Not recorded
+    as the task's choice, so another window, or a later run, may still pick."""
+
+    current_reporter().warning(
+        "correction-flawed", f"窗口 {window.chunk_id} 的请求轮重试用尽仍没有选出风格（{why}），按 --accept-flawed 继续",
+        impact="这一窗按没有选风格处理")
+    return render_style_block(run.knowledge_root, (), rev=run.style_catalog.rev, correct_only=run.profile.correct_only)
 
 
 def _record_turn(

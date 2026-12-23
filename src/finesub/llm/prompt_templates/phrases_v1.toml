@@ -12,6 +12,8 @@ agentic = "你选中并读过的那套风格"
 extra = "特殊翻译风格要求"
 # only where a style can carry the line
 length_line = "（包括档案节里的 `[字幕长度]` 一行）"
+# with a `--extra-style`: it outranks the filler tier, the user's styles do not
+extra_filler = "；特殊翻译风格要求里明确写了的，按特殊翻译风格要求来"
 
 [prepare]
 # What the preparation's `sources` holds, by what can back a name (`prepare_prompts.build_prepare_task_messages`)
@@ -143,6 +145,30 @@ head = "用户的要求（背景调查从用户提供的信息里转述的）：
 general_part = "全片适用的："
 window_part = "只关这一段的：上面「这一段的背景」里写明「出自用户」的那些。"
 
+[proofread_marks]
+# Pass 3's words that follow whether the window has marked rows (`stages/proofread/marks.py`): the `_plain` ones and
+# the empty slots where it has none, the rest where it has. The `_merge` ones and the split's need a row marked 可并;
+# `way_*` are the two marks' own lines in `fragment_proofread_marked_breaks_v1.md`.
+split_lead_plain = "不改字幕的划分"
+split_lead = "除了标着「可并」的几处，不改字幕的划分"
+split_rule_plain = "不合并、不拆开、不删行，行数和序号保持不变；"
+split_rule = "除了照第 7 条把标着「可并」的行并到上一行，不合并、不拆开、不删行；序号一律照输入的写；"
+longer_items_plain = "1、3、5"
+longer_items = "1、3、5、7"
+column = "标记|"
+item = "- `标记` 是程序按说话人、停顿和长度挑出来，请你多看一眼的行，多数行留空；有标记不表示有错，怎么看见下面「改什么」第 7 条；\n"
+way_merge = "   - 标着「可并」的，不自然就和上一行并成一条，译文连成一句通顺的话，不超过 ${chars} 字。单独一处时长一定够，程序按实际起止算过，不用自己加；连着几行都标着时，并成的一条从头到尾不超过 ${seconds} 秒，装不下就只并其中几行，或分成几组各自并，剩下的断点不自然再挪词。"
+way_move = "   - 标着「可挪」的，并起来太长，不能并。不自然就在两条的译文之间挪几个词，或小幅调整语序；纠错文不跟着挪。"
+output_merge = "并成一条的只写一行：`序号` 写这几行的序号，用半角逗号隔开（`12,13`），译文写并好的整句，纠错文写 `=` 就是把这几行接起来。"
+output_move = "挪词的，改动的两行各写一行。"
+example_merge = '''
+30,31|7|=|会场里挤满了从外地赶来的观众|原来断成「从外地赶来的」「观众」，切开了修饰语
+'''
+example_move = '''
+40|7|=|他把修好的旧收音机送给了邻居|原来断成「他把修好的旧收音机」「送给了邻居，对方很高兴」，「把……」和动词分在两条
+41|7|=|对方很高兴|接上一行
+'''
+
 [proofread_inline]
 # The in-window proofread turn (`inline_proofread.instruction`): after its "copy these columns" item, on a window whose
 # answer names who speaks (`capableC-tracked`), why `spk` is copied too (the cold read of the fused turn: the
@@ -231,14 +257,13 @@ may_merge_lead = "判成 `may_join` 的接缝"
 over_cap_sources_words = "超过 ${fused_max_sources} 源"
 
 [variant."capableC-grouped"]
-translated_position_clause = "translated 通常只写一个源序号；同一句被切开时，最多把两个连续源合并成一行（如 `3,4`）。三源仅限一种情况：filler 三明治——两段正句碎片夹一个 ≤${filler_max_chars} 字纯语气词/口吃碎片（如 `70,71,72` 中间为${sandwich_filler}）；其余三源及以上禁止"
+translated_position_clause = "translated 通常只写一个源序号；同一个人的话被切开时，把连续的源合并成一行（如 `3,4`），最多 ${fused_max_sources} 个；超过 ${fused_max_sources} 个源禁止"
 note_gap_clause = "${gap_note}"
 merge_reminder = "只有 `turn` 列标「可并」的行可以与上一行合并。"
 mid_reminder_merge_rule = "标着「可并」、同一个人的同一句话被切开时合并；"
 approval_reason_slot = "${grouped_note_slot}"
 may_merge_lead = "标了「可并」"
-sandwich_limit_clause = "filler 三明治三源行更严：跨度 ≤${thr_sandwich_max_seconds} 秒且合并后 ≤${thr_sandwich_max_chars} 字。"
-over_cap_sources_words = "除 filler 三明治外三源及以上"
+over_cap_sources_words = "超过 ${fused_max_sources} 源"
 
 [side_tracks]
 # A window's `<side_tracks>` block (`side_tracks.tracks.render_window_tracks`): one header line per track, then its items

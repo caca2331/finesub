@@ -5,7 +5,7 @@
 
 本文同时记录两件事，不能混读：
 
-- **当前实现**：Codex / Claude Code CLI 非交互 completion 与 Agy 多模态 completion；出厂默认
+- **当前实现**：Codex / Claude Code CLI 非交互 completion（Codex 的 GPT-6.3 Astra 能带音频、视频）与 Agy 多模态 completion；出厂默认
   `per-window` 档自 2026-08-22 起走 durable task runtime 的工具会话，`api` / `resume` 与任何带
   媒体的调用仍走 capsule 窄路（传输由档位派生，见 [§12.1 会话形态](#121-会话形态四档已决定什么还差什么接在哪)）。
 - **确定的目标架构**：长驻 assignment worker；`headless` 与 `conversational` 共用任务、工具、
@@ -16,7 +16,8 @@
 
 - **已在生产路径上跑**：Codex / Claude Code / agy 三家的 one-shot completion transport（dsh 是
   第四家，但**只做工具会话**，见 [§12.1.0 dsh](#1210-dsh第四家-driver只落在-per-window-一格2026-08-25-接线)；codebuddy 是第五家，Claude Code 的分支，四档都成立，
-  见 [§12.1.5 codebuddy](#1215-codebuddy第五家-driverclaude-code-的分支2026-09-04-接线)）、按协调域
+  见 [§12.1.5 codebuddy](#1215-codebuddy第五家-driverclaude-code-的分支2026-09-04-接线)；opencode 是第六家，不能续会话，
+  见 [§12.1.6 opencode](#1216-opencode第六家-driver用它自带的免费模型2026-12-22-接线)）、按协调域
   解析的 episode 与显式清理、全调用 activity lease、订阅额度耗尽的识别与 tier 级冻结（[§11.1 订阅额度耗尽：按额度池冻结（已实施）](#111-订阅额度耗尽按额度池冻结已实施)）、
   agy 的受控 project 与媒体预处理（见 `llm_local_agent_agy.md`）。
 - **已实现并在生产路径上（传输按档位派生，不再有配置开关，[§12 模块边界与分阶段实施](#12-模块边界与分阶段实施) 第 3 步）**：`agent_task_runtime.py` 的 durable task 协议（`agent-task-v4`，2026-08-21 自 v3 加拉取台账、`retire_task`、去重指纹：
@@ -76,7 +77,7 @@ provider cache；compact、重连或换 Agent 后仍能从 harness 状态恢复�
 各家 agent 共用 `local_agent` backend。**每个 catalog 模型一个 target，名字就是模型名**（owner 2026-11-09，
 `model_routes._wire_unclaimed_catalog_target`；出厂的与用户加的一样）。能不能联网看模型的
 `supports_native_search`，工具由 tier 定（Codex、Claude Code、dsh、CodeBuddy 是 `web_search`，agy 是
-`search_web`，`model_catalog.NATIVE_SEARCH_TOOLS`）；只在 `retrieval=native` 的调用上把工具交给 driver，
+`search_web`，OpenCode 没有，`model_catalog.NATIVE_SEARCH_TOOLS`）；只在 `retrieval=native` 的调用上把工具交给 driver，
 所以同一个 target 两种调用都用。原来「不带搜索的 completion / media + 带搜索的 native」一对与执行档已删。
 driver 每次调用按这次要不要搜索起进程或选 project：Codex 每次调用按需加 `--search`，父会话的键含整条命令行；
 agy 的 native 调用走**另一个 project**（2026-08-15 打通，见 [§5 Bootstrap、授权与 Goal](#5-bootstrap授权与-goal)），
@@ -86,12 +87,14 @@ agy 的 native 调用走**另一个 project**（2026-08-15 打通，见 [§5 Boo
 | --- | --- | --- |
 | `local-codex-gpt-6-luna` / `local-codex-gpt-6_2-sol` | `LOCAL_CODEX` | Luna、Sol |
 | `local-codex-gpt-6_1-terra` | `LOCAL_CODEX` | GPT-6.1 Terra（`gpt-6.1-terra`）；**不进任何模型组**，只能 `--llm-model` 点名或写进用户的组（2026-11-08） |
+| `local-codex-gpt-6_3-astra` | `LOCAL_CODEX` | GPT-6.3 Astra（`gpt-6.3-astra`），收音频与视频（下面「带音频、视频的调用走 `codex app-server`」）；**不进任何模型组** |
 | `local-claude-opus` / `local-claude-sonnet` / `local-claude-haiku` | `LOCAL_CLAUDE` | Claude Code 当前的最新版 |
 | `local-agy-sonnet-5_5` | `LOCAL_AGY` | Sonnet 5.5（`claude-sonnet-5-5`），**纯文本**，额度池 `AGY_ANTHROPIC`；出厂 agy 模型组的文字成员 |
 | `local-agy-opus-5_5` | `LOCAL_AGY` | Opus 5.5（`claude-opus-5-5`），同上但**不进任何模型组**，只能 `--llm-model` 点名（2026-10-03 起组里换成 Sonnet） |
 | `local-agy-gemini-3_8-flash` | `LOCAL_AGY` | Gemini 3.8 Flash，收音视频，额度池 `AGY_GEMINI`（3.7 Flash 2026-10-12 从 agy 下线）；2026-11-13 起不进出厂 agy 组，只能点名 |
-| `local-agy-gemini-4-hydrogen` | `LOCAL_AGY` | Gemini 4 Hydrogen（`gemini-4-hydrogen`），收音视频，参数照 3.8 Flash，额度池按 `AGY_GEMINI` 记（与 3.8 同池是估计，没实测）；2026-11-13 起是每个出厂 agy 组里的 Gemini，替下 3.8 Flash |
-| `local-agy-gemini-4-neon` | `LOCAL_AGY` | Gemini 4 Neon（`gemini-4-neon`），收音视频，窗口照 Hydrogen，额度池 `AGY_GEMINI`；每个出厂 agy 组里紧跟 Hydrogen，当它的故障替补；额度用完时同池，通常各失败一次、探一次后一起冻结（2026-11-23） |
+| `local-agy-gemini-4-hydrogen` | `LOCAL_AGY` | Gemini 4 Hydrogen（`gemini-4-hydrogen`），收音视频，参数照 3.8 Flash，额度池按 `AGY_GEMINI` 记（与 3.8 同池是估计，没实测）；2026-11-13 起进每个出厂 agy 组，替下 3.8 Flash；2026-12-21 起紧跟 Helium，当它的次选 |
+| `local-agy-gemini-helium` | `LOCAL_AGY` | Gemini Helium（`gemini-helium`），与 Hydrogen 同定位、能力小幅高于它，参数与额度池照 Hydrogen 填（没单独核实）；每个出厂 agy 组里 agy 的 Gemini 由它打头（2026-12-21） |
+| `local-agy-gemini-4-neon` | `LOCAL_AGY` | Gemini 4 Neon（`gemini-4-neon`），收音视频，窗口照 Hydrogen，额度池 `AGY_GEMINI`；每个出厂 agy 组里排在 Helium 与 Hydrogen 之后，当它们的故障替补；额度用完时同池，通常各失败一次、探一次后一起冻结（2026-11-23） |
 
 Claude 的几行给 CLI 的是别名 `opus` / `sonnet` / `haiku`，Claude Code 每次解析到该系列的最新模型（2026-11-08，Claude Code 2.1.302：`claude-opus-5-5`、`claude-sonnet-5-5`、`claude-haiku-5-5`），升级不用改 catalog，名字里因此不带版本号（2026-11-09 起）。catalog 这几行的窗口与输出上限不随升级更新，换代时要核一次。
 
@@ -120,8 +123,8 @@ Claude 是分开计量的：冻结一个不该带走另一个。
 
 | 模型组 | 成员顺序 | 绑定的格子 |
 | --- | --- | --- |
-| `agy-capable` | free Gemini 4 Hydrogen → free 3.8 Flash → agy Sonnet 5.5 → agy Gemini 4 Hydrogen → agy Gemini 4 Neon | correction-mm/text 的 quality+intermediate、knowledge/quality |
-| `agy-basic` | free 3.6 Flash → agy Sonnet 5.5 → agy Gemini 4 Hydrogen → agy Gemini 4 Neon | research 的 quality |
+| `agy-capable` | free Gemini 4 Helium → free Gemini 4 Hydrogen → free 3.8 Flash → agy Sonnet 5.5 → agy Gemini Helium → agy Gemini 4 Hydrogen → agy Gemini 4 Neon | correction-mm/text 的 quality+intermediate、knowledge/quality |
+| `agy-basic` | free 3.6 Flash → agy Sonnet 5.5 → agy Gemini Helium → agy Gemini 4 Hydrogen → agy Gemini 4 Neon | research 的 quality |
 
 Sonnet 是纯文本，排在媒体 target 之前是**有意的**：文本窗优先用它，带剪辑的窗在能力过滤时自动
 跳过、落到 agy 前置的那个 Gemini。一个组、一次绑定，不需要为多模态再开一格。
@@ -140,7 +143,7 @@ provenance 完整；agy 见 [§5 Bootstrap、授权与 Goal](#5-bootstrap授权�
 Claude 在后使得只装了其中一个 CLI 的机器仍有可用链路（readiness 预筛会丢掉缺失的那一家）。
 
 能力档（2026-11-08 从分数改成四档，取自 owner 的派遣目标表，表里没有的由 owner 定）：Luna 低、Terra 中、Sol 高、
-Claude Code 的 Opus 与 Sonnet 高、Haiku 低；agy 的 Opus 5.5、Sonnet 5.5 高（与 Claude Code 那两行是同一个模型）、Gemini 3.8 Flash 与 Gemini 4 Hydrogen 中、Gemini 4 Neon 高。抽象 high/medium/low 的映射为
+Claude Code 的 Opus 与 Sonnet 高、Haiku 低；agy 的 Opus 5.5、Sonnet 5.5 高（与 Claude Code 那两行是同一个模型）、Gemini 3.8 Flash、Gemini 4 Hydrogen 与 Gemini Helium 中、Gemini 4 Neon 高。抽象 high/medium/low 的映射为
 Luna `xhigh/high/medium`、Sol 与 Terra `high/high/low`、Opus 5 `xhigh/high/low`、
 Sonnet `high/high/medium`（Claude Code 与 agy 两行；2026-11-11 owner 提一档：Sonnet 在 `medium` 多数窗口不思考，见 [`ledgers/llm_design_notes.md`「Sonnet 思考映射的决策记录」](ledgers/llm_design_notes.md#sonnet-思考映射的决策记录2026-11-11)）、Haiku `xhigh/high/medium`（2026-11-08 owner 提一档，与 Luna 同）、agy 的 Opus 恒等，而 **agy Gemini 3.8、Gemini 4 Hydrogen 与 Gemini 4 Neon 是 `medium/medium/low`**
 （它同档多想约 1.5 倍，high 被压回 medium；medium 那格故意不再下探，见
@@ -790,9 +793,9 @@ provenance 和 capsule 取证；这些继续保留。现状缺口也必须在目
 **外泄风险：记录，不做工程（owner 2026-10-01）。** 值得担心的是 **driver 的读取范围隔离失效**：agent 一旦能读到
 受控目录之外，就可能把别处的重要信息（例如 `.env` 里的 key）连同知识库内容，经搜索词或 fetch 的 URL 发出去——字幕与抓来的
 网页按构造就不可信，注入可以诱导它这么做。定为不做，因为要同时失效四层才会发生：harness 的读取隔离、fetch 工具自带的
-安全防护、prompt 里的内容边界、模型自身的对齐。⚠ 第一层只在 agy 上是真隔离（`read_file` 按 realpath 限在受控目录内）；
+安全防护、prompt 里的内容边界、模型自身的对齐。⚠ 第一层只在 agy（`read_file` 按 realpath 限在受控目录内）与 OpenCode 上是真隔离；
 Codex、Claude Code、CodeBuddy 的 driver 都记着 `read_isolation: false`——Codex 的只读沙箱挡写不挡读，后两家靠关掉内置工具
-（`--tools ""`）而不是隔离；dsh 靠 `tool-fs` 加只读权限模式，同样只挡写不挡读。所以在这四家上实际只剩后三层。已有的收口：批量往返路径上模型
+（`--tools ""`）而不是隔离；dsh 靠 `tool-fs` 加只读权限模式，同样只挡写不挡读；OpenCode 的权限规则把读限在 capsule 的 `input/`。所以在 Codex、Claude Code、CodeBuddy、dsh 上实际只剩后三层。已有的收口：批量往返路径上模型
 不指定 fetch 目标（只剩 harness 对用户给的 URL 预提取）；agentic 路径的 `web_fetch` 目的地仍由模型指定，搜索词只发往检索
 服务、注入方读不到——所以搜索词不设限、也不该设长度上限，收口只针对 fetch（fetch 的目的地注入方看得见访问日志，搜索词
 没有接收端）。可选的服务端约束：任务级的知识读取范围，或禁止「完整知识只读」与「任意网络工具」同时出现。
@@ -951,11 +954,11 @@ opt-in、知识写策略。改变这些会使尚未提交、且无法证明状�
 
 每个 driver config 一个 `min_version`，取值是**出厂行能用的最低 CLI 版本**：一般是该 driver 的行为最后一次被验证时的版本；
 出厂的模型要求更新的 CLI 时取那一版，并注明行为没在它上面复验。现在是
-codex `0.169.1`（GPT-6.2 Sol 要它，行为最后在 0.171.0 上验证，见[它怎么进入现有模型路由](#2-它怎么进入现有模型路由)里 Codex 换代那段）/ claude `2.1.231` / agy `1.5.7` / dsh `0.2.2-rc.1` / codebuddy `2.164.0`。低于它报
+codex `0.169.1`（GPT-6.2 Sol 要它，行为最后在 0.171.0 上验证，见[它怎么进入现有模型路由](#2-它怎么进入现有模型路由)里 Codex 换代那段）/ claude `2.1.231` / agy `1.5.20` / dsh `0.2.2-rc.1` / codebuddy `2.178.1` / opencode `2.3.2`。低于它报
 `agent-cli-stale`，**仍然 ready**——做成闸门会把「用户还没升级」变成「这台机器没有 target」。
 
-- 读的是 probe **已经抓到**的 `--version` 串，不额外起进程。五家格式不同
-  （`codex-cli 0.160.0` / `2.1.231 (Claude Code)` / `1.2.16` / `0.2.2-rc.1` / `2.164.0`），由**一个正则取第一个
+- 读的是 probe **已经抓到**的 `--version` 串，不额外起进程。六家格式不同
+  （`codex-cli 0.160.0` / `2.1.231 (Claude Code)` / `1.2.16` / `0.2.2-rc.1` / `2.164.0` / `opencode v2.3.2`），由**一个正则取第一个
   点分数字**统一解析，按 semver 序比较——dsh 那个是预发布版，所以正式版 `0.2.2` 必须排在
   `0.2.2-rc.1` **之上**；codebuddy 那个连厂商名都没有，正是「解析不出来也要报」这条守卫的用武之地。
 - **解析不出来也要报**（`agent-cli-version-unreadable`）。某家改了 `--version` 的措辞会让这个检查
@@ -1263,7 +1266,7 @@ shell-free 写法，也正是 shim 会去执行的东西；每次 probe 现算�
 key 按它声明的名字写进 `$DSH_HOME/.env`，所以可以拿别家 key 跑模型、只拿 DeepSeek key 用于搜索。
 面向用户的说法在 `docs/manual/guide/agent.md` 4.1。
 
-出去的方向另有一道闸，且不在 dsh 的 patch 里：`DEFAULT_MAX_RESULT_BYTES = 1 MiB`，五家 driver
+出去的方向另有一道闸，且不在 dsh 的 patch 里：`DEFAULT_MAX_RESULT_BYTES = 1 MiB`，六家 driver
 共用（dsh 的 stdout 就是答案，超了判 `LocalAgentPolicyViolationError`）。目前没有配置开关。
 
 #### thinking：打包路由要过一张翻译表，用户的网关照 catalog 发
@@ -1897,6 +1900,41 @@ capsule 路；可见输出用逐行写数字的长清单）：
 本身约 47 KB。工具会话里 payload 经 MCP 送达、每轮重发增长中的对话，CLI 把各轮加总放进
 `result.usage`。产物里的数字照原样记，不要读成「一次请求的 prompt 有 90k」。
 
+### 12.1.6 opencode：第六家 driver，用它自带的免费模型（2026-12-22 接线）
+
+`LOCAL_OPENCODE` / `OpenCodeLocalAgentDriver`，`driver_id = "opencode"`，独立安装的 OpenCode CLI（2.3.2 实测）。
+出厂一行 `local-opencode-muse-ember-1_1-free`（Muse Ember 1.1 限时免费线），不在任何模型组里，只有点名才用得到。
+成立的档位是 `api` 与 `per-window`；不能续会话，也没有原生搜索（它的 `websearch` 要另配搜索商，没接）。
+
+**一次调用的全部设置在一份配置里**：driver 把 `opencode.json` 写进 capsule 的 `opencode-home/`，用 `OPENCODE_CONFIG` 指过去，
+四个 `XDG_*_HOME` 也指进这个目录。用户自己的 OpenCode 配置、会话与登录都不读不写，所以只用得到不登录也能用的免费模型，花不到钱，
+用户在 OpenCode 里登录的付费模型也接不上。这个 home 光数据库就约 31 MB，调用结束即删（`local_agent_keep_episodes` 打开时留下）。
+
+| 实测（2.3.2，除注明外都对着本地假端点看请求体） | driver 怎么做 |
+| --- | --- |
+| 不带 `--standalone` 时 `run` 连后台服务，环境变量与这份配置都不生效 | 恒带 |
+| 给了消息参数，`run` 仍会等一个不是终端的 stdin | 整条开场走 stdin，与 Codex 同一个外框；81 万字符的首条消息整条送到 |
+| MCP 工具默认要在 `execute` 里写 JavaScript 调 | server 声明 `codemode: false`，工具直接进工具表，名字是 `finesub_<tool>` |
+| MCP server 2 秒内没就绪，请求就不带它的工具发出去 | 不处理：FineSub 的 server 约 0.3 秒就绪；真错过了，会话没 `submit` 就结束，由通用的追问接住 |
+| 工具回复默认截在 2,000 行 / 51,200 字节 | `tool_output` 调大；90 万字节的成功回复与 18 万字节的错误回复都整条送到 |
+| 超过上下文会自动压缩，任务正文被换成摘要 | `compaction.auto = false` |
+| 回复撞上输出上限（`reason: length`）时，OpenCode 自己追一条消息让模型接着写，最多两次，续完就正常退出 | 一次性调用只要截断过就判临时故障：几段拼起来不保证接得上；工具会话的答案走 `submit`，不受影响 |
+| 权限规则按顺序、后面的盖前面的；对所有资源都拒绝的工具不进工具表 | `* * deny`，再放行 harness 的工具与 `read input/*`。没有写文件和 shell 工具；`input/` 以外（含 `..` 与绝对路径）读不到 |
+| 免费模型要求请求里带 `read` 或 `execute`，都没有就回 429 `FreeUsageLimitError`（真实端点） | 留着上一行的 `read`；任务正文已在 stdin 里，用不着它（owner 2026-12-22 定留） |
+| 用户目录的 `~/.claude/CLAUDE.md`、`~/.opencode/AGENTS.md`、`~/.config/opencode/AGENTS.md` 都没进请求 | `OPENCODE_DISABLE_CLAUDE_CODE`、`OPENCODE_DISABLE_PROJECT_CONFIG` 恒设，审计记 `excluded` |
+| 管理员放在 `%ProgramData%\opencode\opencode.json` 的托管配置仍会加载，排在 driver 那份之后生效 | 不处理：装了它的机器上，里面的 agent 与 MCP server 会进来 |
+
+思考档写成模型名的后缀 `<model>#<level>`。用量在每个 `step_finish` 上：`input` 不含缓存，`output` 不含思考；driver 逐步相加，
+把思考并进输出，来源记 `opencode_step_events`。
+
+**失败按 `error.type` 分类**（退出码恒为 1）：`provider.free-limit`、`provider.quota` 是额度用尽，冻结 `LOCAL_OPENCODE` 池；
+`provider.auth`、`provider.no-route`（模型下架、本地区不提供、没有这个思考档）是不可用；`provider.invalid-request` 是永久失败；
+其余当临时故障，含 `provider.rate-limit`（OpenCode 自己已重试过十次）。⚠ 免费线的 429 不一定是额度真的用完：
+2026-12-22 03:00 有一次调用的第二个请求被它拒绝，两分钟后起的五个任务都成功；它报的 `retryAfterMs` 每次都是 66–74 分钟、不倒数，不能当重置时间。
+
+**真实任务（2026-12-22，纯文本，各一次；只跑了纠错与校对，说话人裁判用现成结果）**：234 行整窗 84 秒，30 行切片 37 秒，都是第一次提交就通过；三个 30 行任务同时跑，35–53 秒、全部通过。
+免费线撑不住连续几十窗：同一天约三小时里跑过二十来次会话之后，新开的任务第一次请求就全部被拒。没测过更多路并行，质量也没评测。
+
 ## 13. 长期基线与明确暂缓的能力
 
 第一项是必须长期保留的基线/兼容路径；后两项暂缓，均不阻塞 [§12 模块边界与分阶段实施](#12-模块边界与分阶段实施) 的目标架构：
@@ -1958,7 +1996,7 @@ capsule evidence、execution identity 和 smoke 数据在迁移期间继续有�
     每个进程告警一次（`agent-codex-login-missing`，原文给出登录命令；解析不到数据根时改说没有地方放登录），开场加规则提示（见本节末条）。凭据走环境变量的连接不会落到这里，也不告警。`codex login status` 答不上来（超时、起不来）时登没登录不知道，也落到这里（owner 2026-11-14：与没登录同样回落、开场同样加提示），告警换成 `agent-codex-login-unknown`、写明原因、不叫人去登录；这个结果与登录状态一样每个 driver 记一次。
   - 发车前查 harness home 与登录 home：出现 Codex 会读进调用或会改变它行为的项（`AGENTS*.md`、`instructions.md`、`config.toml` 与
     `*.config.toml`、`.env`（Codex 把其中的变量注入自己的环境）、`hooks*`、`rules`、`prompts`、`plugins`、`memories`、`skills/` 下 `.system` 以外的项）就拒绝发车，报出是什么，不自动清。
-    `auth.json`、`auth.lock`、`log`（`codex login` 的日志）、`tmp`（启动时建的辅助链接）、`.sandbox`（沙箱日志）算 Codex 自己的项。其余没见过的项（Codex 有些状态是惰性建的，比如 `.sqlite-maintenance.lock`、真跑过 shell 后的沙箱文件）每个进程报一次警告
+    `auth.json`、`auth.lock`、`auth.json.lock`、`log`（`codex login` 的日志）、`tmp`（启动时建的辅助链接）、`.sandbox`（沙箱日志）、`.sandbox_migration` 算 Codex 自己的项。其余没见过的项（Codex 有些状态是惰性建的，比如 `.sqlite-maintenance.lock`、真跑过 shell 后的沙箱文件）每个进程报一次警告
     （`agent-codex-home-unknown`）、照常运行：全拒的话，这类文件一出现，这个域里的 Codex 调用就全部失败、要手动清理（owner 2026-10-17）。
     代价是 Codex 将来新读一个全局文件名、又恰好有人往这个目录放了它时，补进拒绝名单之前只有警告。登录 home 在仓库里，「不在仓库里」那一项对它跳过
     （owner 2026-11-14：项目级 `AGENTS.md` 跟 cwd 走、与 home 在哪无关，凭据放在被忽略的目录与 `.env` 同一处境）。
@@ -1970,11 +2008,31 @@ capsule evidence、execution identity 和 smoke 数据在迁移期间继续有�
   - 验收（2026-10-16，GPT-6 Luna，10 分钟 5 窗，窗口串行，基线对 harness home）：未缓存 / 缓存读 / 输出
     174,184 / 384,640 / 20,157 对 172,667 / 336,000 / 19,757，墙钟 166 秒对 160 秒，首次接受都是 5/5、都没有修复轮，
     跑完 home 里没有插件克隆；修复链的 `exec resume` 在 harness home 里续上（2 次调用）。登录 home 的验收见本节末条。
+- **带音频、视频的调用走 `codex app-server`**（`codex_media_turn.py`，2026-12-21，Codex 0.177.3）：`codex exec` 收不了音频，`--image` 给它 wav 会被静默丢掉；
+    app-server 协议的 `localAudio` 输入可以。消息里有音频或视频附件时，driver 把 `codex exec` 换成这个桥进程，它把一轮的通知翻成 `exec --json` 的事件，
+    用量、超时、审计照旧。模型表里只有 `gpt-6.3-astra` 的 `input_modalities` 含 `audio`；别的模型在发车前拒绝，因为 Codex 自己不报错、只是听不到。
+  - 音频一律装进 m4a 再送：窗口片段是裸 ADTS（`.aac`），Codex 同样静默丢掉；流拷贝，不重编码。约 20 token/秒。
+  - **音频的两道上限**（2026-12-22 实测）：单段 20 分钟（1,200.06 秒被拒、1,200.00 秒能过），一次请求里合计约 23 分 18 秒（1,390 秒能过、1,410 秒与 1,800 秒被拒；官方写的是解码后 64 MiB，正合 24 kHz 单声道 16 位，不看送去的是 16 kHz）。被拒的请求几秒就返回、不计用量。
+    所以声音超过 `CODEX_AUDIO_PIECE_SECONDS` 时切成几段一起送（`ffmpeg.split_audio_for_codex`，切点与 agy 同一套：等长目标附近、字幕行之间最安静处），附一句每段从整段第几秒开始（`codex_audio_pieces_v1.md`）；合计上限是模型目录的 `max_audio_seconds`，窗口按它规划。
+  - **续会话时最早的音频会被整段丢掉**（2026-12-22 实测）：前一轮 700 + 690 秒，续着再送 600 秒，请求照常成功；Codex 在本机先做一次上下文压缩（事件里的 `context_compaction`），去掉最早那一段录音、留下全部文字，不另外调用模型。模型还能逐字引出第二段里没问过的台词，对第一段如实说没有音频。
+    driver 因此只在带媒体的调用里放行 `context_compaction`，别的调用见到它仍判违规。
+  - 只从 harness home 或登录 home 跑：app-server 没有 `--ignore-user-config`，落到用户自己的 home 时拒绝，信息里给出登录命令。
+    转写之前就先问一次（`CodexLocalAgentDriver.media_login_command`，由 `capabilities.media_login_command` 汇总）：接得住这次媒体的模型全都在等登录时拒绝开跑，单独一步的带音频说话人裁判也算（`speaker_judge/task.py::refuse_judge_without_login`；并进纠错窗的裁判听不听由 `--llm-media` 定，不另问；否则裁判每次调用都失败、只留一条告警，纠错照花额度）。
+    只有 Codex 明确答「没登录」才拦；查不出、CLI 不在、连接设置读不了都留给调用时报。答「没登录」以外的结果每个进程记一次（查不出的也记，之后不再问）；没登录的不记，登录后不用重启批次。
+    两种情形拦不住或拦得晚：已有成品、事后才补带音频裁判的任务不拦，裁判失败只告警、成品不变；云端转写的 `intermediate` 任务要到转写后才知道裁判得单独跑，那时才拒绝，转写结果留着续跑用。
+  - **视频 = 整段声音 + 按需取帧**：Codex 的输入类型没有视频（OpenAI API 上的 `video_read` 工具，本机 0.177.3 和 2026-12-22 的主干也都没有）；它自己看视频靠账号带的远端插件 Video Understanding（`video-tool`，工具 `get_metadata` 与 `video_view`：先把给它的文件传到 OpenAI，再按时间段分页取帧与声音），走的是 `apps`，下面那串 `--disable` 把它关了。
+    它可以单独放行：留开 `apps`（`plugins` 照关），配 `apps._default.enabled=false`、`apps.connector_openai_video_tool.enabled=true`、`default_tools_enabled=false` 加两个工具各自的 `enabled=true`，模型就只看到这两个工具（2026-12-22 用 GPT-6 Luna 与合成视频实测，画面收得到；要 ChatGPT 登录，且账号有这个插件）。
+    没接它，因为它一页最多给 30 秒声音（10 秒一段）或约 12 帧：456 秒的窗要翻 16 页才听得完。所以声音照音频送，画面由桥进程注册一个同名的动态工具（`thread/start` 的 `dynamicTools`），
+    模型点名若干时间点（`times_seconds`，不必等距）或给起止时间与间隔，再给大小（`small` 512 px 约 173 token/帧、`large` 1280 px 约 1104）与裁剪框，一次最多 40 帧。桥进程用 ffmpeg 按时间从**原视频**里切（附件块的 `source_video`：原视频路径与这一窗的起点，`UploadedFileRef.source_video`），
+    所以两帧之间可以短于 4 秒、裁剪保住原片的像素；窗口剪辑（0.25 fps、720p）在这条路上只供声音。每次调用的画面总量以规划给这一窗的画面 token 为上限（269 token/帧 × 0.25 fps × 时长），
+    超了、问错了都回一句话让它改，不算违规。取过的帧留在 capsule 的 `media/frames/`，每次取帧的参数在 `events/agent-events.jsonl` 的 `dynamic_tool_call` 行。要拿到 Codex 的模型目录才发：没有目录时 code mode 会回来，工具返回的图进不了模型。
+  - 修复轮不重发音频，走普通的 `codex exec resume`：音频与取过的帧已在 Codex 自己的会话里（这一轮不能再取新的帧）。接着往下做新一轮（continuation）的新音频照送；新视频也照送，但 `video_read` 的说明只在会话开头注册一次，里面的时长与预算还是第一窗的（只有实验档 `resume` 会走到，没真机跑过）。
+  - ⚠ 不要对登录 home 裸跑 `codex app-server`：不带下面那串 `--disable` 时它会往 home 里装插件，之后每次调用都会被「发车前查」拒绝。
 - **用不到的 feature 每次调用都关**（`CODEX_DISABLED_FEATURES`，三种 home 一样）。先读一次 `codex features list`，只关它列出的（Codex 遇到不认识的 feature 名直接退出）；
   缺了哪个就不带它，进程里报一次警告（`agent-codex-feature-missing`），审计的 `missing_features` 也记一笔：Codex 改名、克隆回来时，这是唯一的信号。审计另记 `disabled_features`。
   - `apps`（2026-10-22）：ChatGPT 登录时，Codex 自带的 MCP server `codex_apps` 把账号连的 apps 挂进模型的工具（owner 的账号上 262 个：Gmail、Google Calendar、Google Drive、GitHub、Canva 的读写，外加 OpenAI 自家的搜索等）。这些调用不受只读沙箱管；工具会话被 runtime 接受之后，越权的调用也不留违规记录（2026-10-19 有一个 Sol 纠错窗用它的搜索查了 3 次，照常接受）。`apps` 是默认开的 stable feature，`--ignore-user-config` 关不掉；实测（Codex 0.160.0、GPT-6 Luna）带上 `--disable apps` 后工具从 276 个降到 10 个、`codex_apps` 一个不剩，每次请求的输入还少约 4.7k token。
-  - 其余（2026-11-14）：工作者不读文件、不跑命令（任务从 stdin 或 MCP 来，`command_execution` 本身就判违规），带媒体的调用只走 agy，所以 shell、看图、浏览器与 computer use、生图、多 agent、
-    skills、`request_user_input`、sleep、goals、hooks、memories、plugins 都关（`worktrees` 原先也在表里，0.169.1 起 Codex 已把它标成 removed，表里删掉了）。
+  - 其余（2026-11-14）：工作者不读文件、不跑命令（任务从 stdin 或 MCP 来，`command_execution` 本身就判违规），媒体由 `codex_media_turn.py` 送，所以 shell、看图、浏览器与 computer use、生图、多 agent、
+    skills、`request_user_input`、sleep、goals、hooks、memories、plugins 都关（`worktrees` 与 `skill_search` 原先也在表里，Codex 分别在 0.169.1 与 0.177.3 已把它们标成 removed，表里删掉了）。
     `incremental_tools`（2026-11-20）不给工具，也关：它 0.164.0 起默认开，Responses Lite 的新窗口把基础提示与工具声明记进对话历史、之后的变化追加在后面，请求本身不再带它们。
     请求里一个工具都没有时（capsule 调用、`env_key` provider 的 native 调用）历史里没有工具声明那一项，Codex 之后各步按「有没有这一项」判窗口，于是当成旧方式、又在请求前面补一份基础提示，
     基础提示发两遍，首个请求 21→39 KB（真实 Luna 调用每次多约 3.5k 输入 token；0.160.0–0.171.0 各版二分，0.163.0 还没有；读源码 0.171.0，`main` 上 2026-11-20 仍未修）。

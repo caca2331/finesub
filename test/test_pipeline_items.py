@@ -849,6 +849,110 @@ def test_a_batch_url_downloaded_as_audio_fails_a_video_item_before_asr(tmp_path,
     assert build_item({**opts, "stage": "raw-srt"}).stages["download"](None)["audio"].name == "vid.ogg"
 
 
+def test_an_item_no_bound_model_can_hear_is_refused_when_built(tmp_path, text_only_model) -> None:
+    """Before its ASR half, which stops at raw-srt and would only leave the refusal to the LLM half."""
+    source = tmp_path / "talk.wav"
+    source.write_bytes(b"fake")
+    opts = {"source": str(source), "output": str(tmp_path / "out" / "talk.srt"), "stage": "final-srt"}
+
+    with pytest.raises(ValueError, match="--llm-media text"):
+        build_item(opts)  # `audio` is the default
+    with pytest.raises(ValueError, match="--llm-media text"):
+        build_item({**opts, "llm_media": "video"})  # an audio source: `video` runs as `audio`
+    build_item({**opts, "llm_media": "text"})
+    build_item({**opts, "stage": "raw-srt"})
+
+
+@pytest.mark.parametrize("stage, made, refused", [
+    ("final-srt", "talk.srt", False),
+    ("final-srt", "talk-translated.srt", False),  # only the postprocess tail is left
+    ("translated-srt", "talk-translated.srt", False),
+    ("translated-srt", "talk.srt", True),
+])
+def test_a_finished_item_is_not_refused_for_its_model(tmp_path, text_only_model, stage, made, refused) -> None:
+    source, out = tmp_path / "talk.wav", tmp_path / "out"
+    source.write_bytes(b"fake")
+    out.mkdir()
+    (out / made).write_text("done", encoding="utf-8")
+    opts = {"source": str(source), "output": str(out / "talk.srt"), "stage": stage}
+    if refused:
+        with pytest.raises(ValueError, match="--llm-media text"):
+            build_item(opts)
+    else:
+        build_item(opts)
+
+
+def test_a_link_to_a_finished_source_is_not_refused_for_its_model(tmp_path, monkeypatch, text_only_model) -> None:
+    """`run_pipeline` names the products after the link's target, so the check looks there too."""
+    monkeypatch.chdir(tmp_path)
+    link, target = tmp_path / "link.wav", tmp_path / "talk.wav"
+    link.write_bytes(b"fake")
+    real = Path.resolve  # patched: making a real link needs a privilege on Windows
+    monkeypatch.setattr(Path, "resolve", lambda self, strict=False: target if self.name == link.name
+                        else real(self, strict))
+    opts = {"source": str(link), "stage": "final-srt"}
+    with pytest.raises(ValueError, match="link.wav: .*"):
+        build_item(opts)
+    done = tmp_path / "out" / "talk" / "talk.srt"
+    done.parent.mkdir(parents=True)
+    done.write_text("done", encoding="utf-8")
+    build_item(opts)
+
+
+def test_a_url_no_bound_model_can_hear_is_refused_before_the_download(tmp_path, monkeypatch, text_only_model) -> None:
+    from finesub.media import source as media_source
+
+    monkeypatch.setattr(media_source, "resolve_video_id", lambda url, data_dir: "vid")
+    monkeypatch.setattr("finesub.paths.resolve_reference_data_root", lambda: tmp_path)
+    downloads: list[str] = []
+    monkeypatch.setattr(media_source, "download_video", lambda url, *args, **kwargs: downloads.append(url))
+    monkeypatch.chdir(tmp_path)
+
+    item = build_item({"source": "https://example.test/v", "stage": "final-srt"})
+    with pytest.raises(ValueError, match="--llm-media text"):
+        item.stages["download"](None)
+    assert downloads == []
+
+
+@pytest.mark.parametrize("options, refused", [
+    ({}, "--llm-media text"),  # `audio` is the default
+    ({"llm_media": "text"}, ""),
+    ({"llm_media": "text", "diarize": "judge-audio", "llm_difficulty": "quality"}, "--diarize judge-text"),
+    ({"llm_media": "text", "diarize": "judge-text", "llm_difficulty": "quality"}, ""),
+    # Folded into the windows, which read text here: no call hears anything.
+    ({"llm_media": "text", "diarize": "judge-audio", "llm_difficulty": "intermediate"}, ""),
+    ({"stage": "raw-srt"}, ""),
+])
+def test_media_for_a_codex_nobody_logged_into_is_refused_before_asr(
+    tmp_path, monkeypatch, codex_without_login, options, refused
+) -> None:
+    from finesub import stages
+    from finesub.llm.agent import codex_login
+
+    source, out = tmp_path / "talk.wav", tmp_path / "out" / "talk.srt"
+    source.write_bytes(b"fake")
+    opts = {"source": str(source), "output": str(out), "stage": "final-srt", **options}
+    if not refused:
+        build_item(opts)
+        return
+    with pytest.raises(ValueError, match=refused) as excinfo:
+        build_item(opts)
+    assert codex_login.login_command() in str(excinfo.value)
+    monkeypatch.setattr(stages, "_run_vocal_stage", lambda *args, **kwargs: pytest.fail("separation ran"))
+    with pytest.raises(ValueError, match=refused):
+        stages.run_pipeline(source, output_path=out, **{k: v for k, v in opts.items() if k not in ("source", "output")})
+
+
+def test_run_pipeline_itself_refuses_before_separation(tmp_path, monkeypatch, text_only_model) -> None:
+    from finesub import stages
+
+    source = tmp_path / "talk.wav"
+    source.write_bytes(b"fake")
+    monkeypatch.setattr(stages, "_run_vocal_stage", lambda *args, **kwargs: pytest.fail("separation ran"))
+    with pytest.raises(ValueError, match="--llm-media text"):
+        stages.run_pipeline(source, output_path=tmp_path / "out" / "talk.srt", stage="final-srt")
+
+
 def test_a_batch_wide_task_summary_is_still_inherited(tmp_path, monkeypatch) -> None:
     """It is prompt context, not a write location (reviewer 2026-08-30 P2)."""
 

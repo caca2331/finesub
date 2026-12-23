@@ -275,7 +275,7 @@ _CLI_BACKENDS: dict[str, tuple[str, ...] | dict[str, tuple[str, ...]]] = {
         "verify": ("finesub.llm.knowledge.verify:run_verify_session",),
         "repair": ("finesub.llm.knowledge.node.repair:run_repair_session",),
         "ingest": ("finesub.llm.knowledge.node.repair:run_repair_session",),
-        "adopt-base-style": ("finesub.llm.knowledge.node.base_style:run_base_style_session",),
+        "migrate-style": ("finesub.llm.knowledge.node.style_migrations.core:run_migration",),
     },
     "finesub.llm.knowledge.share.cli": {
         "relay": ("finesub.llm.knowledge.share.relay:run_relay",),

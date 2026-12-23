@@ -4,6 +4,7 @@
 - **改这里时还要看**：新增任务开关或输入字段时同步对照对应特性页（[`passes-and-proofread.md`](passes-and-proofread.md)、[`speaker-judge.md`](speaker-judge.md)、[`side-tracks.md`](side-tracks.md)、[`chat-condense.md`](chat-condense.md)、[`correct-only.md`](correct-only.md)）；窗口拆分与预算公式见 [`windowing-and-budgets.md`](windowing-and-budgets.md)。
 - **主代码入口**：`src/finesub/llm/session_checkpoint.py::SessionCheckpointStore`、`src/finesub/llm/stages/correction/commit.py::_task_fingerprint`、`src/finesub/llm/stages/correction/context.py::ResumeLedger`、`src/finesub/llm/correction_mode.py::PassChoice`、`src/finesub/llm/research.py::research_reuse_key`。
 - **关键搜索词**：`session-checkpoints.jsonl` `correction-windows.jsonl` `correction-window-plan.json` `correction-mode.json` `WINDOW_INVALIDATION_INPUTS` `input_hash_core` `RESEARCH_REUSE_GATES` `RESEARCH_REUSE_AUDIT_ONLY` `parallel_entry_set` `resumable=False` `correction-older-prompt-windows` `correction-advice-missing` `length-scale-recorded` `window_refit_report` `may_split` `--no-resume` `*.invalid`
+- **待瘦身**：本文超过 20 KiB（子文件目标 5–15 KiB）。改本文时，顺手把改到的那几节按[写文档的规矩](../README.md#写文档的规矩)「开发文档以提升 agent 的工作效率为目标」一条瘦身（代码看得见的换成 `src/` 指针，读数挪进 `experiments/`）；整份降到 15 KiB 以下后删掉这一行。
 
 > **总口径**：一个 harness LLM session 跑完且校验通过就是一个 checkpoint，重跑直接复用；L1/L2/L3 回答的是「改了什么之后这个 checkpoint 就不算数」，不是复用单位。术语边界：**窗口** = 字幕切出的一段，纠错链上一窗即一次 **session**；**stage** = 流水线一大步（调查 / 纠错 / …），内含若干各自存档的 session。
 
@@ -26,6 +27,7 @@
   1. 匹配 `task_fingerprint` 与不含词条签名的 `input_hash_core`（完整 `input_hash`、注入词条 keys、`knowledge_version` 仅作审计，不门控回放）。
   2. 将原始响应按记录里实际保存的 `variant`（旧记录缺 `variant` 时才用 `capability_tier` 兼容回落）重过**当前** `validate_correction_window_output`。记录中点名的 `variant` 或档位已删除（如旧 `capableB`）时视为校验不过、重做，不报错。
   3. 回放一律传入 `spk_any_track=True`（只验 `spk` 形式，不验当时串行接力可见的轨集：续跑 refit 或并行续跑时看不到当时接力过来的轨）；`single-judged` 窗若当时因 `spk` 修复用尽被照收，按记录的 `spk_unchecked=True` 照样回放。
+  4. 带 `flawed` 的记录（`--accept-flawed` 放行的窗）只在本次也开着时回放，按放行时的放宽校验；关着就重问（补的原文只是用户同意之后的占位）。
 - **窗口级 `input_hash_core` 覆盖项**（`src/finesub/llm/stages/correction/commit.py::_window_input_hash`）：渲染后的只读前文 CSV + 本窗输入 CSV（含列布局、`gap` 方向、局部编号、`turn` 接缝、`capableC-tracked` 的 `track` 列）+ 分组固定标记（`window.grouped` 时，使同块分组窗与回退单 pass 窗永不互放）+ 窗口长度比例（`scale=<Thresholds.at(window.length_scale).scale>`）+ 渲染后的旁轨块（启用旁轨的任务即使切片为空也带，未启用旁轨的任务哈希不变）。
 
 ### 失效键白名单与故意排除项
@@ -42,7 +44,7 @@
 
 - **边界持久化**：非 fast 且 `resume=True` 时，规划结果写入 `<artifact_dir>/correction-window-plan.json`（schema v2，`src/finesub/llm/chunking.py::window_plan_payload` / `rebuild_windows_from_plan`），仅复用门控 L2 `task_fingerprint`。文件**只存边界身份**（`chunk_id` / `segment_ids` / `overlap_ids` / `boundary_reason`），clip 区间、token 预算与只读前文恢复时按当前 profile、组包络与媒体时长现算，杜绝旧包络混入新一轮。
 - **单次解析不变式**：单次运行只调用一次 `src/finesub/llm/stages/correction/run.py::resolve_correction_plan`，所有需要边界的步骤（含说话人裁判）共用其返回值；二次调用会把刚写盘的新计划误判为 `reused`，导致错读旧账本。已完成任务补跑裁判时传 `persist=False`（取存盘边界不看指纹、不写回）。
-- **refit 预拆流程**（`src/finesub/llm/stages/correction/run.py::_RefitEnvelope`）：复用计划先展开既有 `split_into` 树，跳过可回放叶，再对 pending 叶逐项核对当前输入包络、输出 CSV 上限、raw 输出上限与质量护栏（旁轨按 1/3 计入 `guard_tokens`，须走与规划器同一 `effective_window_subtitle_cap` 口径）。超限叶在发车前递归对半预拆并写入 `reason: "resume_refit"` 的 `split_into` 记录，打告警 `correction-windows-refit` 并写 `window_refit_report` artifact；单段仍放不下时带 source ids、估算值、限额与失败面硬报错终止。
+- **refit 预拆流程**（`src/finesub/llm/stages/correction/run.py::_RefitEnvelope`）：复用计划先展开既有 `split_into` 树，跳过可回放叶，再对 pending 叶逐项核对当前输入包络、输出 CSV 上限、raw 输出上限、音频秒数与质量护栏（旁轨按 1/3 计入 `guard_tokens`，与规划器同一 `effective_window_subtitle_cap` 口径）。超限叶在发车前递归对半预拆并写入 `reason: "resume_refit"` 的 `split_into` 记录，打告警 `correction-windows-refit` 并写 `window_refit_report` artifact；单段仍放不下时带 source ids、估算值、限额与失败面硬报错终止。
   - **计划只细不粗**：换大模型想合并成更少窗口，须显式删除 `correction-window-plan.json`（同时放弃原 `chunk_id` 缓存寻址）。
 - **⚠ 预拆与重试拆分共享同一份预算**：refit 同样经过 `src/finesub/llm/stages/correction/context.py::WindowGeometry.may_split`（受 `WindowGeometry.MAX_SPLITS` 限制），深度到顶即报错终止，防止每次续跑多拆一层。
 - **⚠ 上限只管「能不能新拆」，不管「能不能回放」**：早年上限较高时已提交的深层叶（如 `0001-a-a`）仍由 `ResumeLedger.expand_cached_splits` 完整重建并回放，仅拒绝从它继续新拆。
@@ -64,6 +66,8 @@
 - **审计项不作废**：`prompt_version`（记的是纠错的 `PROMPT_VERSION`，非准备任务自身，不告警；超长素材分块调查同此）、`execution_identity`、知识库内容/开关、`collect_task_feedback`、媒体/窗口几何、difficulty、continuity 均不作废已提交调查。`side_tracks_hash` 亦为审计项：增删改媒体旁轨后续跑不重跑准备任务，但告警 `research-side-tracks-changed` 提示删除产物及 `-cNN` 分块文件以重读。
 - **损坏备份策略**：读盘失败、结构不兼容或含无 source-id 区间笔记（`load_research_context` 拒收）时，覆盖前通过 `src/finesub/llm/research.py::backup_unrecoverable_json` 复制为同目录 `*.invalid[.N]` 并告警 `research-context-unrecoverable`；**备份失败则拒绝覆盖**。fast context 规则不变。
 
+- **放行过的背景资料**（`src/finesub/llm/research.py::_prepared`）：准备任务失败而 `--accept-flawed` 开着时，落盘的背景（或分块）标 `flawed`，同样只在开着时复用，关着就重做；已提交的纠错窗不跟着重做。
+
 ## 任务级模式锁存 correction-mode
 
 - **生命周期与原子落盘**：`src/finesub/llm/correction_mode.py::PassChoice` 在准备任务完成（及风格定下）后、纠错窗口开跑前原子写入 `<artifact_dir>/correction-mode.json`（`record_choice`，`MODE_VERSION = 1`）。dry-run 与 `--research-only` 不写此文件。
@@ -76,12 +80,13 @@
 | `mode` (`single` / `single-judged` / `three-pass`) | [`passes-and-proofread.md`](passes-and-proofread.md#三个-pass-选择与流转) | 照记录走；开关若指向另一种裁判走法（`single-judged` ↔ `three-pass`）告警一次 `three-pass` 仍照记录；三 pass 续跑换到无分组版格子时已提交分组窗照放、余窗回退单 pass 并告警 | 有窗口计划/缓存但无此文件 → `single` |
 | `proofread` (`bool`) | [`passes-and-proofread.md`](passes-and-proofread.md#pass-3-整片校对) | 照记录走；若为真且 `proofread.json` 欠账，续跑不走成品捷径 | 无文件 → 仅显式 `on` 跑，否则不跑 |
 | `speaker_judge` (`off` / `text` / `audio`) | [`speaker-judge.md`](speaker-judge.md#开关窗口与分层模型) | 由语音流水线 `src/finesub/stages.py::task_diarize` 直接读回（`correction_mode.py` 故意不 import 纠错层），续跑照走；显式指定与记录不同的裁判值按新任务准入校验 | 缺字段且窗口或成品已在（`started()`）→ `off`，防突增 `turn` 列作废已交付窗 |
-| `length_scale` / `length_scale_source` | [`window-io-and-thresholds.md`](window-io-and-thresholds.md#合并门槛与任务长度比例) | 记下即压过一切（含 `config.toml` 与风格档位变更）；显式传不同 `--split-length-scale` 仅告警 `length-scale-recorded` 不失效 | 缺字段 → 重新解析（比例进入窗口哈希 `scale=`，旧窗本就重做） |
-
-锁住 `length_scale` 的理由：续跑时 pass 2 分组按 pass 1 的结果加门槛重算，比例一变分组就变，已交付的窗会被重做，或一个任务里混着两种比例。要换比例只能删掉 LLM 产物重跑（成品已在时 `--no-resume` 不起作用）。
+| `length_scale` / `length_scale_source` | [`window-io-and-thresholds.md`](window-io-and-thresholds.md#合并门槛与任务长度比例) | 记下即压过一切（含 `config.toml` 与风格档位）；显式值不同只告警 `length-scale-recorded` | 缺字段 → 重新解析（比例进入窗口哈希 `scale=`，旧窗本就重做） |
+| `filler_tier` / `filler_tier_source` | [`window-io-and-thresholds.md`](window-io-and-thresholds.md#语气词档位) | 同上，显式值不同只告警 `filler-tier-recorded`；只纠错记 `null` | 缺字段 → 重新解析（不进窗口哈希） |
 | `correct_only` / `source_language` | [`correct-only.md`](correct-only.md#语言判定与模式记录) | 照记录走，即使素材后来重转成别语 | 缺字段或已开工无文件 → `False`（按翻译续跑） |
 | `inline_proofread` (`bool`) | [`passes-and-proofread.md`](passes-and-proofread.md#窗内校对) | 照记录走；若续跑时纠错格不再只答 capableC，单窗记 `skipped` | 缺字段 → `False` |
 | `side_tracks` (`bool`) | [`side-tracks.md`](side-tracks.md#旁轨格式预算与-media-行) | 照记录决定「允许与否」，实际使用 = 记录允许 ∧ 文件在；文件每次现读，增删改按窗口哈希重做受影响窗 | 缺字段 → `False` |
+
+锁住 `length_scale`：续跑时 pass 2 分组按 pass 1 的结果加门槛重算，比例一变，已交付的窗被重做或混着两种比例；要换只能删 LLM 产物重跑（成品已在时 `--no-resume` 不起作用）。
 
 ## Sidecar 续跑与失效总表
 
@@ -89,6 +94,6 @@
 
 | Sidecar（位置） | 事实源实现 | 单元级复用键与重做条件 | Prompt 升版 / 模式切换 | `--no-resume` 与成品捷径 |
 | --- | --- | --- | --- | --- |
-| `proofread.json`（`<artifact_dir>/`） | `src/finesub/llm/stages/proofread/run.py::run_proofread` / `proofread_owed` | 按窗比 `_input_digest`（本窗与前后只读行、标题、通用背景、用户要求、专属背景、风格、各窗纠错时注入的 KB 词条；开 `FINESUB_PROOFREAD_SIDE_TRACKS=1` 且有旁轨时含媒体轨）。状态非 `success` 或哈希变才重问；照用回答不按现行 `parse_changes` 重验 | 沿用旧版 `proofread-v*` 照用，汇总告警 `proofread-older-prompt-windows`；删此文件可全量重跑 | 记有 `proofread=true` 且状态为 `failed` 或中断留空时，续跑跳过成品捷径、窗口全从 L2 回放后只补欠账窗；`--no-resume` 不绕过成品捷径，但重跑 pass 3 时忽略旧记录全量重问 |
+| `proofread.json`（`<artifact_dir>/`） | `src/finesub/llm/stages/proofread/run.py::run_proofread` / `proofread_owed` | 按窗比 `_input_digest`（本窗与前后只读行（带标记的行连标记）、标题、通用背景、用户要求、专属背景、风格、各窗纠错时注入的 KB 词条；开 `FINESUB_PROOFREAD_SIDE_TRACKS=1` 且有旁轨时含媒体轨）。状态非 `success` 或哈希变才重问；照用回答不按现行 `parse_changes` 重验 | 沿用旧版 `proofread-v*` 照用，汇总告警 `proofread-older-prompt-windows`；删此文件可全量重跑 | 记有 `proofread=true` 且状态为 `failed` 或中断留空时，续跑跳过成品捷径、窗口全从 L2 回放后只补欠账窗；`--no-resume` 不绕过成品捷径，但重跑 pass 3 时忽略旧记录全量重问 |
 | `<stem>-speaker-judge.json`（`-stable.json` 同级） | `src/finesub/speech/diarization/judgments.py::read_judgments`（`holds` / `covers`） | 全文件比 `rows_hash`（不合整份丢弃）；每单元比行、完整 `speaker` 对象、画像用轨；结果缺 `results` 或形状非法重判；三 pass 另要求 `acts`；有 `present`/`partial` 媒体轨另要求 `cats` 且媒体轨指纹 `side_tracks` 匹配（增减弹幕轨不重判） | 升级 `speaker-judge-v*` 不重判；换模态（text ↔ audio）续跑沿用已判单元并告警；删 sidecar 重判 | 成品在但未覆盖全窗时，非 `single-judged` 任务走补判只重渲 `-annotated.csv` 的 `spk` 列（`covers` 不查媒体轨指纹）；`single-judged` 永不补判 |
 | `<stem>-chat-condensed.json`（`-stable.json` 同级） | `src/finesub/llm/side_tracks/condense.py::condensed` | 按 60s 桶比弹幕 `digest`（时间、文字、作者、条数、金额，不含整轨编号）；仅重做缺失或哈希不符的桶（已退回 `literal` 的桶不重试）；记录未打完成标记时读侧临时按字面匹配现算 | 续跑锁用记录的路线与模型组，传不同 `--chat-condense` 仅提示 `chat-condense-recorded`；prompt 升版不作废，提示一行；文件损坏告警 `chat-condensed-unreadable` 当无记录 | 续跑全量完成时不查组内可用性；未完且原组无可用行时，组尾带 `literal` 自动全退字面匹配，否则（或这个组已不在路由里）开工前硬报错 |

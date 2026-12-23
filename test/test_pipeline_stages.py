@@ -551,6 +551,60 @@ def test_pipeline_passes_parameters_to_each_stage(tmp_path, monkeypatch) -> None
             "empty_cues": False,  # `[postprocess] empty_cues`'s default, resolved once by the pipeline
         },
     )
+    # `[postprocess] ass`'s default: an ASS beside the raw SRT (no speakers here: one style).
+    assert "Style: Default," in output.with_name("final-raw.ass").read_text(encoding="utf-8")
+
+
+def test_no_ass_writes_none(tmp_path, monkeypatch) -> None:
+    _fixed_temporaries(monkeypatch)
+    source = tmp_path / "input.wav"
+    source.write_bytes(b"fake")
+
+    def written(input_path, **kwargs):
+        Path(kwargs["output_path"]).write_text('{"segments":[]}', encoding="utf-8")
+        return Path(kwargs["output_path"])
+
+    def fake_to_srt(input_path, **kwargs):
+        Path(kwargs["output_path"]).write_text("", encoding="utf-8")
+        return WrittenSrt(Path(kwargs["output_path"]), None)
+
+    monkeypatch.setattr(separation, "run_vocal_separation", lambda input_path, **kwargs: (
+        Path(kwargs["output_path"]).write_bytes(b"vocal"), Path(kwargs["output_path"]))[1])
+    monkeypatch.setattr(vad_asr, "run_vad_asr", written)
+    monkeypatch.setattr(stages.asr_stabilize, "run_asr_stabilize", written)
+    monkeypatch.setattr(stages.to_srt, "convert_json_to_srt", fake_to_srt)
+    output = tmp_path / "out" / "final.srt"
+    pipeline.run_pipeline(source, output_path=output, language="en", gpu_tier="high", ass=False)
+    assert output.with_name("final-raw.srt").exists() and not output.with_name("final-raw.ass").exists()
+
+
+@pytest.mark.parametrize("asked, lanes", [(None, True), (False, False)])
+def test_the_small_track_lanes_switch_reaches_both_writers(tmp_path, monkeypatch, asked, lanes) -> None:
+    """`--small-track-lanes` (None = `[postprocess] small_track_lanes`, on) goes to the raw ASS and the export."""
+    _fixed_temporaries(monkeypatch)
+    source = tmp_path / "input.wav"
+    source.write_bytes(b"fake")
+
+    def written(input_path, **kwargs):
+        Path(kwargs["output_path"]).write_text('{"segments":[]}', encoding="utf-8")
+        return Path(kwargs["output_path"])
+
+    def fake_to_srt(input_path, **kwargs):
+        Path(kwargs["output_path"]).write_text("", encoding="utf-8")
+        return WrittenSrt(Path(kwargs["output_path"]), None)
+
+    seen = {}
+    monkeypatch.setattr(separation, "run_vocal_separation", lambda input_path, **kwargs: (
+        Path(kwargs["output_path"]).write_bytes(b"vocal"), Path(kwargs["output_path"]))[1])
+    monkeypatch.setattr(vad_asr, "run_vad_asr", written)
+    monkeypatch.setattr(stages.asr_stabilize, "run_asr_stabilize", written)
+    monkeypatch.setattr(stages.to_srt, "convert_json_to_srt", fake_to_srt)
+    monkeypatch.setattr(stages, "_write_raw_ass", lambda paths, **kwargs: seen.__setitem__("ass", kwargs["lanes"]))
+    monkeypatch.setattr(stages, "_run_speaker_export_stage",
+                        lambda paths, **kwargs: seen.__setitem__("export", kwargs["lanes"]))
+    pipeline.run_pipeline(source, output_path=tmp_path / "out" / "final.srt", language="en", gpu_tier="high",
+                          small_track_lanes=asked)
+    assert seen == {"ass": lanes, "export": lanes}
 
 
 def test_the_decoded_temporary_is_removed_on_success_and_kept_on_failure(

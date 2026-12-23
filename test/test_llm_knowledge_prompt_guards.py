@@ -98,7 +98,7 @@ def test_parsers_read_past_a_reasoning_block_the_model_wrote_on_its_own(name) ->
     """No prompt asks for `<reasoning>`, but a model may still open with one that names the answer block;
     each parser reads the real block after it."""
 
-    from finesub.llm.knowledge.node.base_style import parse_skipped
+    from finesub.llm.knowledge.node.style_migrations.base_style import parse_skipped
     from finesub.llm.knowledge.node.proposals import parse_model_proposals
     from finesub.llm.knowledge.node.repair import parse_candidate_verdicts
     from finesub.llm.knowledge.share.conflict_repair import parse_conflict_verdicts

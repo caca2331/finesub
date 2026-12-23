@@ -16,8 +16,9 @@ Within a piece:
    spend no quota on real silence; Silero missing quiet speech only skips a
    re-request); an edge lying in a Silero pause goes out to its middle, within
    the piece (`cuts.outward`);
-3. an answer in the wrong script (an English source transcribed as Japanese,
-   seen once) is asked again once; still wrong, the run stops with an error.
+3. an answer in the wrong script (an English source transcribed as Japanese)
+   is asked again in halves, then settled as the run says (`wrongscript`); a
+   gap's re-request in the wrong script is asked once more, then given up.
 
 A gap re-request numbers its speakers anew: its labels are renamed apart (a
 piece's are, by `stitch`), and once the transcript is put together `relink.merge_by_voice`
@@ -48,12 +49,13 @@ from finesub.api_http import CONNECT_TIMEOUT_SECONDS, api_http_client
 from finesub.media.ffmpeg import extract_upload_mp3, probe_media_duration
 from finesub.reporting import current_reporter
 
-from . import MOSS_PRO, cuts, fill, moss_timing, singing
+from . import MOSS_PRO, cuts, fill, moss_timing, singing, wrongscript
 from .cache import CacheMiss, CallCache, audio_fingerprint
 from .model import Transcript, Unit, segment_turns
 from .quota import BEIJING, KeyLedger, QuotaExhausted
 from .relink import REUSE_UNMERGED, VOICEPRINTS, Voiceprints, merge_by_voice, renumber
 from .stitch import stitch
+from .wrongscript import wrong_script
 
 MODEL = "moss-transcribe-diarize-pro"
 API = "https://api.mosi.cn/v1/audio/transcriptions"
@@ -74,9 +76,6 @@ DAILY_HOURS = 1.2
 #: The console counts about the files' durations (owner 2026-11-09); the 2% is room for jitter.
 SERVER_RATIO = 1.02
 POLL_DEADLINE = 1800.0
-#: Languages whose transcript is in Latin script, and those whose is not; others are not checked.
-LATIN = {"en", "de", "fr", "es", "it", "pt", "nl", "id", "vi"}
-NON_LATIN = {"ja", "zh", "ko", "ru", "ar", "th"}
 
 
 class MossProError(RuntimeError):
@@ -112,18 +111,6 @@ def segments_of(body: dict, offset: float) -> list[dict]:
 
 def completion_tokens(body: dict) -> int:
     return int((body.get("usage") or {}).get("completion_tokens") or 0)
-
-
-def wrong_script(segments: list[dict], language: str | None) -> bool:
-    """Whether most letters are not in the script the source language is written in."""
-    lang = (language or "").lower()
-    if lang not in LATIN | NON_LATIN:
-        return False
-    letters = [ch for s in segments for ch in s["text"] if unicodedata.category(ch)[0] == "L"]
-    if not letters:
-        return False
-    latin = sum("LATIN" in unicodedata.name(ch, "") for ch in letters) / len(letters)
-    return latin < 0.5 if lang in LATIN else latin > 0.5
 
 
 # --- calling ----------------------------------------------------------------------------------------------
@@ -475,11 +462,12 @@ def transcribe(
     duration: float | None = None,
     speech: SpeechSpans | None = None,
     voiceprints: Voiceprints | None = None,
+    flaws: wrongscript.Flaws = wrongscript.STOP,
 ) -> Transcript:
     """The source's MOSS Pro transcript (one turn per segment, by start); every call cached under
     `cache_root/moss-pro/`. The source goes piece by piece: each piece's main call is the one already cached for
     it (`main_call`), else planned and reserved now (`Caller.reserve_piece`), so a rerun keeps the first run's
-    cuts whatever the keys' room has become."""
+    cuts whatever the keys' room has become. `flaws`: what becomes of a piece no retry put into the source's script."""
 
     src = Path(source)
     cache = CallCache(cache_root, MOSS_PRO, identity=identity(src, language), offline=offline)
@@ -519,55 +507,73 @@ def transcribe(
         keys.append([name, body.get(KEY_FIELD)])
         return body
 
-    def checked(start: float, end: float, *, fresh: bool = False,
-                reserved: Reservation | None = None) -> tuple[dict, list[dict]]:
-        """The span's answer and segments. `fresh` asks again under another name when this transcript has
-        already asked the same span (a gap left by a stalled continuation), so a gap's re-request is a real one."""
+    def checked(start: float, end: float) -> tuple[dict, list[dict]]:
+        """A gap's re-request: its answer and segments. Asked under another name when this transcript has already
+        asked the same span (a gap left by a stalled continuation), so that the re-request is a real one."""
         name = call_name(start, end)
-        if fresh and name in asked:
+        if name in asked:
             name += "-again"
         asked.add(name)
-        body = request(name, start, end, reserved)
+        body = request(name, start, end)
         segs = segments_of(body, start)
         if wrong_script(segs, language):
             log.append({"wrong_script": [round(start, 1), round(end, 1)]})
             body = request(name + "-retry", start, end)
             segs = segments_of(body, start)
             if wrong_script(segs, language):
-                raise MossProError(
-                    f"MOSS Pro answered {start:.0f}-{end:.0f} s twice in a script that is not {language}'s "
-                    "(it has transcribed English as a Japanese translation before); use another --asr backend")
+                raise MossProError(f"answered {start:.0f}-{end:.0f} s twice in a script that is not {language}'s")
         return body, segs
 
-    def part(lo: float, hi: float, reserved: Reservation | None = None) -> tuple[float, list[dict]]:
-        """The piece's segments and where it ends: `hi`, or its last good segment when the answer hit the output
-        cap there (the next piece starts at that point)."""
-        body, segs = checked(lo, hi, reserved=reserved)
-        end = hi
+    def stop(body: dict, segs: list[dict], lo: float, hi: float) -> float:
+        """Where an answer over [lo, hi] ends: `hi`, or its last good segment when it hit the output cap there (the
+        next piece starts at that point)."""
         if completion_tokens(body) >= CAP_TOKENS:
             # one value for the next piece's start, its call name and its lookup on resume
             a = round(max((s["end"] for s in segs), default=lo), 1)
             if a > lo and hi - a >= GAP:
                 log.append({"capped": [round(lo, 1), round(hi, 1)], "at": a})
-                end = a
-            elif a <= lo:  # no progress: the same request would come back
+                return a
+            if a <= lo:  # no progress: the same request would come back
                 log.append({"continue_stalled": [round(lo, 1), round(hi, 1)]})
                 current_reporter().warning(
                     "moss-pro-stalled", f"MOSS Pro {lo:.0f}–{hi:.0f} s 撞了输出上限却没有一段能用",
                     impact="这一段之后的字幕可能缺失（空档还会照常补问一次）")
-        found = [(a, b, gate.voiced(a, b)) for a, b in _gaps(segs, lo, end)]
+        return hi
+
+    def part(lo: float, hi: float, reserved: Reservation | None = None) -> tuple[float, list[dict]]:
+        """The piece's segments and where it ends (`stop`)."""
+        name = call_name(lo, hi)
+        asked.add(name)
+        body = request(name, lo, hi, reserved)
+        segs = segments_of(body, lo)
+        end = stop(body, segs, lo, hi)
+        held: list[tuple[float, float]] = []
+        if wrong_script(segs, language):
+            answers = {name: body}
+
+            def ask(call: str, a: float, b: float) -> list[dict]:
+                answers[call] = request(call, a, b)
+                return segments_of(answers[call], a)
+
+            settled = wrongscript.settle(segs, lo, hi, end, name=name, engine="MOSS Pro", language=language,
+                                         flaws=flaws, ask=ask, cached=cached, pauses=silences, log=log)
+            segs, held = settled.segments, settled.held
+            if settled.name not in (None, name):  # the whole piece's own retry ends where it ends
+                end = stop(answers[settled.name], segs, lo, hi)
+        found = [(a, b, gate.voiced(a, b)) for a, b in _gaps(segs, lo, end)
+                 if not any(h0 <= (a + b) / 2 <= h1 for h0, h1 in held)]
         for a, b, voiced in found:
             heard = {"gap": [round(a, 1), round(b, 1)], "voiced": round(voiced, 1)}
             if voiced < GATE_VOICED:  # a song under music, or nothing
                 long = b - a >= singing.LEAST
                 heard["sung"] = round(gate.sung(a, b) if long else 0.0, 1)
-                held = gate.heard(a, b) if long else voiced  # what the line is held to
-                heard["heard"] = round(held, 1)
-                if held < GATE_VOICED:
+                either = gate.heard(a, b) if long else voiced  # what the line is held to
+                heard["heard"] = round(either, 1)
+                if either < GATE_VOICED:
                     log.append({**heard, "skipped": True})
                     continue
             try:
-                gap_body, got = checked(*gap_call(a, b, lo, hi, end), fresh=True)
+                gap_body, got = checked(*gap_call(a, b, lo, hi, end))
             except CacheMiss:
                 raise
             except Exception as error:  # noqa: BLE001 -- a failed spot is given up, the task goes on (owner 2026-11-02)

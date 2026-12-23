@@ -35,6 +35,7 @@ from finesub.media.clips import compute_clip_range, probe_audio_duration
 from ..chunking import (
     SubtitleSegment,
     SubtitleWindow,
+    audio_seconds_cap,
     estimate_window_budget,
     load_segments_from_stable_json,
     media_tokens_per_second,
@@ -55,6 +56,7 @@ from ..routing.profiles import (
     window_output_budget,
 )
 from ..token_budget import default_token_counter, TokenCounter
+from ..filler_tier import DEFAULT as DEFAULT_FILLER_TIER
 from ..side_tracks.tracks import SideTracks, render_window_tracks
 
 if TYPE_CHECKING:
@@ -245,6 +247,9 @@ def decide_fast_mode(
             f"opening input {opening_input} > input budget {input_budget} "
             f"(prompt limit minus the {FAST_FILL_INPUT_RESERVE_TOKENS} fill reserve)"
         )
+    audio_cap = audio_seconds_cap(profile, limits)
+    if audio_cap and window.clip_end - window.clip_start > audio_cap:
+        failures.append(f"audio {window.clip_end - window.clip_start:.0f} s > the {audio_cap} s a call holds")
     if subtitle_cap > 0 and guarded > subtitle_cap:
         failures.append(
             f"<asr_result> input (side tracks at a third) {guarded} > max_window_subtitle_tokens "
@@ -341,8 +346,9 @@ def _opening_input_estimate(
         # the note URL extracts.)
         style_catalog=style_catalog,
         # The task's length ratio is not known yet (the style is chosen after this gate) and only changes a few
-        # digits of the prompt: measured at the standard tier's. The fast window itself gets the task's later.
-        window=replace(window, length_scale=1.0),
+        # digits of the prompt: measured at the standard tier's, and the filler tier at the default one (a few
+        # lines of rules). The fast window itself gets the task's later.
+        window=replace(window, length_scale=1.0, filler_tier=DEFAULT_FILLER_TIER),
         context_pack=fast_context_pack(extra_info),
         profile=profile,
         knowledge_enabled=readable,

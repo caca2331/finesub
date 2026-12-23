@@ -1,6 +1,6 @@
 # 用本机 AI 订阅跑（Agent 模式）
 
-如果你电脑上已经装好并登录了 **Antigravity（agy）**、**Codex CLI**、**Claude Code**、**DeepSeek Harness（dsh）** 或 **CodeBuddy Code CLI**，可以直接让 FineSub 调用它们跑纠错和翻译，消耗你现有的订阅额度，省去单独买 API 的麻烦。
+如果你电脑上已经装好并登录了 **Antigravity（agy）**、**Codex CLI**、**Claude Code**、**DeepSeek Harness（dsh）** 或 **CodeBuddy Code CLI**，或者装了 **OpenCode**（不用登录），可以直接让 FineSub 调用它们跑纠错和翻译，消耗你现有的订阅额度，省去单独买 API 的麻烦。
 
 > **注意区分**：本页讲的是让 FineSub **内部**调用本机 AI 订阅跑字幕纠错翻译；如果你想用自然语言发 Prompt，让 Claude Code / Codex / Antigravity **替你操作** FineSub（配参数、跑任务、排错），请看 [让 AI Agent 替你调用与维护 FineSub](use-with-agent.md)。
 
@@ -9,12 +9,13 @@
 | 工具 | 能否听音看画 | 登录方式 | 一句话建议 |
 | --- | :---: | --- | --- |
 | **agy**（[Antigravity](https://antigravity.google)） | ✅ 音频 / 视频 | 在 agy 中登录 Google 账号（需 `≥ 1.5.20`） | 出厂自带 `agy` / `agy-hybrid` 预设，配置最省事 |
-| **[Codex CLI](https://github.com/openai/codex)** | ❌ 纯文本 | 建议给 FineSub [单独登录一次](#codex-单独登录) | 需手动写预设，适合纯文本纠错与知识更新（GPT-6.2 Sol 需 `≥ 0.169.1`） |
+| **[Codex CLI](https://github.com/openai/codex)** | 仅 GPT-6.3 Astra 能收音频 / 视频，其余纯文本 | 建议给 FineSub [单独登录一次](#codex-单独登录) | 需手动写预设，适合纯文本纠错与知识更新（GPT-6.2 Sol 需 `≥ 0.169.1`） |
 | **[Claude Code](https://code.claude.com/docs/en/setup)** | ❌ 纯文本 | `claude /login` | 需手动写预设，支持原生联网检索 |
 | **dsh**（DeepSeek Harness） | ❌ 纯文本 | 设环境变量 `DEEPSEEK_API_KEY` 或 `~/.dsh/.env` | 需 Node ≥ 24.9，仅按窗口运行、不支持续会话，别接限速端点 |
 | **CodeBuddy Code CLI** | ❌ 纯文本 | 运行 `codebuddy` 登录（独立 CLI，非桌面端自带） | 需手动写预设，注意免费额度与积分扣费规则（见下文） |
+| **[OpenCode](https://opencode.ai)** | ❌ 纯文本 | 不用登录 | 用它自带的限时免费模型，见[下文](#5-使用-opencode-的免费模型) |
 
-> **代理与搜索**：`config.toml` 的 `[api] proxy` **不会**传给这些本机工具，它们各自使用自己的代理或系统环境变量。五家工具都支持 `--llm-retrieval native` 原生联网搜索（仅 agy 不报来源网址）。
+> **代理与搜索**：`config.toml` 的 `[api] proxy` **不会**传给这些本机工具，它们各自使用自己的代理或系统环境变量。除 OpenCode 外都支持 `--llm-retrieval native` 原生联网搜索（仅 agy 不报来源网址）。
 
 ## 快速启用
 
@@ -49,7 +50,7 @@ media = "text"
 "knowledge/quality"       = "local-codex-gpt-6_2-sol"   # 知识更新推荐 Sol，不推荐 Luna
 ```
 
-换成 Claude Code 时把三行模型名改成 `local-claude-sonnet`（或 `local-claude-opus`）即可。未绑定的 `intermediate` / `efficiency` 格会自动向上沿用 `quality` 的绑定。
+换成 Claude Code 时把三行模型名改成 `local-claude-sonnet`（或 `local-claude-opus`）即可。想让 Codex 边听音频边纠错，把模型写成 `local-codex-gpt-6_3-astra`（另绑 `correction-mm/quality`）、`media` 写 `"audio"`（要看画面写 `"video"`），并先[单独登录](#codex-单独登录)。未绑定的 `intermediate` / `efficiency` 格会自动向上沿用 `quality` 的绑定。
 
 #### Codex 单独登录
 
@@ -62,6 +63,8 @@ finesub agent-codex-login --logout # 退出 FineSub 的独立登录，不影响�
 ```
 
 （源码运行请使用 `python -m finesub.llm.agent.codex_login`。）
+
+让 Codex 听音频或看视频时必须先登录这一次：没登录的任务在转写之前就停下，并给出要运行的命令。纯文本任务不登录也能跑。
 
 ### 3. 使用 CodeBuddy
 
@@ -100,6 +103,20 @@ media = "text"
 
 运行 `npm install -g @deepseek-ai/dsh`（需 Node ≥ 24.9），将 `DEEPSEEK_API_KEY` 设为环境变量或写进 `~/.dsh/.env`（注意 FineSub **不读 `~/.dsh/.credentials.yaml`**），然后在自定义预设里绑 `dsh-capable` / `dsh-basic` 并配 `media = "text"`。搜索扣费与自定义网关写法见 [各工具补充边界、探测与现场清理](../reference/agent-and-runtime.md#各工具补充边界探测与现场清理)。
 
+### 5. 使用 OpenCode 的免费模型
+
+装好 [OpenCode](https://opencode.ai)（需 `≥ 2.3.2`，Windows 上要官网的独立版 exe，npm 装的不认），不用登录，在命令行点名模型：
+
+```powershell
+finesub input.wav --stage final-srt --llm-media text --llm-model local-opencode-muse-ember-1_1-free
+```
+
+模型是 Muse Ember 1.1。免费是限时的，官方没给截止日期和限额，只说部分地区可用、数据保留 30 天、不用于训练（[官方说明](https://opencode.ai/docs/zen/)，2026-12-22）。
+出厂模型组里都没有它，不点名就不会用到；FineSub 也不读你的 OpenCode 登录，所以不会花到你的余额。
+
+被拒时报 `Free usage limit reached`，FineSub 会停用它 2 小时，只点名它的任务报错停下，已完成的窗口续跑时照用。免费额度不大，实测一天里二十来次调用后就开始被拒，长素材别只靠它。这个报错也不一定是额度真的用完，
+可以用 `finesub quota` 看到停用项、`finesub quota thaw agent` 提前放回再试。
+
 ## 排查、查额度与清理现场
 
 ```powershell
@@ -108,4 +125,4 @@ finesub agent-ping --tier LOCAL_AGY     # 只探 agy（也可写额度池名如 
 finesub agent-clean                     # 清空失败排查现场（最多保留最近 20 份）
 ```
 
-> 并发/超时（`local_agent_*`）、会话档位（`agent_session`）、对话式接手（`conversational`）、客户端会话隐私清理以及五家 CLI 的补充边界，见 [本机 Agent 后端高级配置与工具边界](../reference/agent-and-runtime.md#本机-agent-后端高级配置与工具边界)。底层工具协议见开发者文档 [docs/llm_local_agent.md](../../llm_local_agent.md)。
+> 并发/超时（`local_agent_*`）、会话档位（`agent_session`）、对话式接手（`conversational`）、客户端会话隐私清理以及各家 CLI 的补充边界，见 [本机 Agent 后端高级配置与工具边界](../reference/agent-and-runtime.md#本机-agent-后端高级配置与工具边界)。底层工具协议见开发者文档 [docs/llm_local_agent.md](../../llm_local_agent.md)。

@@ -49,7 +49,7 @@
 | [模型一览与选型](guide/models.md) | Whisper 模型对比、人声分离与二次校验、各家 LLM 的实际使用体验 |
 | [模型路由与代理](guide/model-routing.md) | 切换模型方案（预设）、平衡质量与额度（难度档）、长视频快速粗纠与配置 `[api] proxy` |
 | [接入自定义模型与端点](guide/custom-models.md) | 接 DeepSeek、OpenRouter 或自建 OpenAI / Anthropic 兼容接口的最小闭环 |
-| [用本机 AI 订阅跑](guide/agent.md) | 让 FineSub 内部调用 Antigravity / Codex / Claude Code / dsh / CodeBuddy 订阅替代 API 额度 |
+| [用本机 AI 订阅跑](guide/agent.md) | 让 FineSub 内部调用 Antigravity / Codex / Claude Code / dsh / CodeBuddy 订阅（或 OpenCode 的免费模型）替代 API 额度 |
 
 ### 配置、硬件与排查
 

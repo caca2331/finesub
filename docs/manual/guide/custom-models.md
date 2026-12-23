@@ -18,7 +18,7 @@ base_url = "https://api.deepseek.com"
 api_model_id = "deepseek-reasoner"
 max_input_tokens = 128000
 max_output_tokens = 65536                # 须 ≥ 32000，低于 32000 会在转写前被拒
-capability = "medium"                    # very-low / low / medium / high（仅用于告警提示）
+capability = "medium"                    # very-low / low / medium / high（用于告警提示；high 或不写时，没思考的回答不自动重问）
 note = "我的 DeepSeek 接口"
 ```
 

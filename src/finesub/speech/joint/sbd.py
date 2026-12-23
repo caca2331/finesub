@@ -33,6 +33,7 @@ from typing import Sequence
 
 from ...reporting import current_reporter
 from ..postprocessing.segmentation import SENTENCE_END_BONUS_KEY
+from .masks import readable
 
 MANIFEST_ID = "sentence-boundary"
 #: `off` (or 0 / false / no): no model, the lines as the DP alone builds them. A developer's switch, not an option.
@@ -146,7 +147,7 @@ def sentence_ends(model: SbdModel, words: Sequence[dict]) -> None:
     inside a subword, where there is no boundary to speak of)."""
     text, ends = "", []
     for w in words:
-        surface = strip_punctuation(w["word"])
+        surface = strip_punctuation(readable(w["word"]))  # a masked word is speech: it keeps its place in the text
         if text and w.get("space_before") and surface:
             text += " "
         text += surface

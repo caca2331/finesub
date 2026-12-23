@@ -34,6 +34,7 @@ import numpy as np
 
 from . import GPU_LOCK, whisper_align
 from .lines import units_of
+from .masks import is_mask
 
 MODEL = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 #: Its entry in `finesub_bootstrap/model-manifest.json` (revision pinned, the LFS files' digests).
@@ -179,6 +180,8 @@ def _fill(units: list[dict]) -> None:
         prev = next((v for v in reversed(units[:k]) if "start" in v), None)
         nxt = next((v for v in units[k + 1:] if "start" in v), None)
         u["start"] = u["end"] = prev["end"] if prev else nxt["start"]
+        if prev and nxt and is_mask(u["text"]):  # nothing to align a masked word by: what its neighbours leave it
+            u["end"] = max(u["start"], nxt["start"])
 
 
 #: Loaded on a task's first use and kept until the stage calls `release`; a gated call on a card drops it at its end.

@@ -57,6 +57,8 @@ labels = [
   { name = "适用范围", core = true, note = "对谁成立（该组全部投稿 / 某主播 / 某题材）。自动选择风格时按它和简介挑，要写具体；点名选取时它不参与判断" },
   # 档位与比例的对应在 `length_tier.TIER_RATIOS`（偏短 0.8、标准 1.0、偏长 1.25），两处的三个名字由测试钉成一样。
   { name = "字幕长度", values = ["偏短", "标准", "偏长"], note = "这套风格要的字幕长短，合并行的长度上限按它定。用户要字幕偏长（少拆）或偏短时写这一行，不写成约定（句子本身写长写短归约定）；没提过长短就不写" },
+  # 三档的规则在 `prompt_templates/filler_tiers_v1.toml`；三个名字与 `filler_tier.TIERS` 由测试钉成一样。
+  { name = "语气词", values = ["保留", "标准", "精简"], note = "整行的语气词、附和留多少：保留＝附和、应答都留，只删纯垫词；标准＝再删不带信息的附和、应答（尤其与别人同时说、夹在别人两句话中间的），回答问话的、带情绪的、口癖与笑点留着；精简＝整行的附和、应答、感叹都删，只留回答问话的、口癖与笑点。用户对整行语气词的多少有明确要求时写这一行，没提过就不写（按标准）；句中的垫词、口吃怎么处理归约定" },
   # `style.CORRECT_ONLY_TASK`: a correct-only task (a Chinese source) injects only styles whose 任务 names it.
   # Only people write it (owner 2026-11-07): no model preview shows this note, and the knowledge update holds every
   # change to the line (`proposals.hidden_label_gate`).

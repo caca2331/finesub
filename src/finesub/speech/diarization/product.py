@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from ...subtitles.line_groups import LANE_FIELD, merged_lane
+from ...subtitles.speaker_styles import is_small
 from ...subtitles.stable_rows import CUE_PIECES, cue_parts, cue_pieces, halves, read_rows
 from .judgments import CAT_MEDIA, Judgments, decided, read_judgments, segment_ids
 from .labels import UNLABELLED, SegmentSpeaker, cell_name, cell_tracks, speaker_of
@@ -81,10 +82,18 @@ class Product:
         of first appearance, the tracks the lines end on first (verdicts applied, `<`'s left), then those only the
         acoustic layer had (`<`'s right: a track merged away, a line moved off), with `-<name>` where the judge
         named the track (owner 2026-12-14: the raw numbers -- labels, cut pieces, the judge's new tracks past the
-        transcription's -- run large and gappy). The prompts keep the raw numbers; this is the product's reading."""
+        transcription's -- run large and gappy). Of the first, the small tracks (`speaker_styles.is_small` on the
+        talk of the lines a track leads) come after the rest (owner 2026-12-18), so `s1`... are the main speakers.
+        The prompts keep the raw numbers; this is the product's reading."""
         order: dict[int, None] = {}
+        talk: dict[int, float] = {}
         for line in self.lines:
-            order.update(dict.fromkeys(cell_tracks(self.judged.get(line.id) or own_speaker(line.row))))
+            tracks = cell_tracks(self.judged.get(line.id) or own_speaker(line.row))
+            order.update(dict.fromkeys(tracks))
+            if tracks:
+                talk[tracks[0]] = talk.get(tracks[0], 0.0) + _seconds(line.row)
+        total = sum(talk.values())
+        order = dict.fromkeys(sorted(order, key=lambda track: is_small(talk.get(track, 0.0), total)))
         for line in self.lines:
             order.update(dict.fromkeys(cell_tracks(own_speaker(line.row))))
         return {track: f"s{number}" + (f"-{cell_name(self.names[track])}" if track in self.names else "")
@@ -126,6 +135,14 @@ class Product:
             return speakers
         rows = dict(zip(segment_ids(self.source_rows), self.source_rows))
         return {**speakers, **{key: self.judged.get(key) or own_speaker(rows[key]) for key in self.absorbed}}
+
+
+def _seconds(row: Mapping[str, Any]) -> float:
+    """A line's length; a broken time counts as none (it costs the line its weight, never its label)."""
+    try:
+        return max(0.0, float(row["end"]) - float(row["start"]))
+    except (KeyError, TypeError, ValueError):
+        return 0.0
 
 
 def own_speaker(row: Mapping[str, Any]) -> SegmentSpeaker:

@@ -1,0 +1,31 @@
+# The filler tiers (`filler_tier`, owner 2026-12-18): which whole lines of filler, backchannel and interjection
+# a translating task drops. Each tier fills the same slots: `drop_filler_item` is the drop criteria's first kind
+# (`shape_criteria_drop_v1.md`, read by pass 1 and the single pass), `keep_backchannels` and `keep_tail` the
+# kept lines after it, `pass2_backchannels` the backchannels pass 2 keeps (`fragment_hallucination_grouped_v1.md`).
+# `${...}` are the task mode's cue words (`mode_texts_v1.toml`). Fillers inside a line are handled the same at
+# every tier (the goals' grain item). A correct-only task fills the slots from `[correct_only]` in the mode texts.
+# What each tier means for a user is the style preset's `[语气词]` note (`presets/style.toml`).
+
+# The behaviour before tiers: every backchannel stays.
+["保留"]
+drop_filler_item = """- 整行只有不带信息的垫词或口吃（例如单独一行「えー」「あの」「えっと」），去掉之后什么都不剩；
+"""
+keep_backchannels = "应答与附和（${shape_backchannels}）；感叹、语气词、寒暄；"
+keep_tail = "单独一行的${shape_interjections}带情绪或在回应别人的，是语气词，留着；分不清是垫词还是语气词的也留着。拿不准就不 drop。"
+pass2_backchannels = "应答与附和（${shape_backchannels}）、"
+
+# The default: backchannels that carry nothing go, above all where someone else is talking.
+["标准"]
+drop_filler_item = """- 整行没有信息：只有垫词或口吃（例如单独一行「えー」「あの」「えっと」），或只是旁人应一声的附和、应答（${shape_backchannels}、ええ、へえ一类），去掉不丢任何意思。与别人的话重叠或紧挨着（gap 为 0）、或夹在同一个别人的两句话之间的附和，默认 drop；别处的附和看它带不带信息，拿不准时往 drop 偏。下面这些不算这一种：回答别人问话的应答（问句后面的「はい」「うん」）、带明显情绪的感叹、这个人的口癖、笑点、被打断后接着往下说的；
+"""
+keep_backchannels = "回答别人问话的应答；带情绪的感叹与语气词；寒暄；"
+keep_tail = "单独一行的${shape_interjections}：只是应一声的按上面的附和判；带情绪的是语气词，留着，分不清的也留着。除了上面那种不带信息的附和、应答，拿不准就不 drop。"
+pass2_backchannels = "上一步按语气词的取舍留下的应答与附和（${shape_backchannels}）、"
+
+# Lean: whole-line backchannels and interjections go, whoever is talking.
+["精简"]
+drop_filler_item = """- 整行只有垫词、口吃，或只是附和、应答、感叹（例如单独一行「えー」「あの」、${shape_backchannels}、${shape_interjections}一类），不论是否与别人同时说、带不带情绪。下面这些不算这一种：回答别人问话的应答（问句后面的「はい」「うん」）、这个人的口癖、笑点；
+"""
+keep_backchannels = "回答别人问话的应答；寒暄；"
+keep_tail = "除了上面那种行，拿不准就不 drop。"
+pass2_backchannels = "上一步按语气词的取舍留下的应答与附和（${shape_backchannels}）、"

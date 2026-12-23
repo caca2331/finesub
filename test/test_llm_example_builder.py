@@ -281,8 +281,6 @@ def test_thresholds_appear_once_in_python() -> None:
         assert "${thr_" in text, f"{fragment} lost its threshold placeholders"
         for phrase in (">20", ">36", "20 字", "36 字", "≤16", "≤3 字"):
             assert phrase not in text, f"literal threshold {phrase!r} in {fragment}"
-    # The sandwich's bounds follow the length ratio, so the grouped set's clause on them is a template too.
-    assert "${thr_sandwich_max_seconds}" in source and "${thr_sandwich_max_chars}" in source
 
 
 def test_migrated_minis_reach_the_prompts() -> None:
@@ -290,9 +288,8 @@ def test_migrated_minis_reach_the_prompts() -> None:
     for variant, grouped in (("capableC", False), ("capableC", True)):
         system = compose_correction_system(profile, variant=variant, grouped=grouped, length_scale=1.0)
         assert "跨说话人反例" in system
-        # The filler sandwich teaches the one three-source shape; capableC merges up to four lines and
-        # does not see it (`single_pass_skip`), three passes' pass 2 under the same name does.
-        assert ("filler 三明治三源特例" in system) is (variant != "capableC" or grouped), (variant, grouped)
+        # Both merge up to four sources (owner 2026-12-18): the filler sandwich's example is gone.
+        assert "filler 三明治三源特例" not in system, (variant, grouped)
         # And nothing unresolved leaked through the seam.
         assert "{ref:" not in system and "{thr:" not in system and "{calc:" not in system
 
@@ -577,8 +574,7 @@ _SETS = (("capableC", False), ("capableC", True), ("basicA", False))
 def test_every_merged_example_row_is_within_its_tiers_usual_length(name: str, grouped: bool, scale: float) -> None:
     """The examples are written once and shown at every tier: their characters do not scale, their durations
     do. So a merged row is within the tier's usual length (hard chars and seconds) at all three tiers, or its
-    note says why it runs long; never past the absolute threshold, and a three-source row of three passes'
-    pass 2 (the filler sandwich) within the sandwich's bounds. Cold read round 2, P172, is why a note that
+    note says why it runs long; never past the absolute threshold. Cold read round 2, P172, is why a note that
     calls an over-long merge "在界内" fails. A voided row (`<void>`) is a merge taken back; the bad-output
     example's over-cap merge exists to break the rules."""
 
@@ -594,8 +590,6 @@ def test_every_merged_example_row_is_within_its_tiers_usual_length(name: str, gr
             chars = weighted_char_count(row["translation"])
             where = (name, grouped, scale, row["position"], span, chars)
             assert span <= thresholds.absolute_seconds and chars <= thresholds.absolute_chars, where
-            if grouped and len(ids) == 3:
-                assert span <= thresholds.sandwich_max_seconds and chars <= thresholds.sandwich_max_chars, where
             if span > thresholds.hard_seconds or chars > thresholds.hard_chars:
                 assert "长" in row["note"] and "界内" not in row["note"], where
 

@@ -17,6 +17,12 @@ tavily = true
 # 旧名字 [llm] proxy 照样读。
 # proxy = "http://127.0.0.1:7890"
 
+[run]
+# 重试用尽、仍有一小段不能用时(云端把一段写成了别的语言、一个纠错窗口总过不了校验),带着它继续(true)还是停下(默认)。
+# 断网、额度用尽、没配 key 总是停下。单次用 --accept-flawed / --no-accept-flawed。
+# 见 docs/manual/reference/rerun-and-batch.md「重试用尽之后」。
+# accept_flawed = true
+
 [asr]
 # 谁来转写:local(本机 GPU 上的 Whisper,默认)、云端的 mai2 / scribe / gemini-transcribe(gemini) / moss-pro(moss),
 # 或本机 GPU 上的开源 MOSS moss-local(8 GB 以上的 RTX 30 系列以上 N 卡),
@@ -39,7 +45,10 @@ tavily = true
 # --asr moss-diarization-aligner(文字用云端一家、说话人由本机的开源 MOSS 定)的文字从哪家来:mai2 / scribe / gemini-transcribe。
 # 只给这个后端用;写在这里不会让别的后端报错。
 # rows = "mai2"
-# 同一个后端:同一个人被别人插话切开的几行合成一条字幕、插话与它同时显示。
+# moss-pro / qwen-asr 重试后仍把一段写成别的语言时,这一段改由谁转写:mai2 / scribe / gemini-transcribe(要有它的 key)。
+# 不写就停下(开着 accept_flawed 则照收原来的文字)。见 docs/manual/reference/rerun-and-batch.md「重试用尽之后」。
+# fallback = "gemini-transcribe"
+# moss-diarization-aligner:同一个人被别人插话切开的几行合成一条字幕、插话与它同时显示。
 # overlap_cue = true
 # 它的 --asr-transcript 每个源一份,没有对应的键:写在命令行,或 manifest 那一行的 asr_transcript。
 
@@ -78,6 +87,9 @@ local_agent_allow_unisolated_user_config = false
 # 翻译风格（知识库 style 条目）：默认用哪一套、怎么用。见 docs/manual/guide/knowledge.md。
 # style = "某字幕组"
 # style_mode = "read"   # none 不用 / read 只用 / update 还让它学
+# 整行的语气词和附和留多少（命令行 --filler-tier、风格的 [语气词] 优先）：
+# 保留 只删纯语气词 / 标准 再删不带信息的附和 / 精简 整行的附和与感叹都删。只纠错的中文源不受影响。
+# filler_tier = "标准"
 #
 # 旁轨的弹幕在纠错前怎么挑（命令行 --chat-condense 优先）：auto 有能用的 Decisions 模型就用它，
 # 否则有能用的通用 LLM 就用它，都没有就按字面匹配；decisions / llm / literal 指定。见 docs/manual/guide/side-tracks.md。
@@ -160,7 +172,8 @@ local_agent_allow_unisolated_user_config = false
 #
 # 优先模型：不想为「就用这个」写一套预设时，按任务组（或 default）指定一个模型组
 # 或单个 target，对应格**整体换绑**——没有回退链：钉住的模型接不了的调用（如纯文本
-# target 遇到音视频）会响亮失败而不是悄悄换模型，-mm 格失聪会在启动时给出警告。
+# target 遇到音视频）会响亮失败而不是悄悄换模型：这次的 --llm-media 钉住的模型接不了，
+# 转写之前就报错（纯文本模型加 `--llm-media text`）。
 # 按任务组写一行可以盖过 default；命令行 `--llm-model [任务组=]值` 是同一张表的
 # 运行时版本（仅本进程，优先级更高）。改这张表会作废未完成的进度（谁来应答属于路由身份）。
 # [llm.preferred_targets]
@@ -226,20 +239,36 @@ tavily = []
 [postprocess]
 # The timeline pass on the rendered SRT (the raw export and the final file).
 # end_extend_seconds: push every subtitle end later by this much, never past the
-# next subtitle's start or the audio end. flash_gap_seconds: then close gaps
-# shorter than this to the next start. Both >= 0, default 0.3. Takes effect at
+# next subtitle's start or the audio end. min_display_seconds: then a
+# subtitle still shown for less than its minimum (0.1 s a character, at most
+# 1.2 s, at least this) grows to it -- in a cloud transcript with speakers over
+# another speaker's subtitle (both shown at once), never over the same
+# speaker's next one; default 0.6, 0 turns it off. flash_gap_seconds: last,
+# close gaps shorter than this to the next start. Pad and gap >= 0, default
+# 0.3. All take effect at
 # rendering: delete *-raw.srt (re-rendered from *-stable.json) and/or the final
 # <name>.srt (re-rendered from *-translated.srt, translation kept).
 #
 # Left commented on purpose, same as [segmentation] above.
 # end_extend_seconds = 0.5
 # flash_gap_seconds = 0.3
+# min_display_seconds = 0.6
 #
 # empty_cues: a subtitle line with no text is left out of *-raw.srt and the
 # speaker-track SRTs; true writes it as a "" cue, so a subtitle editor keeps it
 # and its span shows. Per run, --empty-cues / --no-empty-cues wins. Takes
 # effect at rendering: delete *-raw.srt.
 # empty_cues = true
+# ass: an ASS beside *-raw.srt and the final SRT -- the same subtitles, white
+# text outlined in each speaker's colour. On by default; per run, --ass /
+# --no-ass wins. Takes effect when the SRT is written next (or the .ass deleted).
+# ass = false
+# small_track_lanes: in the ASS and the --speaker-tracks files, the small speaker
+# tracks nobody named (under 20 s and under 5% of the talk) go onto a few grey
+# 其他 lanes, so they can be moved as clusters; the spk column keeps them as
+# tracks. On by default; per run, --small-track-lanes / --no-small-track-lanes
+# wins. Takes effect when those files are written next.
+# small_track_lanes = false
 
 [share]
 # 共享知识库的地址。不写就用内置的共享库；命令行 --remote 优先。

@@ -81,7 +81,7 @@ from .materials import (
     build_knowledge_materials,
     plan_knowledge_chunks,
 )
-from ..length_tier import TIER_HELD, tier_line_gate
+from ..style_tiers import TIER_HELD, tier_line_gate
 from ..prompt_compose import PROMPT_VERSION, load_prompt_template
 from ..prompts import (
     build_knowledge_proposal_repair_messages,
@@ -242,7 +242,7 @@ MAX_REPAIR_ENTRIES = 6
 #: rejection and says otherwise, and so does "<field> missing or unchanged", which mostly means missing.
 _ALREADY_THERE = ("already present", "duplicated in batch", "entry already exists", "no change", "intro unchanged")
 #: The skips this task's own gate makes on changes it may not make at all, not ones to re-decide: a tier line
-#: without the user's task summary (`length_tier.tier_line_gate`), a line only people write
+#: without the user's task summary (`style_tiers.tier_line_gate`), a line only people write
 #: (`node.proposals.hidden_label_gate`). A tier line moved or put outside 档案 goes back to the model.
 _HELD = (TIER_HELD, HIDDEN_LABEL_HELD)
 
@@ -907,7 +907,7 @@ def _run_knowledge_update(
     #: section then has nothing to act on.
     style_names: Sequence[str] = (),
     #: ``task_summary`` is the user's own words (`--task-summary`), not a line the caller made up: only then may
-    #: the update change a style's `[字幕长度]` (`length_tier.tier_line_gate`).
+    #: the update change a style's tier lines, `[字幕长度]` and `[语气词]` (`style_tiers.tier_line_gate`).
     user_summary: bool = False,
     parse_retries: int | None = None,  # re-asks for an answer that does not read (`_parse_retries`)
     correct_only: bool | None = None,  # the stage is the name check alone; None: as the task recorded it
@@ -1122,7 +1122,7 @@ def _run_knowledge_update(
             style_subject_id, style_marks_section = _style_marks_target(
                 knowledge_root, writable_style_keys if refined else [], working_rev
             )
-            # owner 2026-11-05: a style's [字幕长度] changes only when the user's task summary asks for it;
+            # owner 2026-11-05: a style's tier lines ([字幕长度], [语气词]) change only when the user's task summary asks;
             # owner 2026-11-07: [任务] only people write
             line_gate = _style_line_gate(user_summary)
             messages = build_knowledge_update_messages(

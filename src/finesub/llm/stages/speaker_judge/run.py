@@ -142,7 +142,7 @@ from .windows import JudgeWindow, halves, split_windows
 
 #: The judge's own prompt version, apart from the correction's `PROMPT_VERSION`, recorded with each
 #: verdict; a bump re-judges nothing (owner 2026-10-09: a verdict that still matches its rows is reused).
-PROMPT_VERSION = "speaker-judge-v34"
+PROMPT_VERSION = "speaker-judge-v36"
 #: Calls per unit before it is recorded as failed (agy's malformed replies ran about one in five); repair
 #: rounds count, those a tool session ran inside one call included.
 MAX_ATTEMPTS = 4
@@ -327,6 +327,7 @@ def run_speaker_judge(
     side_tracks: SideTracks | None = None,
     source_language: str | None = None,
     length_scale: float | None = None,
+    filler_tier: str | None = None,
     merge_step: bool = True,
 ) -> JudgeReport:
     """Judge every unit the sidecar does not already hold; returns what happened.
@@ -336,7 +337,8 @@ def run_speaker_judge(
     token counter: with both, a window whose prompt would not fit is halved before it is sent. `shape`
     is pass 1's (`judgments.SHAPE_TRACKED`), None for the judge alone. ``side_tracks``: the task's, read where
     marked `judged` (L); ``source_language`` is what the media check tells their language from. ``length_scale``: the
-    task's length ratio, which the merge step's length check follows (`merge_step`; None: 1.0). ``merge_step=False``:
+    task's length ratio, which the merge step's length check follows (`merge_step`; None: 1.0); ``filler_tier`` the
+    task's (`filler_tier`), which pass 1's drops follow. ``merge_step=False``:
     a cloud task's pass 1 judges without the merge step even so -- a finished task judged again, whose products keep
     the lines they were written on (its new units merge and cut nothing, as units judged before the step)."""
     report = JudgeReport()
@@ -362,7 +364,7 @@ def run_speaker_judge(
                  side=side_tracks is not None and side_tracks.media_heard)
     side = _side(side_tracks, rows, entries, ids, source_language)
     state = _Run(segments=segments, ids=ids, tracks=tracks, entries=entries, windows=windows, shape=shape,
-                 side=side.digest if side is not None else None, scale=length_scale or 1.0, merge_step=merge_step)
+                 side=side.digest if side is not None else None, scale=length_scale or 1.0, filler_tier=filler_tier, merge_step=merge_step)
     todo = [index for index in range(len(windows)) if state.owed(index)]
     report.reused = len(windows) - len(todo)
     if merge_step and folds_merges(rows, shape is not None):
@@ -458,6 +460,8 @@ class _Run:
     side: str | None = None
     #: the task's length ratio (`merge_step`)
     scale: float = 1.0
+    #: the task's filler tier, which pass 1's drops follow (`filler_tier`)
+    filler_tier: str | None = None
     #: whether a cloud task's pass 1 does the merge step (`run_speaker_judge`)
     merge_step: bool = True
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -547,7 +551,8 @@ def _judge_whole_window(state: _Run, index: int, session: "_Session", rows: list
         try:
             entry = _judge_unit(session, rows, part, inputs, tracks=state.tracks, audio=audio, limits=limits,
                                 counter=counter, may_halve=whole and part.size >= 2, shape=state.shape,
-                                segments=state.segments, side=side, scale=state.scale, merge_step=state.merge_step,
+                                segments=state.segments, side=side, scale=state.scale, filler_tier=state.filler_tier,
+                                merge_step=state.merge_step,
                                 **relay)
         except Cut:
             with state.lock:
@@ -946,6 +951,8 @@ def _too_long(system: str, user: str, seconds: float, limits: Any, counter: Any)
     """Whether a unit's prompt is past the route's input envelope (never, with nothing to check against)."""
     if limits is None or counter is None:
         return False
+    if 0 < limits.max_audio_seconds < seconds:
+        return True
     tokens = counter.count_text(system) + counter.count_text(user)
     if seconds:
         tokens += math.ceil(seconds * limits.audio_tokens_per_second)
@@ -1099,7 +1106,7 @@ class UnitPrompt:
 
 def unit_prompt(rows: list, unit: JudgeWindow, inputs: JudgeInputs, *, tracks: Sequence[int],
                 carried: Sequence[Carried], heard: bool, shape: bool, correct_only: bool,
-                moved: Mapping[int, tuple[int, int, Sequence[tuple[int, int]]]] | None = None,
+                filler_tier: str | None = None, moved: Mapping[int, tuple[int, int, Sequence[tuple[int, int]]]] | None = None,
                 table: people_table.Table | None = None, people_keys: Mapping[int, str] | None = None,
                 cuts: CutState | None = None, kept: Mapping[int, Sequence[int]] | None = None,
                 old: Mapping[str, Sequence[int]] | None = None, segment: int,
@@ -1152,7 +1159,7 @@ def unit_prompt(rows: list, unit: JudgeWindow, inputs: JudgeInputs, *, tracks: S
     merging = merge_step and folds_merges(rows, shape)
     system, user, ids = judge_prompt(rows, unit, title=inputs.title, summary=summary, cast=inputs.pool,
                                      marks=marks_shown(), profile=profile, audio=layout, shape=shape,
-                                     correct_only=correct_only,
+                                     correct_only=correct_only, filler_tier=filler_tier,
                                      people=people_io.table_section(table, segment, prepared_notes(inputs.pool))
                                      if table is not None else None, prepared=prepared_notes(inputs.pool),
                                      side=side, merging=merging)
@@ -1175,18 +1182,20 @@ def _judge_unit(session: _Session, rows: list, unit: JudgeWindow, inputs: JudgeI
                 table: people_table.Table | None = None, people_keys: Mapping[int, str] | None = None,
                 cuts: CutState | None = None, kept: Mapping[int, Sequence[int]] | None = None,
                 old: Mapping[str, Sequence[int]] | None = None, segment: int,
-                side: _Side | None = None, scale: float = 1.0, merge_step: bool = True) -> dict[str, Any]:
+                side: _Side | None = None, scale: float = 1.0, filler_tier: str | None = None,
+                merge_step: bool = True) -> dict[str, Any]:
     """One call (and its retries) for one unit. Raises `Cut` when a whole window does not fit; a half
     that does not fit comes back failed (one level only, as the correction's split). `segments` are the
     rows' own (their words: where a split is cut). `kept` (`kept_rows`) makes a cut track's voiceprint its latest
     piece's and tells which tracks sound unlike their earlier rows here, from which row on (`voice_split`); a hinted
     track the reply does not cut is cut by the script (`voice_guards`). `side` the side tracks it reads (L); `scale`
-    the task's length ratio (`merge_step`)."""
+    the task's length ratio (`merge_step`), `filler_tier` the task's (pass 1's drops)."""
     session.start_unit()
     entry: dict[str, Any] = {"prompt_version": PROMPT_VERSION, "media": "audio" if audio else "text",
                              **({"side_tracks": side.digest} if side is not None else {})}
     built = unit_prompt(rows, unit, inputs, tracks=tracks, carried=carried, heard=audio is not None,
-                        shape=shape is not None, correct_only=session.profile.correct_only, moved=moved, table=table,
+                        shape=shape is not None, correct_only=session.profile.correct_only, filler_tier=filler_tier,
+                        moved=moved, table=table,
                         people_keys=people_keys, cuts=cuts, kept=kept, old=old, segment=segment,
                         side=side.tracks if side is not None else None, merge_step=merge_step)
     system, user, ids, layout, table = built.system, built.user, built.ids, built.layout, built.table

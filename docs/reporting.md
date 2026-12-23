@@ -157,6 +157,7 @@ failed(stage, message)
 | `llm-stream-grounding-replaced` | `streaming.GeminiAssembler`：流里后一份 `groundingMetadata` 丢了前一份的来源（`groundingChunks` 或 `groundingSupports`）。只留最后一份；实测的流里它只出现一次，见到这条说明服务端改了形状，留下这条流做 fixture | normal |
 | `debug("agent call", {driver, model, code, sec, episode})` | `local_agent._report_attempt`，由 `_run_episode` 的 `finish_attempt` 调用——**每次本地 agent CLI 调用一条**，同样成功与失败同一处 | debug |
 | `debug("web search request", {provider, status, for, sec, retry})` | `web_search.WebSearchClient._report_request`，由 `_try_pool` 调用——检索与抽取、逐条与成批的**唯一**公共路径 | debug |
+| `debug("llm api backoff", {model, tier, key, code, retry, provider_hint, planned, seconds})` | `llm_runtime.run_keyed` 每次原地退避结束后记录。Key 只写标签，`code` 是失败状态，`retry` 从 1 起。后三项依次为服务端建议（无则 0）、按指数退避与建议值取大后封顶再加 1 秒的计划等待、实际睡眠秒数。请求自身耗时在 `llm api call` 的 `sec`，限流排队单列。 | debug |
 | `debug("rate limit wait", {scope, seconds})` | 上报点在 `rate_limit.py`：`scope` 只有它内部知道，且能同时盖到 `llm_runtime.py` 两个调用点 | debug |
 | `debug("research-chunked", {chunks, cap_tokens})` | `research.py` 超长素材分块调查的块数与上限 | debug |
 | `warning(…)` | **举例，不是词表**：知识库仓库不可用、worktree/缺 git 跳过知识库更新、key 池超建议值、target 不支持视频而降级 | normal |

@@ -471,6 +471,11 @@ def harvest_rendered_edits(repo: KnowledgeRepo) -> list[dict[str, Any]]:
                         "rejected": report.rejected})
     if absorbed or results:
         repo.refresh_rendered(force=absorbed)
+    if absorbed:
+        # A style migration may have put off its record until these edits were in.
+        from .style_migrations import record_all
+
+        record_all(repo)
     return results
 
 

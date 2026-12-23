@@ -12,6 +12,7 @@ from .. import settings
 from ..reporting import current_reporter
 from ..text import t2s_converter
 from . import line_groups
+from .metrics import weighted_char_count
 from .model import (
     SrtSegment,
     cue_key,
@@ -49,6 +50,11 @@ TIMELINE_POSTPROCESS_PROFILES = (
     DURATION_POSTPROCESS_PROFILE,
 )
 
+# The minimum display's content-aware part (`min_display_duration`): this much per weighted character, up to the
+# cap; its floor is `[postprocess] min_display_seconds`.
+MIN_DISPLAY_SECONDS_PER_CHAR = 0.1
+MIN_DISPLAY_CAP_SECONDS = 1.2
+
 _PROFILE_STEPS = {
     NO_POSTPROCESS_PROFILE: (),
     DEFAULT_POSTPROCESS_PROFILE: (
@@ -64,13 +70,17 @@ _PROFILE_STEPS = {
 
 @dataclass(frozen=True)
 class TimelineParams:
-    """The two durations the timeline step works with.
+    """The three durations the timeline step works with.
 
     `end_extend_seconds`: push every cue end later by this much first (never
     past the next start or the audio end). `flash_gap_seconds`: then close
-    leftover gaps shorter than this to the next start. Both come from
-    `[postprocess]` in config.toml; defaults and bounds live in
-    `finesub.settings`.
+    leftover gaps shorter than this to the next start, last.
+    `min_display_seconds`: between the two, a cue still shorter than its
+    content-aware minimum (`min_display_duration`: 0.1 s a weighted character,
+    1.2 s at most, this at least) grows to it, bounded by its own group's next
+    start and the audio end only -- over another group's cue it is shown at the
+    same time; 0 turns it off. All come from `[postprocess]` in config.toml;
+    defaults and bounds live in `finesub.settings`.
 
     Checked against those declarations however it is built: a caller passing
     one explicitly skips the config read, not the rules -- a negative pad would
@@ -79,12 +89,14 @@ class TimelineParams:
 
     end_extend_seconds: float
     flash_gap_seconds: float
+    min_display_seconds: float = settings.MIN_DISPLAY.default
 
     def __post_init__(self) -> None:
         origin = " (explicit TimelineParams)"
         for name, setting in (
             ("end_extend_seconds", settings.END_EXTEND),
             ("flash_gap_seconds", settings.FLASH_GAP),
+            ("min_display_seconds", settings.MIN_DISPLAY),
         ):
             # Frozen: the checked value (an int becomes a float) goes in this way.
             object.__setattr__(self, name, setting.check(getattr(self, name), origin=origin))
@@ -96,6 +108,7 @@ class TimelineParams:
         return cls(
             end_extend_seconds=settings.END_EXTEND.resolve(config=config),
             flash_gap_seconds=settings.FLASH_GAP.resolve(config=config),
+            min_display_seconds=settings.MIN_DISPLAY.resolve(config=config),
         )
 
 
@@ -115,6 +128,7 @@ class SrtPostprocessReport:
     overlaps_fixed: int = 0
     duration_extended: int = 0
     flash_extended: int = 0
+    min_display_extended: int = 0
     punctuation_replacements: int = 0
     trimmed_lines: int = 0
     # 1-based cue numbers whose start lay past the audio end and were squeezed to ~1 ms before it.
@@ -122,6 +136,7 @@ class SrtPostprocessReport:
     # What the timeline step ran with; None when the profile has no such step.
     end_extend_seconds: float | None = None
     flash_gap_seconds: float | None = None
+    min_display_seconds: float | None = None
 
     def to_dict(self) -> dict[str, object]:
         return asdict(self)
@@ -164,6 +179,7 @@ def postprocess_srt_text(
     overlaps_fixed = 0
     duration_extended = 0
     flash_extended = 0
+    min_display_extended = 0
     punctuation_replacements = 0
     trimmed_lines = 0
     squeezed_cues: tuple[int, ...] = ()
@@ -180,6 +196,7 @@ def postprocess_srt_text(
             )
             duration_extended += duration_report["duration_extended"]
             flash_extended += duration_report["flash_extended"]
+            min_display_extended += duration_report["min_display_extended"]
             squeezed_cues = duration_report["squeezed_cues"]
         elif step == PUNCTUATION_POSTPROCESS_PROFILE:
             updated_segments, punctuation_report = _postprocess_punctuation(
@@ -203,11 +220,13 @@ def postprocess_srt_text(
             overlaps_fixed=overlaps_fixed,
             duration_extended=duration_extended,
             flash_extended=flash_extended,
+            min_display_extended=min_display_extended,
             punctuation_replacements=punctuation_replacements,
             trimmed_lines=trimmed_lines,
             squeezed_cues=squeezed_cues,
             end_extend_seconds=timeline.end_extend_seconds if timeline else None,
             flash_gap_seconds=timeline.flash_gap_seconds if timeline else None,
+            min_display_seconds=timeline.min_display_seconds if timeline else None,
         ),
     )
 
@@ -397,11 +416,8 @@ def _bound_cues_to_audio_end(
     return bounded, squeezed
 
 
-def _end_caps(cues: Sequence[SrtSegment]) -> list[float | None]:
-    """How far each cue's end may grow: the next cue's start. With group keys, the earlier of the next start in
-    its own group and the earliest start at or after its end, wherever that cue sits in the list (postprocess
-    keeps the cues where they are, `line_groups.in_place`, so the list need not be by start) -- growing never
-    makes an overlap across groups that was not there."""
+def _own_next_starts(cues: Sequence[SrtSegment]) -> list[float | None]:
+    """Each cue's next start within its own group (`line_groups`); None for the last of a group."""
 
     parts = line_groups.groups([cue.key for cue in cues])
     if len(parts) == 1:
@@ -410,6 +426,18 @@ def _end_caps(cues: Sequence[SrtSegment]) -> list[float | None]:
     for idx in parts:
         for here, after in zip(idx, idx[1:]):
             caps[here] = cues[after].start
+    return caps
+
+
+def _end_caps(cues: Sequence[SrtSegment]) -> list[float | None]:
+    """How far each cue's end may grow: the next cue's start. With group keys, the earlier of the next start in
+    its own group and the earliest start at or after its end, wherever that cue sits in the list (postprocess
+    keeps the cues where they are, `line_groups.in_place`, so the list need not be by start) -- growing never
+    makes an overlap across groups that was not there."""
+
+    caps = _own_next_starts(cues)
+    if len(line_groups.groups([cue.key for cue in cues])) == 1:
+        return caps
     starts = sorted((c.start, j) for j, c in enumerate(cues))
     for i, cue in enumerate(cues):
         at = bisect_left(starts, (cue.end, -1))
@@ -427,7 +455,7 @@ def _postprocess_duration(
     *,
     audio_end: float | None = None,
 ) -> tuple[list[SrtSegment], dict[str, Any]]:
-    """Pad every cue end, then close flash gaps.
+    """Pad every cue end, grow cues still shorter than the minimum display, then close flash gaps.
 
     ``audio_end`` bounds the pad. The last cue has no next start, so it used
     to be padded unconditionally -- which is how a stable JSON clamped exactly
@@ -457,8 +485,31 @@ def _postprocess_duration(
         duration_fixed.append(replace(segment, end=max(segment.start, new_end)))
     updated = duration_fixed
 
-    # 2. Flash-axis cleanup: close tiny leftover gaps by extending the current
-    # end to the next start (the same cap).
+    # 2. Minimum display, after the pad (owner 2026-12-17: pad first, then see whether it is still too short): a
+    # cue shorter than its `min_display_duration` grows to it. The pad never overlaps a cue of another group, so a
+    # backchannel squeezed between another speaker's lines (a cloud transcript's back-to-back timeline) is left a
+    # flash; here only its own group's next start and the audio bound it, and over the other speaker's line it is
+    # shown at the same time -- the overlap `line_groups` allows across keys. One group (a local task): the next
+    # start bounds it, so it only grows into a gap. Before the flash fill, which then closes what gap it leaves.
+    min_display_extended = 0
+    min_fixed: list[SrtSegment] = []
+    for segment, own_next in zip(updated, _own_next_starts(updated)):
+        new_end = segment.end
+        wanted = min_display_duration(segment.text, timeline.min_display_seconds)
+        if segment.end - segment.start < wanted:
+            target = segment.start + wanted
+            if own_next is not None:
+                target = min(target, own_next)
+            if audio_end is not None:
+                target = min(target, audio_end)
+            if target > segment.end:
+                new_end = target
+                min_display_extended += 1
+        min_fixed.append(replace(segment, end=new_end))
+    updated = min_fixed
+
+    # 3. Flash-axis cleanup: close tiny leftover gaps by extending the current
+    # end to the next start (the same cap as the pad).
     flash_fixed: list[SrtSegment] = []
     for segment, next_start in zip(updated, _end_caps(updated)):
         new_end = segment.end
@@ -474,9 +525,20 @@ def _postprocess_duration(
         {
             "duration_extended": duration_extended,
             "flash_extended": flash_extended,
+            "min_display_extended": min_display_extended,
             "squeezed_cues": squeezed_cues,
         },
     )
+
+
+def min_display_duration(text: str, floor: float) -> float:
+    """How long a cue of `text` should stay up at least: MIN_DISPLAY_SECONDS_PER_CHAR per weighted character, no
+    more than MIN_DISPLAY_CAP_SECONDS, no less than `floor` (`[postprocess] min_display_seconds`; 0 turns the
+    rule off). The content-aware minimum the timeline step had until 2026-07, back as the step after the pad."""
+
+    if floor <= 0:
+        return 0.0
+    return max(floor, min(MIN_DISPLAY_CAP_SECONDS, weighted_char_count(text) * MIN_DISPLAY_SECONDS_PER_CHAR))
 
 
 def _postprocess_punctuation(

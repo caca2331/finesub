@@ -366,6 +366,25 @@ def test_plan_correction_windows_caps_window_subtitle_tokens() -> None:
         )
 
 
+def test_a_media_window_stays_within_the_audio_a_call_holds() -> None:
+    from dataclasses import replace
+
+    from finesub.llm.routing.config import DEFAULT_LIMITS
+    from finesub.llm.routing.profiles import resolve_profile
+
+    segments = [SubtitleSegment(str(i + 1), i * 10.0, i * 10.0 + 2, "句。") for i in range(300)]
+    limits = replace(DEFAULT_LIMITS, max_audio_seconds=1380)
+
+    def plan(media: str, limits=limits):
+        return plan_correction_windows(segments, counter=TinyCounter(), audio_duration=3000.0, limits=limits,
+                                       profile=resolve_profile(media, "local", "quality"))
+
+    for media in ("audio", "video"):
+        windows = plan(media)
+        assert len(windows) == 3 and max(w.clip_end - w.clip_start for w in windows) <= 1380
+    assert len(plan("text")) == len(plan("audio", DEFAULT_LIMITS)) == 1
+
+
 def test_plan_correction_windows_cap_defaults_to_limits_field() -> None:
     from dataclasses import replace
 

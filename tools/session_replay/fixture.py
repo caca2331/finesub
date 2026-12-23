@@ -736,6 +736,7 @@ def extract_fixture_from_exchange(
             "clip_end": clip_end,
             "budget": budget,
             "length_scale": _recorded_length_scale(artifact_dir),
+            "filler_tier": _correction_mode(artifact_dir).get("filler_tier"),
         },
         media={
             "run_dir": str(run_dir),
@@ -933,6 +934,8 @@ def build_window_from_fixture(fixture: CorrectionFixture) -> SubtitleWindow:
         else [],
         # the task's recorded ratio (a fixture extracted before it was recorded: 1.0, as its task ran)
         length_scale=float(win.get("length_scale", 1.0)),
+        # the task's recorded filler tier (none: a correct-only task, or one recorded before tiers, which ran at 保留)
+        filler_tier=win.get("filler_tier") or None,
     )
     if fixture.speakers:
         return _with_speakers(window, fixture, stable)

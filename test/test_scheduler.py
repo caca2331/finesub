@@ -418,6 +418,20 @@ def test_retries_are_bounded_and_then_the_item_fails(tmp_path, monkeypatch) -> N
     assert results[0].status == "failed"
 
 
+def test_a_failure_that_says_so_is_not_retried(monkeypatch) -> None:
+    from finesub.speech.joint.wrongscript import WrongScriptError
+
+    monkeypatch.setattr(scheduler, "RETRY_BACKOFF_SECONDS", 0.0)
+    attempts = []
+
+    def stopped(payload):
+        attempts.append(1)
+        raise WrongScriptError("asked again already")
+
+    results = run_batch([_item("bad", {"asr": stopped})], retry_failed=2)
+    assert len(attempts) == 1 and results[0].status == "failed"
+
+
 def test_a_ctrl_c_during_the_retry_backoff_starts_no_retry(monkeypatch) -> None:
     """One Ctrl-C starts no new work, and a retry is new work: the stage may
     be a long ASR, or an LLM stage that spends quota."""

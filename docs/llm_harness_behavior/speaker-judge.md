@@ -52,7 +52,7 @@
 入口：`src/finesub/llm/stages/speaker_judge/answers.py::parse_acts`、`parse_splits`、`parse_fills`、`parse_inserts`、`split_at`、`fill_ends`；放位 `src/finesub/speech/diarization/judgments.py::placed`。
 
 - **云端任务的合并步**：pass 1 另写 `<merges>` / `<splits>`，读不出不拒收、不进修复轮，见 [`speaker-judge-cloud.md#跨插话合并与规则-cue-的拆回`](speaker-judge-cloud.md#跨插话合并与规则-cue-的拆回)。
-- **形状判决（`SHAPE_TRACKED`）**：每行带 `时长|gap`（重叠钳 0），答 `join`/`may_join`/`drop`（首行 `join`/`may_join` 或单行多 act 记 `ignored`）。
+- **形状判决（`SHAPE_TRACKED`）**：每行带 `时长|gap`（重叠钳 0），答 `join`/`may_join`/`drop`（首行 `join`/`may_join` 或单行多 act 记 `ignored`）。`drop` 里整行垫词、附和那一种随任务的语气词档位渲染（[`window-io-and-thresholds.md#语气词档位`](window-io-and-thresholds.md#语气词档位)）。
 - **带音频三编辑**（`fill`/`insert` 默认开：owner 2026-10-16，第一期开着收数据）：`split`（`split_at` 落最近词边界，须匹配行首留余字且非 `drop`/同人/缺词时间）；`fill`（`fill_ends` 须保原字完整且增字，**`drop` 或已 `split` 行不补**）；`insert`（源时间落本行首至下行尾，末行容差 `run.INSERT_REACH`，缺合理结束秒按 `CHARS_PER_SECOND` 估并夹在 `answers.INSERT_SECONDS`）。任一条不合法仅进 `ignored`，不拒收整答。
 - **全文件时间放位（`judgments.placed`）**：`fill` 按增字数与 `CHARS_PER_SECOND` 向邻静音延展（不压邻行，成品去 `words`）；`insert` 放入剩余空当（≥ `MIN_INSERT_SECONDS`），成品暂不支持重叠故不足者标 `deferred`（`shown=None`，留 `heard` 待用）。原行不挪不缩，`drop` 行算邻行。
 - **sidecar 与兼容**：单元存 `acts`/`ignored` 及带音频的 `splits`/`fills`/`inserts`、云端任务的 `line_merges`/`cue_splits`（详见 `judgments.py` 头部说明；后半与 `inserts` 新标签排本单元 `results` 后编号并随串行接力）。旧 `trackless` 单元读侧跳过、裁判视作待判；读 `shape` 缺 `acts` 视作待判，单 pass 可复用带 `acts` 单元。报告统计见 `src/finesub/llm/stages/speaker_judge/task.py::judge_task`。

@@ -41,6 +41,7 @@ def test_a_join_makes_one_line_and_a_may_join_a_mergeable_seam():
     grouping = group_lines(segments, {"2": "join", "4": "may_join"}, different=by_track(1, 1, 1, 1), thresholds=Thresholds.at(1.0))
     assert grouping.groups == (("1", "2"), ("3",), ("4",))
     assert grouping.seams == {"1": Seam.NONE, "3": Seam.NONE, "4": Seam.MAY}
+    assert grouping.carries_on == {"4": "3"}
 
 
 def test_a_join_never_crosses_two_speakers_and_the_seam_reads_a_change():
@@ -48,7 +49,7 @@ def test_a_join_never_crosses_two_speakers_and_the_seam_reads_a_change():
     grouping = group_lines(segments, {"2": "join", "3": "may_join"}, different=by_track(1, 2, 2), thresholds=Thresholds.at(1.0))
     assert grouping.groups == (("1",), ("2",), ("3",))
     assert grouping.refused == (("2", "speaker"),)
-    assert grouping.seams == {"1": Seam.NONE, "2": Seam.CHANGE, "3": Seam.MAY}
+    assert grouping.seams == {"1": Seam.NONE, "2": Seam.CHANGE, "3": Seam.MAY} and grouping.carries_on == {"3": "2"}
 
 
 def test_a_join_past_four_seconds_stays_a_line_of_its_own_marked_mergeable_within_seven():
@@ -58,16 +59,17 @@ def test_a_join_past_four_seconds_stays_a_line_of_its_own_marked_mergeable_withi
     assert grouping.refused == (("2", "seconds"), ("3", "seconds"))
     # 1 + 2 span 4.5 s: mergeable; 2 + 3 span 7.5 s: past the absolute seconds, not even mergeable
     assert grouping.seams["2"] is Seam.MAY and grouping.seams["3"] is Seam.NONE
+    # still one person carrying on, which is what pass 3's marks ask
+    assert grouping.carries_on == {"2": "1", "3": "2"}
 
 
-def test_three_lines_join_only_around_a_lone_filler():
-    filler = lines((0, 0.5), (0.6, 0.8, "えー"), (0.9, 1.5), (1.6, 2))
-    assert group_lines(filler, {"2": "join", "3": "join", "4": "join"},
-                       different=by_track(1, 1, 1, 1), thresholds=Thresholds.at(1.0)).groups == (("1", "2", "3"), ("4",))
-    words = lines((0, 0.5), (0.6, 0.8, "それでね"), (0.9, 1.5))
-    grouping = group_lines(words, {"2": "join", "3": "join"}, different=by_track(1, 1, 1), thresholds=Thresholds.at(1.0))
-    assert grouping.groups == (("1", "2"), ("3",))
-    assert grouping.refused == (("3", "rows"),) and grouping.seams["3"] is Seam.MAY
+def test_a_join_stops_at_four_lines_whatever_they_say():
+    # the source cap is the single pass's `fused_max_sources`, in original lines (owner 2026-12-18)
+    words = lines((0, 0.5), (0.6, 0.8, "えー"), (0.9, 1.5), (1.6, 2), (2.1, 2.5))
+    grouping = group_lines(words, {"2": "join", "3": "join", "4": "join", "5": "join"},
+                           different=by_track(1, 1, 1, 1, 1), thresholds=Thresholds.at(1.0))
+    assert grouping.groups == (("1", "2", "3", "4"), ("5",))
+    assert grouping.refused == (("5", "rows"),) and grouping.seams["5"] is Seam.MAY
 
 
 def test_a_dropped_line_leaves_and_the_next_join_goes_to_the_kept_line_before_it():

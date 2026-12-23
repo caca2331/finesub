@@ -25,7 +25,7 @@
 | 用户诉求 / 操作场景 | 读取文档 | 涵盖内容 |
 | --- | --- | --- |
 | 查或调命令行参数、默认值、字幕长短/停留时间锁定、`[chunking]` 上限、重试与对半拆窗 | [命令行选项与配置全表](cli-options.md) | 识别侧与 LLM 侧完整选项表、默认值与锁定边界 |
-| 重跑某一步该删什么、批量 `tasks.jsonl`、`queue.jsonl` / `control.jsonl` 实时控队、`--resume-batch`、日志 | [重跑清理与批量控制面](rerun-and-batch.md) | 产物上下游依赖链、完整重跑清理表、批量清单 schema、PS 5.1 避坑与续批优先级 |
+| 任务报错停下（重试用尽）该重跑、换一家转写还是放行（`--accept-flawed`）、重跑某一步该删什么、批量 `tasks.jsonl`、`queue.jsonl` / `control.jsonl` 实时控队、`--resume-batch`、日志 | [重跑清理与批量控制面](rerun-and-batch.md) | 重试用尽之后的几条路、产物上下游依赖链、完整重跑清理表、批量清单 schema、PS 5.1 避坑与续批优先级 |
 | 切转写后端细节、补漏转、强制对齐、`moss-diarization-aligner`、`--asr-transcript`、说话人分离续跑与三个 pass | [转写后端与说话人分离细节](asr-and-diarization.md) | 云端 429/402 策略、`--asr-repair` / `--asr-aligner`、词级 JSON 格式、说话人续跑矩阵、三个 pass 与一步纠错兼认人 |
 | 模型 ID、自定义模型组/预设、路由优先级、`execution_policy`、`thinking`、接入自定义端点 `model_catalog.toml`、Decisions | [模型路由与自定义端点参考](routing-and-custom-models.md) | 出厂模型名、路由引擎与覆盖顺序、`efficiency` 续跑边界、配置键速查、补丁与窗口硬门槛 |
 | 本机 Agent 后端参数（`local_agent_*`、`agent_session`、`conversational`、各 CLI 边界）、镜像与环境修复、Key 池与冻结 | [本机 Agent、运行环境与 Key 池参考](agent-and-runtime.md) | 各本机 CLI 补充边界与自定义网关、下载镜像变量、`[runtime]`、AMD/Intel 细节、`[providers]`/`[pools]` 与冷却解冻 |

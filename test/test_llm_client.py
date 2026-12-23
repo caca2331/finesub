@@ -247,10 +247,10 @@ def test_complete_routes_file_and_thinking_through_rest(monkeypatch) -> None:
     )
 
     assert result.content == "<translated>ok</translated>"
-    assert result.model == "gemini/gemini-4-hydrogen"
+    assert result.model == "gemini/gemini-4-helium"
     assert result.fallback_used is False
     # AUDIO_MULTIMODAL role config carries the *abstract* thinking_level
-    # "medium", and Hydrogen's downshift (3.8 Flash's) only moves "high", so
+    # "medium", and Helium's downshift (3.8 Flash's) only moves "high", so
     # "medium" is what goes out.
     # The non-identity mapping is guarded where it is declared, in
     # test_llm_config_and_budget's catalog tests.
@@ -315,7 +315,7 @@ def test_complete_falls_back_on_quota_error(monkeypatch, tmp_path) -> None:
     result = client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}])
 
     assert calls[0] == (GEMINI_FREE_TIER, "gemini/gemini-3.6-flash")
-    assert result.target_id == "gemini-paid-3_8-flash"
+    assert result.target_id == "gemini-paid-3_8-flash" and result.capability.name == "MEDIUM"
     assert result.fallback_used is True
     # v2 (D2): the reported tier follows the served *variant* -- the research
     # cell is single-template ("").
@@ -1302,8 +1302,9 @@ def test_convert_content_parts_maps_video_file_block() -> None:
     assert part["mediaResolution"] == {"level": "MEDIA_RESOLUTION_LOW"}
 
 
-def test_convert_content_parts_does_not_send_agys_speech_spans() -> None:
-    block = {"type": "file", "file": {"file_id": "files/a", "format": "audio/aac", "speech_spans": [[1.0, 2.0]]}}
+def test_convert_content_parts_does_not_send_what_only_a_local_driver_reads() -> None:
+    block = {"type": "file", "file": {"file_id": "files/a", "format": "audio/aac", "speech_spans": [[1.0, 2.0]],
+                                      "source_video": {"path": "C:/v.mp4", "start_seconds": 3.0}}}
     assert _convert_content_parts([block]) == [{"fileData": {"fileUri": "files/a", "mimeType": "audio/aac"}}]
 
 
@@ -1873,17 +1874,9 @@ def test_a_media_call_pins_to_its_named_owner_not_the_first_key(
 def test_a_pinned_call_and_its_upload_choose_the_same_key(
     monkeypatch, tmp_path
 ) -> None:
-    """The one invariant media pinning rests on, at both ends.
+    """A cooldown skips the model without changing the upload key."""
 
-    The Files object belongs to the uploading key's project, so the upload and
-    the call that reads it must pick the same key by the same rule -- the
-    daily lock, and nothing else. When they disagree the call 403s, the
-    failure path forgets the ref, the re-upload picks the same wrong key
-    again, and the window burns its whole retry budget in that loop. A combo
-    cooldown must therefore *not* move a pinned call: it is soft and per-combo,
-    while `_first_key_for_tier` (the upload side) only ever honours the lock.
-    """
-
+    from finesub.api_keys import ProviderUnavailableError
     from finesub.llm import llm_runtime
 
     used_keys: list[str] = []
@@ -1927,15 +1920,68 @@ def test_a_pinned_call_and_its_upload_choose_the_same_key(
 
     assert _upload_key() == _call_key() == "secret-a"
 
-    # A combo cooldown on key-a is soft: neither side moves.
+    # Even without an explicit owner ID, do not try key-b for this file.
     limiter.note_combo_exhausted(
         ep, key_id=key_a, now=datetime.now(timezone.utc) - timedelta(minutes=5)
     )
-    assert _upload_key() == _call_key() == "secret-a"
+    assert _upload_key() == "secret-a"
+    with pytest.raises(ProviderUnavailableError, match="cooldown"):
+        _call_key()
+    assert not used_keys
+
+    probe_at = datetime.now(timezone.utc) - timedelta(minutes=25)
+    limiter.note_combo_exhausted(ep, key_id=key_a, now=probe_at)
+    assert limiter.claim_combo_probe(ep, key_id=key_a)
+    with pytest.raises(ProviderUnavailableError, match="already probing"):
+        _call_key()
+    assert not used_keys
 
     # The daily lock is hard: both move, together.
     limiter.mark_daily_exhausted(ep, key_id=key_a)
     assert _upload_key() == _call_key() == "secret-b"
+
+
+def test_media_skips_a_cooling_model_on_the_next_window(monkeypatch, tmp_path) -> None:
+    from finesub.llm import llm_runtime
+    from finesub.reporting import NullReporter, reporting_to
+
+    waits = []
+    sent = []
+    forgotten = []
+
+    class Debug(NullReporter):
+        def debug(self, message, fields=None):
+            if message == "llm api backoff":
+                waits.append(fields)
+
+    def generate(*, model, api_key, **kwargs):
+        sent.append((model, api_key))
+        if model == sent[0][0]:
+            reason = "retry in 20s" if len(sent) == 2 else "UNAVAILABLE"
+            raise llm_runtime._gemini_api_error(503, reason)
+        return {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}
+
+    monkeypatch.delenv("GEMINI_FREE", raising=False)
+    monkeypatch.setattr(llm_runtime, "_read_dotenv", lambda: {"GEMINI_FREE": "{a:secret-a,b:secret-b}"})
+    monkeypatch.setattr(llm_runtime, "_gemini_generate_content", generate)
+    monkeypatch.setattr(llm_runtime.time, "sleep", lambda _: None)
+    client = RoleClient(rate_limiter=ModelRateLimiter(state_path=tmp_path / ".state"))
+    monkeypatch.setattr(client, "_forget_uploaded_media_ref", lambda ref, **kw: forgotten.append(ref))
+    with reporting_to(Debug()):
+        for i in range(2):
+            ref = UploadedFileRef(file_id=f"files/{i}", filename="w.aac", mime_type="audio/aac",
+                                  api_key_id="b", api_provider_tier=GEMINI_FREE_TIER)
+            client.complete(LLMRole.AUDIO_MULTIMODAL, [{"role": "user", "content": "hi"}], file_ref=ref)
+    assert len(sent) == 6
+    assert sent[:4] == [sent[0]] * 4
+    assert sent[4] == sent[5] and sent[4] != sent[0]
+    assert {key for _, key in sent} == {"secret-b"}
+    assert [ref.file_id for ref in forgotten] == ["files/0"]
+    assert [row["provider_hint"] for row in waits] == [0, 20, 0]
+    assert [row["planned"] for row in waits] == [5, 21, 17]
+    assert [row["retry"] for row in waits] == [1, 2, 3]
+    assert all(row["code"] == "503" and row["key"] == "b" and row["seconds"] >= 0 for row in waits)
+    assert "secret" not in str(waits)
 
 
 def test_a_pinned_call_never_rotates_keys_in_place(monkeypatch, tmp_path) -> None:
@@ -2975,6 +3021,13 @@ def test_agent_transport_usage_never_trips_the_output_limit_heuristic() -> None:
              "source": "agy_step_events"},
             28600, 81339, 0,
         ),
+        # OpenCode: `tokens.input` leaves the cache out (measured 2026-12-22).
+        (
+            {"input_tokens": 29251, "cache_creation_input_tokens": 0,
+             "cache_read_input_tokens": 25588, "output_tokens": 3606,
+             "reasoning_output_tokens": 2314, "source": "opencode_step_events"},
+            29251, 25588, 0,
+        ),
     ],
 )
 def test_agent_usage_counts_the_cache_once_in_each_vendors_units(usage, uncached, cached, written) -> None:
@@ -3016,6 +3069,6 @@ def test_an_avoided_model_is_skipped_on_every_tier(monkeypatch) -> None:
     result = client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}], avoid_models={twice, others[0]})
     assert calls == [others[1]]
     # With every other model avoided as well, the paid tier of the avoided model is not a way out.
-    with pytest.raises(NoEligibleTargetError, match="content_filter_blockedx4"):
+    with pytest.raises(NoEligibleTargetError, match="content_filter_blockedx5"):
         client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}], avoid_models={twice, *others})
     assert result.content == "ok"

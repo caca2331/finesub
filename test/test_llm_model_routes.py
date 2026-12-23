@@ -17,10 +17,11 @@ from finesub.llm.routing.model_routes import (
 from finesub.llm.routing.model_catalog import Capability, load_effective_catalog, load_model_catalog
 
 
-# The declared expansion order: correction uses Hydrogen → 3.8 → 3.6,
-# research/knowledge 3.6 → 3.8 → Hydrogen, paid 3.8 the capable tail for both.
+# The declared expansion order: correction uses Helium → Hydrogen → 3.8 → 3.6,
+# research/knowledge 3.6 → 3.8 → Hydrogen → Helium, paid 3.8 the capable tail for both.
 EXPECTED_GROUPS = {
     "correction-capable": [
+        "gemini-free-4-helium",
         "gemini-free-4-hydrogen",
         "gemini-free-3_8-flash",
         "gemini-free-3_6-flash",
@@ -34,12 +35,14 @@ EXPECTED_GROUPS = {
         "gemini-free-3_6-flash",
         "gemini-free-3_8-flash",
         "gemini-free-4-hydrogen",
+        "gemini-free-4-helium",
         "gemini-paid-3_8-flash",
     ],
     "knowledge-capable": [
         "gemini-free-3_6-flash",
         "gemini-free-3_8-flash",
         "gemini-free-4-hydrogen",
+        "gemini-free-4-helium",
         "gemini-paid-3_8-flash",
     ],
     "gemini-native-search": [
@@ -47,8 +50,8 @@ EXPECTED_GROUPS = {
         "gemini-paid-3_8-flash",
     ],
     "decisions-default": [
-        "gemini-free-decision-1",
-        "gemini-paid-decision-1",
+        "gemini-free-decision-2",
+        "gemini-paid-decision-2",
         "openai-decision-gpt-6-luna",
         "typesafe-jev-1_14",
     ],
@@ -56,27 +59,32 @@ EXPECTED_GROUPS = {
     # ahead of the media target so text windows prefer it and multimodal ones
     # skip past it to the Gemini that agy fronts.
     "agy-capable": [
+        "gemini-free-4-helium",
         "gemini-free-4-hydrogen",
         "gemini-free-3_8-flash",
         "local-agy-sonnet-5_5",
+        "local-agy-gemini-helium",
         "local-agy-gemini-4-hydrogen",
         "local-agy-gemini-4-neon",
     ],
     "agy-basic": [
         "gemini-free-3_6-flash",
         "local-agy-sonnet-5_5",
+        "local-agy-gemini-helium",
         "local-agy-gemini-4-hydrogen",
         "local-agy-gemini-4-neon",
     ],
     # The `agy` preset's pair: the same rosters with the API head removed.
     "agy-only-capable": [
         "local-agy-sonnet-5_5",
+        "local-agy-gemini-helium",
         "local-agy-gemini-4-hydrogen",
         "local-agy-gemini-4-neon",
     ],
-    "agy-only-fast": ["local-agy-gemini-4-hydrogen", "local-agy-gemini-4-neon"],
+    "agy-only-fast": ["local-agy-gemini-helium", "local-agy-gemini-4-hydrogen", "local-agy-gemini-4-neon"],
     "agy-only-basic": [
         "local-agy-sonnet-5_5",
+        "local-agy-gemini-helium",
         "local-agy-gemini-4-hydrogen",
         "local-agy-gemini-4-neon",
     ],
@@ -155,6 +163,7 @@ def test_every_catalog_model_has_one_target_named_after_it_with_its_tier_tool() 
         "gemini-free-3_5-flash-lite",
         "gemini-free-3_6-flash",
         "gemini-free-3_8-flash",
+        "gemini-free-4-helium",
         "gemini-free-4-hydrogen",
     ]
 
@@ -549,11 +558,9 @@ def test_default_preset_binds_all_cells_and_matches_the_plan() -> None:
 def test_no_shipped_preset_triggers_binding_warnings() -> None:
     """§5.4, for *every* preset we ship rather than only `default`.
 
-    Checking one preset let `agy` ship printing six media warnings on every
-    run -- one per `-mm` cell, for Opus sitting ahead of the target that can
-    hear, which is the deliberate ordering rather than a mistake. "Empty" must
-    come from the data being right, not from the warning being off; the next
-    test proves the warning still fires.
+    Checking one preset once let `agy` ship printing six warnings on every run.
+    "Empty" must come from the data being right, not from the warnings being
+    off: `test_binding_warnings_fire_on_floor_and_envelope` proves they fire.
     """
 
     routes = default_model_routes()
@@ -563,53 +570,19 @@ def test_no_shipped_preset_triggers_binding_warnings() -> None:
         assert routes.quality_cap_warnings(preset_id) == [], preset_id
 
 
-def test_a_media_cell_with_nothing_that_can_hear_still_warns() -> None:
-    """The case the per-member warning was actually protecting against."""
+def test_a_text_only_model_everywhere_is_not_a_media_warning() -> None:
+    """A user with no model that hears runs `--llm-media text`; the media cells
+    that leaves unusable are not theirs to look at (owner 2026-12-22). The run
+    that does need one is refused: `test_llm_capabilities`."""
 
-    routes = load_model_routes(
-        user_config={
-            "model_groups": {"deaf": {"targets": ["local-agy-sonnet-5_5"]}},
-            "presets": {
-                "deaf-mm": {
-                    "name": "全聋",
-                    "test_target": "gemini-free-3_5-flash-lite",
-                    "bindings": {"correction-mm/quality": "deaf"},
-                }
-            },
-        }
-    )
+    routes = load_model_routes(user_config={"preferred_targets": {"default": "local-codex-gpt-6_2-sol"}})
+    group, _cell = routes.resolve_binding(routes.active_preset_id, "correction-mm", "quality")
+    assert not any(routes.target_fact(target).supports_audio for target in group.target_ids)
 
-    warnings = routes.preset_binding_warnings("deaf-mm")
-    assert any("没有成员支持音频" in message for message in warnings), warnings
+    assert routes.preset_binding_warnings(routes.active_preset_id) == []
 
 
-def test_a_media_cell_with_one_hearing_member_is_not_a_warning() -> None:
-    """One member that can hear is a choice, not a fault (owner 2026-11-23)."""
-
-    routes = load_model_routes(
-        user_config={
-            "model_groups": {
-                "thin": {
-                    "targets": [
-                        "local-agy-sonnet-5_5",
-                        "local-agy-gemini-3_8-flash",
-                    ]
-                }
-            },
-            "presets": {
-                "thin-mm": {
-                    "name": "只剩一个能听",
-                    "test_target": "gemini-free-3_5-flash-lite",
-                    "bindings": {"correction-mm/quality": "thin"},
-                }
-            },
-        }
-    )
-
-    assert not any("音频" in m for m in routes.preset_binding_warnings("thin-mm"))
-
-
-def test_binding_warnings_fire_on_floor_envelope_and_media(tmp_path: Path) -> None:
+def test_binding_warnings_fire_on_floor_and_envelope(tmp_path: Path) -> None:
     source = Path(__file__).resolve().parents[1] / "src" / "finesub" / "llm" / "routing" / "model_routes.toml"
     data = source.read_text(encoding="utf-8").replace(
         '[model_groups.research-default]\ntargets = [\n    "gemini-free-3_6-flash",',
@@ -626,31 +599,6 @@ def test_binding_warnings_fire_on_floor_envelope_and_media(tmp_path: Path) -> No
     assert len(envelope) == 1
     assert "gemini-free-gemma-4-31b" in envelope[0]
     assert "16000" in envelope[0]
-
-
-def test_a_text_only_member_ahead_of_one_that_hears_is_not_a_warning(
-    tmp_path: Path,
-) -> None:
-    """That ordering is the design, not a mistake.
-
-    A text-only model in front of an audio-capable one is how "prefer this for
-    text, hand media to the next" is expressed -- the capability filter drops
-    it before any call, for free. Warning per member made the shipped `agy`
-    preset print six lines a run; the warning now fires only when *nothing* in
-    the group can hear, which is the case that actually breaks at dispatch.
-    """
-
-    source = Path(__file__).resolve().parents[1] / "src" / "finesub" / "llm" / "routing" / "model_routes.toml"
-    data = source.read_text(encoding="utf-8").replace(
-        '[model_groups.correction-basic]\ntargets = ["gemini-free-3_5-flash-lite",',
-        '[model_groups.correction-basic]\ntargets = ["local-codex-gpt-6-luna", "gemini-free-3_5-flash-lite",',
-        1,
-    )
-    path = tmp_path / "routes.toml"
-    path.write_text(data, encoding="utf-8")
-
-    warnings = load_model_routes(path).preset_binding_warnings("default")
-    assert not any("音频" in message for message in warnings), warnings
 
 
 def test_user_preset_falls_back_to_default_cells(tmp_path: Path) -> None:
@@ -1092,10 +1040,10 @@ def test_task_group_reference_model_is_derived_from_the_default_binding() -> Non
 
     routes = load_model_routes()
 
-    assert routes.task_group_reference_model("correction-mm") == "Gemini 4 Hydrogen"
+    assert routes.task_group_reference_model("correction-mm") == "Gemini 4 Helium"
     assert (
         routes.task_group_reference_model("correction-mm", "intermediate")
-        == "Gemini 4 Hydrogen"
+        == "Gemini 4 Helium"
     )
     assert (
         routes.task_group_reference_model("correction-text", "efficiency")
@@ -1615,7 +1563,7 @@ def test_a_preferred_target_rebinds_the_cell_exclusively() -> None:
     """"Use this one" now means EXACTLY this one (owner decision 2026-08-28,
     kb-followups plan B): the cell rebinds to a single-member group with no
     fallback chain — a call the pin cannot serve fails loudly instead of
-    silently routing elsewhere, and a deafened media cell says so at load."""
+    silently routing elsewhere."""
 
     routes = load_model_routes(
         user_config={"preferred_targets": {"default": "local-agy-sonnet-5_5"}}
@@ -1623,11 +1571,6 @@ def test_a_preferred_target_rebinds_the_cell_exclusively() -> None:
 
     overlaid = _bound_targets(routes, "default", ("correction-mm", "quality"))
     assert overlaid == ("local-agy-sonnet-5_5",)
-    # a text-only pin deafens the media cell — surfaced as a startup warning
-    assert any(
-        "没有成员支持音频" in message
-        for message in routes.preset_binding_warnings("default")
-    )
 
 
 def test_a_per_task_group_preference_beats_the_blanket_one() -> None:

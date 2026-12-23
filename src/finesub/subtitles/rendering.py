@@ -67,12 +67,12 @@ def _span(start: object, end: object) -> tuple[float, float] | None:
 
 
 def _timed(segments: List[Dict[str, object]]) -> List[tuple]:
-    """(start, end, text, key) for renderable cues, ordered by start. Non-positive spans dropped."""
+    """(start, end, text, key, row) for renderable cues, ordered by start. Non-positive spans dropped."""
     out = []
     for seg in segments:
         span = _span(seg.get("start"), seg.get("end"))
         if span is not None:
-            out.append((*span, seg.get("text") or "", line_groups.key_of(seg)))
+            out.append((*span, seg.get("text") or "", line_groups.key_of(seg), seg))
     out.sort(key=lambda r: (r[0], r[1]))
     return out
 
@@ -106,17 +106,17 @@ def resolve_overlaps(rows: List[tuple]) -> tuple[List[tuple], int]:
         pending = list(group)
         at = 0
         while at < len(pending):
-            start_s, end_s, text, key = pending[at]
+            start_s, end_s, *rest = pending[at]
             at += 1
             if fixed and start_s < fixed[-1][1]:
-                p_start, p_end, p_text, p_key = fixed[-1]
+                p_start, _p_end, *p_rest = fixed[-1]
                 if start_s > p_start:
-                    fixed[-1] = (p_start, start_s, p_text, p_key)
+                    fixed[-1] = (p_start, start_s, *p_rest)
                 else:
-                    if p_end < end_s:
-                        bisect.insort(pending, (p_end, end_s, text, key), lo=at, key=lambda r: (r[0], r[1]))
+                    if fixed[-1][1] < end_s:
+                        bisect.insort(pending, (fixed[-1][1], end_s, *rest), lo=at, key=lambda r: (r[0], r[1]))
                     continue
-            fixed.append((start_s, end_s, text, key))
+            fixed.append((start_s, end_s, *rest))
         found += sum(1 for a, b in zip(group, group[1:]) if b[0] < a[1])
         return fixed
 
@@ -125,14 +125,15 @@ def resolve_overlaps(rows: List[tuple]) -> tuple[List[tuple], int]:
 
 
 def _srt_text(cues: List[tuple]) -> str:
-    return render_srt([SrtSegment(idx, start_s, end_s, text) for idx, (start_s, end_s, text, _key) in
+    return render_srt([SrtSegment(idx, start_s, end_s, text) for idx, (start_s, end_s, text, *_rest) in
                        enumerate(cues, start=1)])
 
 
-def segment_cues(segments: List[Dict[str, object]]) -> List[tuple]:
-    """The span writer's cues, (start, end, text, key)."""
+def segment_cues(segments: List[Dict[str, object]], *, warn: bool = True) -> List[tuple]:
+    """The span writer's cues, (start, end, text, key, row); `warn` False for a caller re-deriving the cues of
+    an SRT already written (the warning went out then)."""
     rows, overlapping = resolve_overlaps(_timed(segments))
-    if overlapping:
+    if overlapping and warn:
         # Surfaced, not swallowed: the invariant is restored here, but the cause is upstream.
         current_reporter().warning(
             "overlapping-cues",
@@ -147,7 +148,7 @@ def render_segment_srt(segments: List[Dict[str, object]]) -> str:
 
 
 def word_cues(segments: List[Dict[str, object]]) -> List[tuple]:
-    """The word writer's cues, (start, end, text, key): a word's key is its segment's."""
+    """The word writer's cues, (start, end, text, key, row): a word's key and row are its segment's."""
     # This writer builds every cue from word timestamps and never reads the
     # segment span, so the guard reads words too. `resolve_overlaps` covers the
     # span writer; neither says anything about the other.
@@ -162,7 +163,7 @@ def word_cues(segments: List[Dict[str, object]]) -> List[tuple]:
         for w in words:
             span = _span(w.get("start"), w.get("end"))
             if span is not None:
-                cues.append((*span, w.get("word") or w.get("text") or "", key))
+                cues.append((*span, w.get("word") or w.get("text") or "", key, seg))
 
     if not found_words:
         raise ValueError("No segments contain words; cannot write word-level SRT.")
@@ -210,15 +211,7 @@ def convert_json_to_srt(
         if output_path
         else input_path.with_suffix(".srt")
     )
-    data = json.loads(input_path.read_text(encoding="utf-8"))
-    # The lines with their speakers, as the task chose them (acoustic row splitting's halves when it did).
-    segments = stable_rows.rows(data, stable_rows.read_overlay(input_path, data))
-    if not isinstance(segments, list):
-        raise SystemExit("Input JSON must contain a 'segments' list.")
-
-    if not settings.EMPTY_CUES.resolve(empty_cues):
-        segments = _with_text(segments, word=word)
-    cues = word_cues(segments) if word else segment_cues(segments)
+    cues = rendered_cues(input_path, word=word, empty_cues=empty_cues)
     srt_text = _srt_text(cues)
     keys = [_cue_key(cue) for cue in cues]
     keys = keys if any(key is not None for key in keys) else None
@@ -232,6 +225,21 @@ def convert_json_to_srt(
     # by the pipeline's `completed`.
     current_reporter().debug("wrote subtitle", {"path": str(output_path)})
     return WrittenSrt(output_path, keys)
+
+
+def rendered_cues(input_path: str | Path, *, word: bool = False, empty_cues: bool | None = None,
+                  warn: bool = True) -> List[tuple]:
+    """The cues `convert_json_to_srt` writes from `input_path`, (start, end, text, key, row), before any
+    post-processing (which moves no cue); `warn` as `segment_cues`."""
+    path = Path(input_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    # The lines with their speakers, as the task chose them (acoustic row splitting's halves when it did).
+    segments = stable_rows.rows(data, stable_rows.read_overlay(path, data))
+    if not isinstance(segments, list):
+        raise SystemExit("Input JSON must contain a 'segments' list.")
+    if not settings.EMPTY_CUES.resolve(empty_cues):
+        segments = _with_text(segments, word=word)
+    return word_cues(segments) if word else segment_cues(segments, warn=warn)
 
 
 def main() -> int:

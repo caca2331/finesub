@@ -29,13 +29,13 @@ from typing import Any, Iterable, Mapping, NamedTuple, Sequence
 
 from finesub import settings
 
-from .node.base_style import warn_if_pending
 from .node.repo import (
     CATEGORY_SEPARATOR,
     STORE_FILENAME,
     AmbiguousName,
     KnowledgeRepo,
 )
+from .node.style_migrations import warn_pending
 
 #: The category holding style entries (`node/model.py` keeps the tuples).
 STYLE_CATEGORY = "style"
@@ -377,7 +377,7 @@ def load_style_entries(
             raise StyleSelectionError(
                 f"--style {name!r} 指到的是 {resolved.category} 条目，不是风格"
             )
-        warn_if_pending(repo, resolved.subject_id, resolved.key)
+        warn_pending(repo, resolved.subject_id, resolved.key)
         out.append((resolved.key, repo.entry_injection_text(resolved.subject_id, at)))
     return out
 
@@ -506,6 +506,8 @@ class ProfileFields(NamedTuple):
     scope: str = ""
     #: `[字幕长度]`: the style's length tier (`length_tier.TIER_RATIOS`), unchecked here.
     length: str = ""
+    #: `[语气词]`: the style's filler tier (`filler_tier`), unchecked here.
+    filler: str = ""
     #: `[任务]`: the tasks the style is written for (`CORRECT_ONLY_TASK`).
     task: str = ""
     #: `[背景媒体台词]`: whether the background media's own lines reach the final subtitles
@@ -514,8 +516,8 @@ class ProfileFields(NamedTuple):
 
 
 #: The 档案 labels `profile_fields` reads, by field.
-_PROFILE_LABELS = {"作者": "author", "适用范围": "scope", "字幕长度": "length", "任务": "task",
-                   "背景媒体台词": "media_lines"}
+_PROFILE_LABELS = {"作者": "author", "适用范围": "scope", "字幕长度": "length", "语气词": "filler",
+                   "任务": "task", "背景媒体台词": "media_lines"}
 
 #: A style whose `[任务]` names this is written for a correct-only task (a Chinese source,
 #: docs/llm_harness_behavior/correct-only.md「风格、知识库与下游适配」), which injects it whole (owner 2026-11-05). Such a task injects no other
@@ -531,7 +533,7 @@ def for_correct_only(prompt_text: str) -> bool:
 
 
 def profile_fields(prompt_text: str) -> ProfileFields:
-    """`[作者]` / `[适用范围]` / `[字幕长度]` of the 档案 section of a rendered entry."""
+    """`[作者]` / `[适用范围]` / `[字幕长度]` / `[语气词]` of the 档案 section of a rendered entry."""
 
     found: dict[str, str] = {}
     in_profile = False

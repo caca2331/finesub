@@ -173,6 +173,8 @@ REPEAT_MATCH_MAX_CHARS = 100
 #   "none"     — not punctuation.
 SENTENCE_END_PUNCT = frozenset("。．｡.！!？?…‥‼⁇⁈⁉")
 CLAUSE_PUNCT = frozenset("、，,､；;：:")
+#: What a service that filters profanity writes for the characters it withholds (ピエロ -> ピ**): speech, not punctuation.
+MASK_CHARS = frozenset("*＊")
 
 
 _opencc_t2s: Any = None
@@ -213,6 +215,8 @@ def punct_class(ch: str) -> str:
         return "sentence"
     if ch in CLAUSE_PUNCT:
         return "clause"
+    if ch in MASK_CHARS:
+        return "none"
     category = unicodedata.category(ch)
     if category in ("Ps", "Pi"):
         return "opening"

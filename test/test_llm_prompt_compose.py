@@ -135,14 +135,14 @@ def test_inline_row_examples_carry_the_variant_header_columns() -> None:
 
 
 def test_basic_a_renders_only_the_examples_that_fit_one_row_per_source() -> None:
-    """basicA keeps example 50 (one source, translation) and drops the merge examples 10, 30 and 40,
+    """basicA keeps example 50 (one source, translation) and drops the merge examples 10 and 40,
     which three passes' pass 2 still shows."""
 
     profile = resolve_profile("audio", "local", "efficiency")
     basic_a = compose_correction_system(profile, variant="basicA", length_scale=1.0)
     grouped = compose_correction_system(profile, variant="capableC", grouped=True, length_scale=1.0)
     assert "女皇陛下" in basic_a
-    for lead in ("缩窄合并反例", "filler 三明治三源特例", "跨说话人反例"):
+    for lead in ("缩窄合并反例", "跨说话人反例"):
         assert lead in grouped, lead
         assert lead not in basic_a, lead
 
@@ -382,7 +382,7 @@ def test_mm_high_adds_video_addendum() -> None:
     system = compose_correction_system(resolve_profile("video", "local", "quality"), length_scale=1.0)
 
     assert "视频画面" in system
-    assert "画面上出现、但主播没有说出的文字" in system
+    assert "录音里却没有人说出的文字" in system and "照听到的转写" in system
     assert "原始音频" in system
 
 

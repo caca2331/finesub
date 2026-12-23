@@ -61,6 +61,7 @@ def serialize_window(window: Any) -> dict[str, Any]:
         "clip_end": float(window.clip_end),
         **({"grouped": True} if window.grouped else {}),
         "length_scale": window.length_scale,
+        **({"filler_tier": window.filler_tier} if window.filler_tier is not None else {}),
         # only the items the window's clip range shows: what it renders and validates against
         **({"side_tracks": to_payload(window.side_tracks.clipped(window.clip_start, window.clip_end))}
            if window.side_tracks is not None else {}),
@@ -112,6 +113,7 @@ def deserialize_window(payload: Mapping[str, Any]) -> Any:
         preceding_segments=segments(payload.get("preceding_segments")),
         grouped=bool(payload.get("grouped", False)),
         length_scale=None if payload.get("length_scale") is None else float(payload["length_scale"]),
+        filler_tier=None if payload.get("filler_tier") is None else str(payload["filler_tier"]),
         side_tracks=None if payload.get("side_tracks") is None else parse(payload["side_tracks"]),
         speakers=_speakers(payload.get("speakers")),
     )
@@ -347,15 +349,19 @@ def _proofread_answer(reply: Any, draft: Any, round_: int, manifest: Mapping[str
 
 def _proofread_window(manifest: Mapping[str, Any]) -> Validator:
     """Three passes' pass 3: the `<proofread>` block of a window of ``metadata.validator.count`` lines, read by
-    the harness's own parser (`stages/proofread/answers.py`), so the two never disagree."""
+    the harness's own parser (`stages/proofread/answers.py`), so the two never disagree; ``rules``, where the window
+    has marked rows, says which it may join."""
 
     from ..stages.proofread.answers import AnswerError, answer_of, parse_changes
+    from ..stages.proofread.marks import MergeRules
 
-    count = int(dict(dict(manifest.get("metadata") or {}).get("validator") or {})["count"])
+    params = dict(dict(manifest.get("metadata") or {}).get("validator") or {})
+    count = int(params["count"])
+    rules = MergeRules.from_params(params["rules"]) if params.get("rules") else None
 
     def validate(candidate: Any, view: Mapping[str, Any]) -> ValidationResult:
         try:
-            parse_changes(answer_of(str(candidate)), count)
+            parse_changes(answer_of(str(candidate)), count, rules)
         except AnswerError as error:
             return ValidationResult.repairable(from_exception("proofread_answer", error))
         return ValidationResult.accepted(str(candidate))

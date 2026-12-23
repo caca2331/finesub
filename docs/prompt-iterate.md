@@ -177,8 +177,8 @@ tier 落 `prompt.system.txt`(capable)+`.basic.txt`(basic) 两份参考；`reply-
 - **capableC（融合单 pass）**：先认人、判接缝（pass 1 的判据），`join` 的接缝要并、`may_join` 的看停顿、长度与翻译风格，
   其余不并；一条最多 **4 个连续源**，夹在句中的垫词走三明治、不单独 discard；长度一般 20 字/4 秒左右，同一句话确实连着
   可以稍长、理由写进 note，>7s 或 >36 字为绝对门槛（越过的合并行校验拒、进修复轮，owner Q13）。
-- **capableC-grouped（pass 2）**：只并 pass 1 标着「可并」的接缝；最多两个连续源（分组后的行），三源仅限三明治；长度同 capableC，
-  绝对门槛只写在 prompt 里（越限的 join 由 `grouping.py` 在 pass 1 那边改成可并）。
+- **capableC-grouped（pass 2）**：只并 pass 1 标着「可并」的接缝；最多 4 个连续源（分组后的行；脚本按原始行也限 4）；长度同 capableC，
+  并进来的只是短碎片时一般长度按另一段算；越过绝对门槛的合并行同样校验拒、进修复轮（越限的 join 另由 `grouping.py` 在 pass 1 那边改成可并）。
 - **换人说话绝不合并**（依音视频/语境判断说话人；存疑按不同人处理）；明显停顿、转折、
   情绪变化、话题切换、问答轮替也分开。
   任务有说话人标签时（v95），`<asr_result>` 多一列 `turn`，标了「换人」的行不得与上一行合并；由 validator 检出、只告警，不发修复请求。

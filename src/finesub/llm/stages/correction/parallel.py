@@ -27,6 +27,7 @@ from ...output_protocol import CsvValidationResult
 from .attempts import run_window_attempts
 from .commit import WindowEntries, _load_parallel_entry_set
 from .context import CorrectionRun, RequestTurnProduct
+from .flawed import FlawedBatchError
 from .request_turn import run_window_request_turn
 
 
@@ -96,7 +97,7 @@ def _execute_parallel_unit(
     abort: threading.Event,
     fixed_entries: WindowEntries,
     exchange_block: ExchangeBlock | None,
-    on_chain_exhausted: Callable[[], None],
+    on_chain_exhausted: Callable[[], None] | None,
 ) -> List[Tuple[SubtitleWindow, CsvValidationResult]]:
     """One base window (plus any split halves) under parallel dispatch.
 
@@ -409,7 +410,9 @@ def run_parallel_windows(run: CorrectionRun, windows: List[SubtitleWindow]) -> N
                 abort,
                 fixed_entries,
                 window_blocks.get(base_id),
-                _note_breaker_signal,
+                # Under `--accept-flawed` a spent chain is no reason to stop the others: the window will be
+                # accepted, and a run of such windows stops by its own count (`FlawedBatchError`).
+                None if run.accept_flawed else _note_breaker_signal,
             )
         except BaseException as exc:
             # The breaker trips inside the worker, not in the consumer:
@@ -417,6 +420,8 @@ def run_parallel_windows(run: CorrectionRun, windows: List[SubtitleWindow]) -> N
             # same worker may already have started the next doomed window.
             with errors_lock:
                 errors.append(exc)
+            if isinstance(exc, FlawedBatchError):
+                abort.set()
             # The window's *last* chain never reaches the in-loop counter --
             # the final attempt raises instead -- so its exhaustion is counted
             # here. Also catches failures that exhaust no chain at all.
@@ -444,7 +449,7 @@ def run_parallel_windows(run: CorrectionRun, windows: List[SubtitleWindow]) -> N
         # drain-then-raise (plan A.5 (1)): every completed window is
         # already in the cache; the rerun replays them and re-attempts
         # only what failed.
-        raise errors[0]
+        raise next((exc for exc in errors if isinstance(exc, FlawedBatchError)), errors[0])
 
     # --- Ordered commit (plan A.5 (2)) ---
     for slot in slots:

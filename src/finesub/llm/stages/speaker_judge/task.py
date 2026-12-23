@@ -54,31 +54,65 @@ def judge_inputs(request: Any, context_pack: Any, *, knowledge_root: Any, fallba
                        summary=lambda ids: summary_of(context_pack, ids))
 
 
+def _hearing_endpoints(difficulty: str) -> list[Any]:
+    from ...routing.capabilities import ChainRequirement, _effective_endpoints, usable_endpoints
+    from ...routing.config import role_config_for
+
+    endpoints = _effective_endpoints(role_config_for(judge_group("audio"), difficulty))
+    return usable_endpoints(ChainRequirement(label="说话人裁判", endpoints=endpoints, needs_audio=True))
+
+
 def audio_route_usable(difficulty: str) -> bool:
     """Whether the judge's audio group has a model that hears audio: checked before the run, because a
     call no candidate can take ends as "no route", never as a fallback to text."""
     try:
-        from ...routing.capabilities import ChainRequirement, _effective_endpoints, usable_endpoints
-        from ...routing.config import role_config_for
-
-        endpoints = _effective_endpoints(role_config_for(judge_group("audio"), difficulty))
-        return bool(usable_endpoints(ChainRequirement(label="说话人裁判", endpoints=endpoints, needs_audio=True)))
+        return bool(_hearing_endpoints(difficulty))
     except Exception:  # noqa: BLE001 - no route declaration to consult: let the call find out
         return True
 
 
-#: What a judge that hears is told (owner 2026-11-15; the readings in docs/ledgers/llm_design_notes.md「说话人裁判默认纯文本的
-#: 决策记录」).
+def refuse_judge_without_login(speaker_judge: str, difficulty: str) -> None:
+    """Refuse a hearing judge whose models all wait for a login (`capabilities.media_login_command`): every one of
+    its calls would fail, which is only a warning, and the correction would go on without the judge."""
+    if speaker_judge != "audio":
+        return
+    from ...routing.capabilities import media_login_command, media_login_refusal
+
+    try:
+        endpoints = _hearing_endpoints(difficulty)
+    except Exception:  # noqa: BLE001 - as `audio_route_usable`
+        return
+    command = media_login_command(endpoints)
+    if command:
+        raise media_login_refusal("说话人裁判要听音频（--diarize judge-audio）", command,
+                                  "改用 `--diarize judge-text`（单独跑纠错模块时是 `--speaker-judge text`），裁判只读文字")
+
+
+def judges_well_by_ear(difficulty: str) -> bool:
+    """Whether every model that may answer the hearing judge is one measured to gain from hearing (the
+    catalog's `speaker_judge_audio`; owner 2026-12-21): the run is then not told that it is no better."""
+    from ...routing.model_routes import runtime_fact_for
+
+    try:
+        facts = [runtime_fact_for(endpoint) for endpoint in _hearing_endpoints(difficulty)]
+    except Exception:  # noqa: BLE001 - as above; the note stays
+        return False
+    return bool(facts) and all(fact is not None and fact.speaker_judge_audio for fact in facts)
+
+
+#: What a judge that hears is told, unless `judges_well_by_ear` (owner 2026-11-15; the readings in
+#: docs/ledgers/llm_design_notes.md「说话人裁判默认纯文本的决策记录」).
 AUDIO_JUDGE_NOTE = "带音频的说话人裁判（--diarize judge-audio）不一定比纯文本好，有时更差；一般用默认的 judge-text 就够"
 
 
 def judge_media(request: Any, warn: Any) -> str:
     """`audio` when the request asks for it and a model can hear it, else `text` (with a warning). Hearing is said
-    to be no better than reading (owner 2026-11-15: the text judge is the default)."""
+    to be no better than reading (owner 2026-11-15: the text judge is the default), except to a model it does help."""
     if request.speaker_judge != "audio":
         return "text"
     if audio_route_usable(request.profile.difficulty):
-        warn(AUDIO_JUDGE_NOTE)
+        if not judges_well_by_ear(request.profile.difficulty):
+            warn(AUDIO_JUDGE_NOTE)
         return "audio"
     warn("说话人裁判要带音频（--diarize judge-audio），但能听音频的那组模型里没有可用的：这次按纯文本判")
     return "text"
@@ -130,7 +164,8 @@ def judge_task(request: Any, correction_windows: Sequence[SubtitleWindow], conte
         parallel=request.parallel_windows, warn=warn, limits=_limits(media, request.profile.difficulty),
         counter=counter, shape=shape, side_tracks=side,
         source_language=source_language(request.stable_json) if side is not None and side.media_heard else None,
-        length_scale=correction_windows[0].length_scale if correction_windows else None, merge_step=merge_step)
+        length_scale=correction_windows[0].length_scale if correction_windows else None,
+        filler_tier=correction_windows[0].filler_tier if correction_windows else None, merge_step=merge_step)
     judged = sidecar.read_judgments(request.stable_json, warn=warn)
     shaped = sidecar.read_acts(request.stable_json, shape=shape, warn=warn) if shape else None
     append_task_artifact(artifact_dir, kind="speaker_judge_report", task_id=task_id, payload={
@@ -200,7 +235,8 @@ def preview_task(request: Any, correction_windows: Sequence[SubtitleWindow], *, 
     for index, window in enumerate(windows):
         # each window with no earlier verdicts, the person table only the candidates, numbered where it stands
         built = unit_prompt(rows, window, inputs, tracks=tracks, carried=(), heard=request.speaker_judge == "audio",
-                            shape=shape is not None, correct_only=request.profile.correct_only, segment=index + 1,
+                            shape=shape is not None, correct_only=request.profile.correct_only,
+                            filler_tier=correction_windows[0].filler_tier, segment=index + 1,
                             side=side if side is not None and side.media_heard else None)
         system, user, layout = built.system, built.user, built.layout
         tokens += counter.count_text(system) + counter.count_text(user)

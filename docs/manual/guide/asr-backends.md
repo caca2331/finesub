@@ -56,7 +56,7 @@ MAI2 支持三条线路，配哪条走哪条（优先级：Vercel → OpenRouter
 # 线路 1：Vercel AI Gateway（绑卡后每月送 5 美元免费额度；2026-12-31 优惠期内约够转 50 小时，2027 年起约 14 小时）
 FINESUB_KEY_VERCEL_STT=vck_...
 
-# 线路 2：OpenRouter（https://openrouter.ai/keys）
+# 线路 2：OpenRouter（https://openrouter.ai/keys；单次请求大小有限，长音频按 50 分钟一段转，另两条线路约 2 小时一段）
 FINESUB_KEY_OPENROUTER_STT=sk-or-...
 
 # 线路 3：自己的 Azure Speech 资源
@@ -65,6 +65,8 @@ FINESUB_KEY_AZURE_SPEECH=...
 ```
 
 > **Vercel 免费额度与防扣费**（按 2026-12 Vercel 说明整理，以当前计费说明为准）：Vercel AI Gateway 是**先充值后用**的——**不买 Credits 就不会从卡上扣，额度不够时请求通常会直接被拒（HTTP 402）**。注册 [Vercel](https://vercel.com)（免费 Hobby 套餐即可）并给默认团队绑定付款方式后，在左栏 **AI Gateway → API Keys** 创建 Key，每月自动赠送 5 美元额度；**不要点击购买 Credits，也别开启 Auto-reload**（一旦主动充值或自动扣购，每月免费赠额即失效）。
+>
+> **经 Vercel 转写时，被微软当成脏话的字会变成星号**，正常的词也会误伤（如人名「ピエロ」变成`ピ**`），Vercel 目前没有开关。FineSub 会自动把星号前后的一小段音频经 Vercel 发给 Fish Audio 补字（用同一把 Key，2026-12 标价 0），多数能补回，补不准的留着星号并提示几处；不想发就加 `--asr-repair off`（补漏转也一起关掉）。想要完整原文，改走 OpenRouter 或 Azure。
 
 ### 阿里云 Qwen-Audio 3.1（`qwen-asr`）
 

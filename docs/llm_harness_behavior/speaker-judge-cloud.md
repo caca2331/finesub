@@ -47,7 +47,7 @@
   2. 重叠（`overlap`）：合并前成品行（`talk_spans`）同时说话超较短轨 `relink.MERGE_OVERLAP`；
   3. 争议（`disputed`）：组间存在异票 > 同票轨对。
   - 未切转写轨用标签声纹，新开轨与被切轨按合并前成品整行算 `voices.piece`（不足 `relink.MIN_LABEL` 跳过声纹闸门）。每组留合并前说话最长轨（等长取小号）。
-- **成品显示的名字（`Merged.names` → `Judgments.names` → `product.Product.track_labels`）**：合并后的每一组，组内各轨认作的候选合起来只有一个时，名字记在该组留下的轨上；认过两个候选（含历史混人轨）的组不带名字，连轨不提供名字。`track_labels` 按出场先后（成品轨在前，只在声学侧出现的轨在后）把内部轨号重编成 `s1`、`s2`…，带名字的写 `s1-名字`（名字经 `labels.cell_name` 转义，形如 `s<数字>` 或 `s<数字>-…` 的名字转成全角免得与轨号混淆）；只用于给人看的产物（`-annotated.csv` 的 `spk` 列、`--speaker-tracks` 的文件名与 ASS 样式），prompt、sidecar 与 `-diar-rows.json` 仍用内部轨号。准确度读数与决定见 [`../ledgers/llm_design_notes.md`「云端任务说话人裁判带人物表的决策记录」](../ledgers/llm_design_notes.md#云端任务说话人裁判带人物表的决策记录2026-11-25)。
+- **成品显示的名字（`Merged.names` → `Judgments.names` → `product.Product.track_labels`）**：合并后的每一组，组内各轨认作的候选合起来只有一个时，名字记在该组留下的轨上；认过两个候选（含历史混人轨）的组不带名字，连轨不提供名字。`track_labels` 按出场先后（成品轨在前，其中小轨——主说话人的行不到 20 秒且不到 5%，`subtitles.speaker_styles.is_small`——排在其余成品轨之后；只在声学侧出现的轨最后）把内部轨号重编成 `s1`、`s2`…，带名字的写 `s1-名字`（名字经 `labels.cell_name` 转义，形如 `s<数字>` 或 `s<数字>-…` 的名字转成全角免得与轨号混淆）；只用于给人看的产物（`-annotated.csv` 的 `spk` 列、`--speaker-tracks` 的文件名与 ASS 样式；字幕文件另把小轨变灰、没名字的并进 `其他N`，见 `speaker_styles`），prompt、sidecar 与 `-diar-rows.json` 仍用内部轨号。准确度读数与决定见 [`../ledgers/llm_design_notes.md`「云端任务说话人裁判带人物表的决策记录」](../ledgers/llm_design_notes.md#云端任务说话人裁判带人物表的决策记录2026-11-25)。
 - **`-joint-voices.json` 懒算与降级（`voices.ensure`）**：云端裁判首次需要时 CPU 算声纹并按 `voices.identity`（`rows_hash` + `line_speaker` 摘要）落盘复用、登记任务记录（防换硬件翻转门槛附近轨对）。无音频/模型不可用/计算出错仍落盘含重叠与 `unavailable` 并告警一次——无相似度提示、合并不走声纹闸门（仍走重叠闸门），裁判照跑。`speaker_judge_report` 记 `merged` 与 `merge_refused`。
 
 ---

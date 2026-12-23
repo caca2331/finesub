@@ -220,23 +220,30 @@ markdown 编辑只是一种录入方式。结构化人工编辑走 `python -m fi
   静默的样子和「这套风格没起作用」一模一样。
 - **出厂默认风格**（owner 2026-10-31，`style.FACTORY_STYLE_NAME`）：软件自带的一套，以 style 条目的 prompt 投影写成模板
   `prompt_templates/style_factory_default_v1.md`，不进库、`--style` 点不了。纠错与校对 prompt 里原先散着的口味要求（语感、
-  不加注、语气词、意译尺度、语序、口语译法、圈内借词）挪进了它，通用规则只留机制。选择定下来、却没有用户的风格时
+  不加注、语气词、意译尺度、语序、口语译法、圈内借词）挪进了它，通用规则只留机制；其中整行语气词的去留后来改成了档位（下面「语气词档位」），出厂默认不再有约定 `[语气词]` 一行。选择定下来、却没有用户的风格时
   （`--style ""`、`--style-mode none`、auto 选「无」、零套库、efficiency），`render_style_block` 注入它；选择还没定（fast 窗口
   要自己选、dry-run 预览这种选择）时不注入任何风格块，pass 3 用窗口实际选中的那套（`CorrectionRun.picked_style_block`）。agentic 窗口选风格与译文是同一次交付，所以目录里没有 `default_style`（「无」是合法答案）时，选择提示末尾附出厂默认全文，写成「`selected` 填空字符串时按下面这套」（`fragment_style_no_match_factory_v1.md`；没有 `default_style` 时，选了候选外的名字的报错也说可以填空字符串）；之后的半窗由 `_pin_style_pick` 钉住。
   用户的风格在时它不注入：拷贝，不叠层。
   - 模板只有约定、正例、反例三节：没有标题与档案（会话靠 `<style name="出厂默认">` 认它，档案写的是维护者看的说明，抄进用户的风格又会让 auto 按它选歪），`knowledge new style` 把这三节抄进新条目。
   - `--style A,B` 时两套里一字不差的行只渲染一次（`_dedupe_stacked_lines`），改过的行照常各自渲染。去掉的若是约定，乙组里同标记的例子仍显示在乙组名下，它演示的约定只出现在甲组名下。
-  - **已有风格的迁移**（`knowledge adopt-base-style`，`node/base_style.py`）：一次性 LLM 任务，一套风格一次调用，把出厂默认里
-    这套风格没说到、又不冲突的约定加成同一条目的新一版。外层模板 `kb_base_style_v1.md` 自成一份、不套 `kb_repair_v1.md`：
-    repair 的收录标准、writing 规则与完整提案语法都与「把通用的话抄进条目」相反。写库前在提案层（`translate` 之前）过筛：
-    只收 `append_lines`、条目按句柄或 key 都要解析到这一套、小节只能是约定 / 正例 / 反例，逐行再查标记是出厂默认那一节里的、例子的约定在同一批里（否则引擎按孤例整批回滚）。回答里另有 `<skipped>` 块，逐行写
-    没加的出厂默认行与原因（`SKIP_REASONS`：同标记、已说过、相反、部分相反——只有附带的半句与用户约定相反时只加其余部分、拿不准、约定没加、放不下），CLI 打印。
-  - **待迁移名单**是 `meta` 表的 `factory_style_pending` 键（`local_id` 的 JSON 列表），**不升 schema**：升了的话，worktree 里一次
-    只读打开就会把主仓的库升上去，`dev` 代码与退回旧版的用户都打不开它；旧代码不认识这个键，照常打开。新代码打开库时键还
-    不存在，就在一个 IMMEDIATE 事务里把活着的 style 记进去（`seed_pending`，在自动导入之后；空库记空，并发的首次打开只写一次）。
-    `--apply` 之后划掉那一套（一行没加也划），回滚、回答缺 `<knowledge_proposals>` 或 `<skipped>` 块、有提案被拒收时不划；`new` 建的不在名单上。纠错读到名单上的风格时告警一次
-    （`knowledge-style-not-migrated`，`style.load_style_entries` 里）。记不上、不告警的三种情形写在这里、不另处理：迁移那一版被
-    `knowledge revert` 退掉之后；风格从 share 拉进来；新代码第一次打开时它还不在库里。
+  - **已有风格的迁移**（`knowledge migrate-style`，`node/style_migrations/`）：规则在风格的自由文本、出厂默认与档位之间挪动时，
+    以前写的风格要跟着改一次。每次挪动是 `MIGRATIONS` 里的一项（`StyleMigration`：谁在等、prompt、回答能写什么、告警），
+    待迁移名单、告警、一套风格一次的 LLM 调用、落库与 CLI 都共用（`core.py`）；加一项是一个模块、一份模板与 `MIGRATIONS` 里一行。
+    现有两项，按这个次序走：
+    - **补进出厂默认**（`base_style.py`）：把出厂默认里这套风格没说到、又不冲突的约定加成同一条目的新一版。外层模板
+      `kb_base_style_v1.md` 自成一份、不套 `kb_repair_v1.md`：repair 的收录标准、writing 规则与完整提案语法都与「把通用的话抄进条目」
+      相反。写库前在提案层（`translate` 之前）过筛：只收 `append_lines`、条目按句柄或 key 都要解析到这一套、小节只能是
+      约定 / 正例 / 反例，逐行再查标记是出厂默认那一节里的、例子的约定在同一批里（否则引擎按孤例整批回滚）。回答里另有
+      `<skipped>` 块，逐行写没加的出厂默认行与原因（`SKIP_REASONS`：同标记、已说过、相反、部分相反——只有附带的半句与用户约定相反时
+      只加其余部分、拿不准、约定没加、放不下），CLI 打印。
+    - **语气词改成档位**（`filler_tier.py`）：见下面「语气词档位」。
+  - **待迁移名单**每项一个 `meta` 键（`local_id` 的 JSON 列表：`factory_style_pending`、`filler_line_pending`），**不升 schema**：
+    升了的话，worktree 里一次只读打开就会把主仓的库升上去，`dev` 代码与退回旧版的用户都打不开它；旧代码不认识这个键，照常打开。
+    新代码打开库时键还不存在，就在一个 IMMEDIATE 事务里把等着的 style 记进去（`record_all`，在自动导入之后；空库记空，并发的首次
+    打开只写一次）。`--apply` 之后划掉那一套（一行没改也划），回滚、回答读不了、有提案被拒收时不划；`new` 建的不在名单上。纠错读到
+    名单上、又确实有东西要改（`applies`）的风格时每项告警一次（`style.load_style_entries` 里）。记不上、不告警的三种情形写在这里、
+    不另处理：迁移那一版被 `knowledge revert` 退掉之后；风格从 share 拉进来；新代码第一次打开时它还不在库里。这几种用
+    `migrate-style --subject` 点名：名单上没有它时，把用得上的几项都走一遍。
 - **收录**：`refined_aligned` 的知识更新任务把选中的 style 条目**钉进**每一块的
   `<kb_entries>`（不参与打分排序，它是任务的目标），prompt 的「翻译风格条目」一节讲成类
   做法、标记配对、上限与组合、以及「只动本次注入的那条 entry 的行」。
@@ -262,14 +269,29 @@ markdown 编辑只是一种录入方式。结构化人工编辑走 `python -m fi
     标记说明告诉写风格的模型「要长句、短句写这一行，不写成约定」。任务后的知识更新（带 `--refined-srt`，与 `reference_ingest`）
     不主动加、改、删 `[字幕长度]`：refined 模板第 7 条只照用户在 `<task_summary>` 里的明确要求办：点名一档写那一档，要更长、更短在现有档位上
     挪一档（没有这一行按标准算，到头不动），要取消就删；精修稿看着更长或更短不算要求（2026-11-05 定向冷读后补的换档与删除）。
-    **代码也拦**（`length_tier.tier_line_gate`，经 `apply_model_proposals(line_gate=)` 挂在逐行翻译上）：`run_knowledge_update`
+    **代码也拦**（`style_tiers.tier_line_gate`，经 `apply_model_proposals(line_gate=)` 挂在逐行翻译上）：`run_knowledge_update`
     的 `user_summary` 为假（用户没给 `--task-summary`：任务用的是默认摘要，或 `reference_ingest` 自己写的摘要）时，新增、改写、
     删除、挪动 style 的 `[字幕长度]` 行的提案都跳过（`TIER_HELD`），它们不算可改正的拒收（`_is_rejection`），不触发提案回喂轮；
     为真时由模型判断那段话算不算要求，代码只拦挪动与写到档案节以外（`TIER_PROFILE_ONLY`，回喂给模型改）。回喂轮自己的落库也带
     同一个 gate。`ingest`、`repair` 与人改不带它。
     早先按实测学档位的那条路（精修与这次交付每行长度的比较给模型，由它决定写哪档）已删：一份精修稿的统计噪声大（换了精修者、
     双语稿、夹注释行都会让它偏），而档位改的是这套风格以后每个任务的合并上限。
-  - `knowledge new style` 不抄档案节，新风格没有档位；`adopt-base-style` 只收出厂默认自己的标记，也写不进档位。
+  - `knowledge new style` 不抄档案节，新风格没有档位；补进出厂默认的迁移只收出厂默认自己的标记，也写不进档位。
+- **语气词档位**（owner 2026-12-18）：「档案」节的非 core 标记 `[语气词]`，行体只能是 `保留` / `标准` / `精简`（`filler_tier.TIERS`，
+  测试钉成与 preset 的 `values` 一样），定翻译任务整行的垫词、附和、感叹删多少；三档的 prompt 文字在
+  `prompt_templates/filler_tiers_v1.toml`，填进 pass 1 与单 pass 的 drop 判据、pass 2 的 discard 规则（行为与选择见
+  [`llm_harness_behavior/window-io-and-thresholds.md`「语气词档位」](llm_harness_behavior/window-io-and-thresholds.md#语气词档位)）。
+  读法、叠用、fast 窗口、dry-run、谁改与代码闸门都与上面的字幕长度档位共用一套（`style_tiers.TierLine`：`first_style_tier`、
+  `tier_line_gate`，告警码前缀 `style-filler-tier`）。差别一处：约定节里也可以有 `[语气词]`——这套风格对句中垫词的写法，是模型读的
+  自由文本，不是档位（`TierLine.profile_only=False`）：`profile_fields` 只读档案节那一行，闸门只拦档案节里的增改删与挪动。
+  - **已有风格的迁移**（`node/style_migrations/filler_tier.py`）：档位之前出厂默认约定节有一行 `[语气词]`，`knowledge new style` 与
+    补进出厂默认的迁移把它抄进了用户的风格；留着它就和档位重复、相冲。与旧出厂那行逐字一致的，新代码第一次打开库时直接删
+    （`apply_proposals` 的 remove，每套风格一个新版本，`knowledge revert` 可撤）；改写过的原样留、进待迁移名单，用到时告警
+    （`knowledge-style-filler-line`），冲突处由 prompt 的风格冲突条款判给档位。`migrate-style` 用一次 LLM 调用把那一行拆开：对整行的
+    要求写成档案节的档位，档位说不了的（句中的垫词、怎么译、档位之内的例外）留在约定里；和旧出厂那行说法相同的部分不算用户的要求。
+    回答是四个字段（`tier`、`line`、`remove_examples`、`reason`），改动由代码生成，所以写不到别的行；档案节没有档位、回答也没定、又要删掉整行约定的不收（用户的要求会无声丢掉）；约定删空时同标记的例子一起删
+    （否则引擎按孤例整批回滚）；档案节已有档位的不改。哪套风格的 `rendered/` 文件还有没收割的编辑时，先不记名单、不删行，收割完马上补（先删的话，收割会把旧行当成用户的编辑加回来）；`migrate-style --apply` 同理先收割，收不进去就不跑。从 worktree 打开共享库不记名单、不删行（`worktree_blocks_knowledge_write`），
+    留给主 checkout 下次打开。
 - **背景媒体台词**（owner 2026-11-10）：「档案」节的非 core 标记 `[背景媒体台词]`，行体只能是 `显示` / `不显示`（preset 的 `values`），`model_hidden`，知识更新对它的增改删一律跳过（`hidden_label_gate`，同 `[任务]`）。用了旁轨的任务里，`不显示` 让模型标成 `media` 的行（作品自己的台词）不进成品字幕；不写等于 `显示`。读法是 `side_tracks.tracks.media_lines_hidden`：按写成品时库的现状读（这是渲染的选择、不是模型的输入），叠用取点名顺序里第一套写了的，几套不同（`style-media-lines-stacked`）或值不在表里（`style-media-lines-unknown`）告警。何时生效、成品怎么过滤见 [`llm_harness_behavior/side-tracks.md`「旁轨格式、预算与 media 行」](llm_harness_behavior/side-tracks.md#旁轨格式预算与-media-行)；用户向说明在 [`manual/guide/knowledge.md`「背景媒体台词」](manual/guide/knowledge.md#风格条目--style记住一套翻译习惯)。
 - **上限**在 preset 的节上（`max_lines` / `max_body_chars`）：apply 引擎在每条写路径上校验
   （模型提案与人改 `rendered/` 走同一处），节说明里渲染给模型看。三节各 **20 行 × 200 字
@@ -429,7 +451,7 @@ locked`），且是唯一可能在 revision 已提交之后失败的写。建表
 **整批校验不过时的拒收**（owner 2026-11-09）：翻译层把提案译成写库操作时已经逐条拒收一部分（条目不存在、
 本节已有同名标记等）；剩下的操作叠到库上之后，引擎再查一遍整批的一致性（`apply.validate_overlay`）。知识更新
 （主轮与提案回喂轮）在这一步**只拒收出问题的操作**，原因写成 `整批校验：<问题原文>`，其余照常提交；被拒收的照
-「提案回喂」进修复轮。其余调用方——`knowledge edit`、维护会话、`adopt-base-style` 迁移、`knowledge verify` 与共享
+「提案回喂」进修复轮。其余调用方——`knowledge edit`、维护会话、`migrate-style` 的风格迁移、`knowledge verify` 与共享
 冲突的修复——仍整批回滚：迁移依赖它（例子的约定要和例子在同一批里），人点名的一批改动半提交会让人意外
 （`apply_envelope(invalid_ops="rollback"|"reject")`，默认回滚）。[中文定名的核查](#中文定名的核查)的修正也传 `reject`：它一个修订只有一个操作，
 两种写法都不写库，`reject` 只用来分开「新定名被拒」（终态）和「撞上并发写入」（下次再核）。
@@ -1167,7 +1189,7 @@ CodeBuddy（`WebSearch`）、agy（单独的 native 项目，`search_web` 与 `r
 | **确定式形状转换 Phase B** | 迁移后一次 | `knowledge phase-b` | 默认打印 plan，`--execute` 才动 | 一个 revision + `write_report` 的 plan 报告 |
 | **整理候选的 LLM 判定** | phase-b 后 / scan 有候选 | `knowledge repair` | 三档：渲染 → `--execute` → `--apply` | 提案走 `apply_model_proposals`；裁定进候选台账（`candidate_decisions`） |
 | **材料吸收** | 用户给一份材料 | `knowledge ingest` | 同上 | 同上（无候选台账） |
-| **已有风格叠加出厂默认** | 新代码第一次打开库时记下的风格；用到时告警 | `knowledge adopt-base-style` | 三档：渲染 → `--execute` → `--apply` | 同一条目的新一版；`meta` 的待迁移名单划掉这一套（见「style 类别」的出厂默认风格） |
+| **已有风格的迁移**（补进出厂默认、语气词改成档位） | 新代码第一次打开库时记下的风格；用到时告警 | `knowledge migrate-style` | 三档：渲染 → `--execute` → `--apply` | 同一条目的新一版；`meta` 的待迁移名单划掉这一套（见「style 类别」的「已有风格的迁移」） |
 | **缺证 claim 校验** | 需要外部印证时 | `knowledge verify` | 三档：渲染 → `--execute` → `--apply` | 术语行一次会话：`payload.zh` 上的证据与修正（harness 修订，见[中文定名的核查](#中文定名的核查)）；事实句另一次：`evidence` 行（confirmed 必须带 URL） |
 | **候选人工裁定** | 人读 `pending_human` 队列 | `knowledge candidates` | 直接写 | 候选台账 |
 | **认可模型改过的人改行** | 人看到人改版注记、接受现值 | `knowledge ack <条目> [行号]` | 直接写 | `line_acks` 表（见「人改版注记」） |

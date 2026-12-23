@@ -1426,6 +1426,39 @@ def test_pass_3_replays_one_window_from_the_runs_dump(tmp_path, monkeypatch) -> 
     assert json.loads((tmp_path / "live" / "reply-01.json").read_text(encoding="utf-8"))["changes"] == []
 
 
+def test_pass_3_replays_a_marked_window_with_its_marks_and_merge_rules(tmp_path, monkeypatch) -> None:
+    from finesub.llm.client import LLMCallResult
+    from finesub.llm.routing.profiles import resolve_profile
+    from finesub.llm.stages.proofread import marks
+    from finesub.llm.stages.proofread import run as proofread_run
+    from finesub.llm.stages.proofread.prompt import Line, Window
+    from tools.session_replay.registry import get_session
+    from tools.session_replay.sessions import three_pass
+
+    run = tmp_path / "clip"
+    (run / "clip.llm-artifacts").mkdir(parents=True)
+    (run / "clip-stable.json").write_text('{"segments": []}', encoding="utf-8")
+    rules = marks.merge_rules(["", marks.MERGE], [(0, 1), (1, 2)], marks.Limits(7, 36))
+    proofread_run._dump_inputs(run / "clip.llm-artifacts", [Line(1.0, "a", "a", "从外地来的"),
+                                                            Line(1.0, "b", "b", "观众", mark=marks.MERGE)],
+                               [Window("0001", (0, 1))], proofread_run.ProofreadInputs("clip", None, "（风格）"),
+                               {"0001": rules}, profile=resolve_profile("text", "none", "quality"), task_id="t")
+    asked = {}
+
+    class Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def complete(self, role, messages, **kwargs):
+            asked.update(kwargs["validator_spec"]["params"], user=messages[1]["content"])
+            return LLMCallResult(content="<proofread>\n1,2|7|=|从外地来的观众|切开了\n</proofread>", role=role, model="fake",
+                                 fallback_used=False, raw_response={})
+
+    monkeypatch.setattr(three_pass, "RoleClient", Client)
+    live = get_session("proofread").run(run=run, chunk_id="0001", out_dir=tmp_path / "live", n=1, max_attempts=1)
+    assert len(live.successes) == 1 and asked["rules"] == rules.to_params() and "2|可并|" in asked["user"]
+
+
 def _single_judged_run(tmp_path: Path, *, continuity: str = "parallel", proofread: bool = False,
                        correct_only: bool = False):
     """A single-judged task's run dir (`correction_mode.SINGLE_JUDGED`), its first window's exchange composed by

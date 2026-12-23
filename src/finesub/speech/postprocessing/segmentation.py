@@ -1093,6 +1093,12 @@ def _ensure_minimum_word(segment: Dict[str, object]) -> Dict[str, object]:
     its whole text as one explicitly synthetic word spanning the segment so
     downstream word-based code preserves it without pretending to have a real
     alignment.
+
+    A zero- or negative-length segment gets its word too, as a point at its
+    start: a segment left without words makes ``score_stream`` give up, and
+    the DP is global, so the whole clip would then go out unsplit. A segment
+    that stays a line of its own gets its length from the stage's timeline
+    contract; one the DP joins to a neighbour keeps the point word zero-length.
     """
 
     if segment.get("words"):
@@ -1100,14 +1106,14 @@ def _ensure_minimum_word(segment: Dict[str, object]) -> Dict[str, object]:
     text = str(segment.get("text") or "").strip()
     start = coerce_optional_float(segment.get("start"))
     end = coerce_optional_float(segment.get("end"))
-    if not text or start is None or end is None or end <= start:
+    if not text or start is None or end is None:
         return segment
     normalized = dict(segment)
     normalized["words"] = [
         {
             "word": text,
             "start": start,
-            "end": end,
+            "end": max(start, end),
             SYNTHETIC_WORD_KEY: True,
         }
     ]

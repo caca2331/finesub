@@ -59,6 +59,12 @@ def media_tokens_per_second(
     return rate
 
 
+def audio_seconds_cap(profile: TranslationProfile, limits: ModelLimits = DEFAULT_LIMITS) -> int:
+    """The longest clip a correction call takes (`ModelLimits.max_audio_seconds`; a video's sound counts); 0: any."""
+
+    return limits.max_audio_seconds if profile.correction_use_audio or profile.correction_use_video else 0
+
+
 SENTENCE_END_RE = re.compile(r"[。！？!?\.…]+[」』）)\]】》”\"']*$")
 
 
@@ -123,6 +129,11 @@ class SubtitleWindow:
     # in afterwards (`correction_translation`, `prompt_artifacts`) and carried by every window derived from
     # them; a path that never wrote it fails when it renders or validates, never silently at 1.0.
     length_scale: float | None = None
+    # The task's filler tier (`filler_tier`), which whole lines of filler and backchannel the drop rules drop.
+    # Written in and carried on as the length ratio is; None renders `保留` (the rules before tiers), which a
+    # correct-only task's fixed rules and efficiency's `basicA` ignore anyway. Not hashed into the window's input:
+    # it only rewords the instructions, and a task keeps one tier from start to resume.
+    filler_tier: str | None = None
     # The task's side tracks (`side_tracks`), whole: the window is shown the items its clip range overlaps
     # (`render_window_side_tracks`). Unlike the length ratio they change the geometry -- their tokens weigh 1/3
     # against the quality cap -- so the planner takes them and every window it builds or derives carries them.
@@ -864,7 +875,10 @@ def _estimate_window_count(
         - pad_media_tokens
     )
     k_in = math.ceil(total_mass / max(1.0, input_capacity))
-    return max(1, k_out, k_in)
+    k_audio = 1
+    if cap := audio_seconds_cap(profile, limits):
+        k_audio = math.ceil(total_span / max(1.0, cap - overlap_window_seconds - 2 * CLIP_PAD_SECONDS))
+    return max(1, k_out, k_in, k_audio)
 
 
 def _place_cuts(
@@ -967,6 +981,9 @@ def _build_windows(
         )
         try:
             validate_correction_budget(budget, limits=planning_limits)
+            audio_cap = audio_seconds_cap(profile, limits)
+            if audio_cap and clip_end - clip_start > audio_cap:
+                raise TokenBudgetError(f"Window clip is {clip_end - clip_start:.0f} s, over the {audio_cap} s of audio a call holds")
             if max_window_subtitle_tokens > 0 and (
                 budget.guard_tokens > max_window_subtitle_tokens
             ):
@@ -1202,6 +1219,7 @@ def split_window_in_half(
             preceding_segments=preceding,
             grouped=window.grouped,
             length_scale=window.length_scale,
+            filler_tier=window.filler_tier,
             side_tracks=window.side_tracks,
             speakers=window.speakers,
         )

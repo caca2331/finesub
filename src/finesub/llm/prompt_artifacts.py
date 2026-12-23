@@ -31,6 +31,7 @@ from .knowledge.base import (
     index_texts_present,
     load_index_texts,
 )
+from .filler_tier import TaskFillerTier
 from .length_tier import TaskLengthScale
 from .prompt_variants import correct_only_name, resolve_variant
 from .routing.profiles import DEFAULT_PROFILE, TranslationProfile
@@ -79,6 +80,9 @@ def build_prompt_artifacts(
     #: The task's length ratio as the dry run resolves it (`length_tier.task_length_scale`): written into the
     #: windows it plans, and stated with its source in the artifacts.
     length_scale: TaskLengthScale,
+    #: The task's filler tier as the dry run resolves it (`filler_tier.task_filler_tier`), the same way; None for
+    #: a correct-only task, whose rules are fixed.
+    filler_tier: TaskFillerTier | None = None,
     audio_path: str | Path | None = None,
     video_path: str | Path | None = None,
     audio_label: str = "",
@@ -138,7 +142,8 @@ def build_prompt_artifacts(
     # The run gives the preparation task the media tracks over the whole stretch when it is one chunk.
     stretches = list(side_track_stretches(segments, windows).values()) if side_tracks is not None else []
     research_tracks = research_side_tracks(side_tracks, stretches[0][0], stretches[-1][1]) if stretches else ""
-    windows = [replace(window, length_scale=length_scale.value) for window in windows]
+    windows = [replace(window, length_scale=length_scale.value,
+                       filler_tier=filler_tier.value if filler_tier is not None else None) for window in windows]
     if grouped:
         from .stages.three_pass import preview_windows
 
@@ -282,6 +287,7 @@ def build_prompt_artifacts(
         },
         "research_search_query_limit": research_query_limit,
         "length_scale": length_scale.to_metadata(),
+        "filler_tier": filler_tier.to_metadata() if filler_tier is not None else None,
         "correction_windows": [window_to_metadata(window) for window in windows],
         "research_messages": research_messages,
         "correction_messages": correction_messages,

@@ -38,7 +38,7 @@ def test_uniform_fallback_advances_through_the_group(monkeypatch) -> None:
 
     def fake_chat_complete(messages, *, model, **kwargs):
         calls.append(model)
-        if len(calls) < 4:
+        if len(calls) < 5:
             raise RuntimeError("HTTP 429 RESOURCE_EXHAUSTED")
         return {"choices": [{"message": {"content": "ok"}}], "usage": {}}
 
@@ -57,6 +57,7 @@ def test_uniform_fallback_advances_through_the_group(monkeypatch) -> None:
         "gemini/gemini-3.6-flash",
         "gemini/gemini-3.8-flash",
         "gemini/gemini-4-hydrogen",
+        "gemini/gemini-4-helium",
         "gemini/gemini-3.8-flash",
     ]
     assert result.target_id == "gemini-paid-3_8-flash"
@@ -67,7 +68,7 @@ def test_uniform_fallback_advances_through_the_group(monkeypatch) -> None:
     assert result.route_decision["advisory_digest"] == routes.advisory_digest
     assert [
         row.get("outcome") for row in result.route_decision["candidates"]
-    ] == ["failed", "failed", "failed", "success"]
+    ] == ["failed", "failed", "failed", "failed", "success"]
 
 
 def test_target_aware_prompt_estimate_skips_small_context_candidate(
@@ -229,7 +230,7 @@ def test_packaged_plan_exposes_group_identity_and_fact_snapshot() -> None:
     assert trace["model_group_id"] == "research-default"
     assert [item["group_id"] for item in trace["effective_chain"]] == [
         "research-default"
-    ] * 4
+    ] * 5
     assert trace["effective_chain"][0]["fact"]["fact_id"] == "gemini-free-3_6-flash"
 
 
@@ -243,12 +244,12 @@ def test_all_prefiltered_candidates_are_explained(monkeypatch) -> None:
         client.complete(LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}])
 
     trace = raised.value._harness_route_decision
-    assert len(trace["candidates"]) == 4
+    assert len(trace["candidates"]) == 5
     assert all(row["decision"] == "skipped" for row in trace["candidates"])
     assert all(row["reason"] == "provider_disabled" for row in trace["candidates"])
     # `reason x count`, not `reason=count`: "input_limit=2" in a real run was
     # read as "the input limit is 2" rather than "2 candidates hit it".
-    assert "provider_disabledx4" in str(raised.value)
+    assert "provider_disabledx5" in str(raised.value)
     # No agent was refused, so no refusal suffix.
     assert "agent CLIs refused" not in str(raised.value)
 
@@ -466,6 +467,7 @@ def test_a_plan_is_the_bound_group_gated_by_the_policy() -> None:
     )
     agent_only = [
         "local-agy-sonnet-5_5",
+        "local-agy-gemini-helium",
         "local-agy-gemini-4-hydrogen",
         "local-agy-gemini-4-neon",
     ]
@@ -1516,7 +1518,7 @@ def test_local_agent_fallback_applies_the_selected_models_thinking_map(
         LLMRole.GENERAL_CAPABLE, [{"role": "user", "content": "hi"}]
     )
 
-    assert result.target_id == "local-codex-gpt-6_2-sol"
+    assert result.target_id == "local-codex-gpt-6_2-sol" and result.capability.name == "HIGH"
     assert drivers["gpt-6-luna"].calls[0][1]["reasoning_effort"] == "xhigh"
     assert drivers["gpt-6.2-sol"].calls[0][1]["reasoning_effort"] == "high"
     assert result.thinking_level == "high"
@@ -1648,7 +1650,7 @@ def test_a_media_call_skips_the_text_only_agent_for_the_one_agy_fronts(
     )
 
     assert result.backend == "local_agent"
-    assert result.target_id == "local-agy-gemini-4-hydrogen"
+    assert result.target_id == "local-agy-gemini-helium"
     assert len(driver.calls) == 1
     assert result.route_decision["candidates"][0]["group_id"] == "agy-only-capable"
 

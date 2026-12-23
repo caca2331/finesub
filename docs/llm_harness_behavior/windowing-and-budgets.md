@@ -24,6 +24,8 @@
 - **预期输出估算**：`src/finesub/llm/routing/profiles.py::expected_output_tokens` 按 `output_scale * output_coefficient * csv_tokens` 计算（替代旧启发式）。常规窗口要求估算 `<= window_output_budget(limits, fast=False)`（由 `WINDOW_OUTPUT_FILL_RATIO` 与 `WINDOW_OUTPUT_SLACK_TOKENS` 算出）；快速模式收紧为 `window_output_budget(limits, fast=True)`（`FAST_OUTPUT_FILL_RATIO` 与 `FAST_OUTPUT_SLACK_TOKENS`）。真实 API 请求仍发 `output_limit`（`src/finesub/llm/token_budget.py::requested_output_limit`）。
 - **媒体 token 速率**：`src/finesub/llm/chunking.py::media_tokens_per_second` 按剪辑时长（含 padding）计——音频取 `ModelLimits.audio_tokens_per_second`，`media=video` 叠加 `video_tokens_per_second`（`VIDEO_TOKENS_PER_FRAME_LOW` 或 `VIDEO_TOKENS_PER_FRAME_HIGH` × `VIDEO_SAMPLE_FPS`；若该格存在仅支持高分视频的候选如 agy，则 `video_high_resolution=True`）。
 
+- **一次调用装得下的音频（`ModelLimits.max_audio_seconds`）**：有的模型按秒数而不是 token 限制音频（现在只有 Codex 的 GPT-6.3 Astra，catalog 的 `max_audio_seconds`）。取绑定组里写了它的成员的最小值，没人写就不限；带音频或视频的窗，剪辑（含 padding）超过它就多分一窗，快速模式放不下就回到多窗，续跑复用旧计划时超过它的窗发车前预拆；带音频的说话人裁判超过它就把这一窗对半切（只切一层：纯文本纠错的窗不受它限制，长过它两倍的窗两半仍放不下，裁判记失败、留声学标签）。
+
 ### 均匀拆分算法与质量护栏 `max_window_subtitle_tokens`
 
 `src/finesub/llm/chunking.py::plan_correction_windows` 采用「先估窗数、再均匀放切点、最后实测校验重排」流程：
@@ -85,6 +87,7 @@
 ### 视频剪辑与 `video->audio` 一级安全网
 
 - **视频剪辑（`--media video`）**：`src/finesub/media/ffmpeg.py::extract_video_clip` 产出低清 `.mp4`（`-hwaccel auto` 失败退 CPU，libx264 + AAC，按 `VIDEO_SAMPLE_FPS` 采样以同时满足 agy 与 REST）。当 `--video` 与被转写的 `--audio` **不是同一文件**时，用 `-map 1:a:0` 替换成 `--audio` 同段音轨，保证模型听到被转写的那份；同一文件则沿用视频原音轨（owner 2026-12-01）。
+- **Codex 的 GPT-6.3 Astra**：`.mp4` 的声音整段送，画面由模型指定时间从原视频取帧，见 [`../llm_local_agent.md`](../llm_local_agent.md)「带音频、视频的调用走 `codex app-server`」。规划仍按每帧高分辨率档留预算，那也是它取帧的上限。
 - **REST 参数**：mp4 以 `detail=low` + `video_metadata.fps=VIDEO_SAMPLE_FPS` 直传，计费口径与规划一致。
 - **`video->audio` 一级安全网（client 层）**：带视频剪辑的调用落到「能听不能看」的候选 target 时，不跳过该候选，而是按需现切并换发同窗 `.aac`、按 target 去重告警一次，并在 route decision trace 记 `media_downgrade: "video->audio"`。**这是兜底安全网而非路由机制**：正常配置应保证视频格仅绑定支持视频的模型；`audio` 绝不降 `text`，`native search` 绝不降级。
 

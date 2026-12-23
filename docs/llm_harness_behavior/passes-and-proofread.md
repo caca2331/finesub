@@ -44,11 +44,11 @@
 
 入口：`src/finesub/llm/grouping.py::line_acts`、`group_lines`、`pass2_windows`、`expand_sources`、`over_cap`；编排 `src/finesub/llm/stages/three_pass.py::pass2_plan`。
 
-- **裁判层 → 成品层映射（`line_acts`）**：整行与切行前半沿用原行 pass 1 判决；后半与补出行无判决、独立成条。`join`/`may_join` 接向上一条保留行（跳过 `drop`）：跨越补出行，或跨越异人 `deferred` 未落位补行时，只保留 `drop`（防合并藏换人）；同人或无法区分的 `deferred` 照 pass 1 判。
-- **脚本两道硬挡（`group_lines`）**：仅靠 prompt 挡不住过长合并。pass 1 prompt 三档通用，两道脚本挡按任务长度比例取 `Thresholds.at`（[`window-io-and-thresholds.md#合并门槛与任务长度比例`](window-io-and-thresholds.md#合并门槛与任务长度比例)）：
-  - `join` 不跨不同人（`three_pass._different`，含不同键重叠与媒体行隔离）、不跨窗口首核心行（首行被丢由下条保留行顶上）；
-  - 并后超 `hard_seconds` 或合并源上限（`src/finesub/llm/output_protocol.py::TRANSLATED_MAX_MERGED_SOURCES`，允许短垫词三明治）的 `join` 改标 `Seam.MAY`（`可并`）；
-  - 两行合超 `absolute_seconds` 或换人不标 `可并`。
+- **裁判层 → 成品层映射（`line_acts`）**：整行与切行前半沿用原行 pass 1 判决；后半与补出行无判决、独立成条。`join`/`may_join` 接向上一条保留行（跳过 `drop`）：跨越补出行，或跨越异人 `deferred` 未落位补行时，这一行的 `join`/`may_join` 作废、独立成条，`drop` 照旧（防合并藏换人）；同人或无法区分的 `deferred` 照 pass 1 判。
+- **脚本的挡（`group_lines`）**：pass 1 对每条接缝判 `join`（并）、`may_join`（可并）或不判；同一个「可并」在分组行里是 `可并` 列、在代码里是 `Seam.MAY`。`join` 由脚本直接并成一条分组行交给 pass 2；`可并` 接缝由 pass 2 自己定并不并；两样都没有的接缝 pass 2 不该并：prompt 里写明，并了照收、告警 `correction-turn-merge`，不单独发修复轮（[跨换人合并（非阻塞告警）](validation-retry-and-merge.md#跨换人合并非阻塞告警)）。接缝在相邻两条保留行之间（被 `drop` 的行不算）；一侧已是几行并成的分组行时，比的是紧贴接缝的那一行。仅靠 prompt 挡不住过长与跨人的合并，脚本按下面几条改判，长度门槛按任务长度比例取 `Thresholds.at`（[`window-io-and-thresholds.md#合并门槛与任务长度比例`](window-io-and-thresholds.md#合并门槛与任务长度比例)），pass 1 prompt 在 `偏短` / `标准` / `偏长` 三个长度档里是同一份：
+  - **一定不并**（`join` 拒绝、也不标 `可并`；`_refusal` 按这个顺序查，记第一个理由）：接缝后是窗口首核心行（`window`；首行被丢由下条保留行顶上）；两侧是不同的人（`speaker`，`three_pass._different`：裁判改判后的说话人，裁判不定人时用声学标签，另含不同键时间重叠与媒体行隔离；这条接缝记为换人）。两侧连同各自所在的分组合起来超 `absolute_seconds` 的，也不标 `可并`；
+  - **降成可并**：`join` 并后（从组首行到这一行）超 `hard_seconds`，或超过合并源上限（`fused_max_sources`，按原始行数，与单 pass 相同的 4 行；2026-12-18 之前是 2 行加一个三明治特例），改标 `可并`，由 pass 2 定。pass 2 加上可并的接缝，prompt 里写明一条最多并这么多行，按它看得到的分组后的行数；还原成原始行超过这个数的只由 `over_cap` 记账、校验器告警，不退回；并完越过绝对上限的行照单 pass 退回重拆；
+  - 所以脚本硬挡的只是 pass 1 的 `join`；pass 2 那一侧，没标 `可并` 的接缝只靠 prompt 不并（跨了只告警），行数与 `hard_seconds` 只是降级，只有绝对上限由校验器退回重拆；
 - **分组窗形态与展开**：`SubtitleWindow.grouped = True` 切 `capableC-grouped`（6 列、无 `#`、首行 `可并` 空、独立 `GROUPED_PROMPT_VERSION`），拆半与 agent 校验器继承；只读前文同步分组，`turn` 不进只读前文/规划/知识库（规划不随标签变）。全丢窗跳过不计进度。提交时即由 `expand_sources` 展开回原始行写账本与产物，确保后接回退窗按原始行顶替重叠行。
 - **云端接缝与近似**：`join`/`可并` 不跨不同 `line_speaker` 时间重叠行；分组后重跑 `turn_seams`，组尾取 `run_end`。**已知近似**：`expand_sources` 不重算行时间，仅「pass 1 跨键成组 → 首键后续行落次键未完时 → pass 2 跨换人再并」的罕见组合会让合并行尾略短，刻意不修。
 - **缺窗整窗回退（`pass2_windows`）**：裁判可选，任一核心行缺 pass 1（或无可用 sidecar/分组异常）则**整窗回退单 pass prompt**、弃用该窗全部 pass 1 判决（防半分组比单 pass 更碎），任务仍记 `three-pass`。续跑裁判沿用旧窗致 `join` 跨本次窗边界时在边界断开并告警一次（`three-pass`），不重判。
@@ -58,14 +58,15 @@
 
 ## Pass 3 整片校对
 
-入口：`src/finesub/llm/stages/correction/run.py::_proofread_rows`、`src/finesub/llm/stages/proofread/run.py::run_proofread`、`src/finesub/llm/stages/proofread/answers.py::parse_changes`。
+入口：`src/finesub/llm/stages/correction/run.py::_proofread_rows`、`src/finesub/llm/stages/proofread/run.py::run_proofread`、`src/finesub/llm/stages/proofread/answers.py::parse_changes`、`src/finesub/llm/stages/proofread/marks.py::break_marks`。
 
 - **开关与位置**：`--llm-proofread auto|on|off`（模块 `--proofread`）；`auto` 仅开 `PROOFREAD_DIFFICULTIES`（`quality`，owner D2，不论几 pass；中文只纠错 `auto` 不跑，见 [`correct-only.md#风格知识库与下游适配`](correct-only.md#风格知识库与下游适配)）。开发开关 `SIDE_TRACKS_ENV`（`FINESUB_PROOFREAD_SIDE_TRACKS=1`）喂媒体旁轨（不含弹幕）并加 `MEDIA_NOTE` 前缀：2026-12-01 的测试看不出读旁轨的收益，pass 3 默认照旧不读；这个开发开关按 owner 的决定留着，别当死代码删。窗口拼接后先写 `-pass2-*` 中间文件再校对，最终产物带校对改动并重做 SRT 后处理。
 - **切窗与输入**：在屏时长取后处理补尾后的 `-pass2.srt`（行数对不上则整步失败留 pass 2）；归第一个含首源的纠错窗（补出行跟上行），前后各带 `src/finesub/llm/stages/proofread/prompt.py::NEIGHBOUR_ROWS` 只读邻行。读速线（Netflix 简体中文成人读速 9 字/秒，只管 10 字以上的行）写在 prompt 模板 `proofread_criteria_v1.md`「改什么」第 2 条；`src/finesub/llm/inline_proofread.py::CPS_LIMIT` / `CPS_MIN_CHARS` 是窗内校对点名用的镜像，改一处要同改另一处。每窗注入通用/专属背景、`user_requests`（照要求改可超读速线）及纠错时 `injected_entries` 专名/术语（半窗合并、按纠错当时知识库修订号读、读不到告警）。
+- **标记（提醒校对多看一眼的行）**：只有走了 pass 1 的任务有。`break_marks` 给后一行标它与上一行之间的断点：pass 1 判为同一个人接着说（`Grouping.carries_on`）、pass 2 没并、两行之间没有别的行、都是 `sub`、停顿不到 `BREAK_PAUSE`（0.5 秒）。并完守得住本窗长度档位的绝对门槛标 `可并`，守不住标 `可挪`（只许在两行译文间挪词）。读得通的模型不动。窗里有标记才多出 `标记` 一列、「改什么」第 7 条与类别 7，出现哪种才写哪种的说明；没有标记的窗 prompt 一字不差。窗的第一行不标、说话人没把握的接缝不标。为什么放在这里、什么没做见 [`../ledgers/llm_design_notes.md#字幕断点放进校对的决策记录2026-12-23`](../ledgers/llm_design_notes.md#字幕断点放进校对的决策记录2026-12-23)。
 - **调用、输出契约与不变式**：每窗一调，走 `src/finesub/llm/stages/proofread/run.py::TASK_GROUP`（`correction-text`）与纠错思考档；`serial` 串行否则按窗口并行度；agent 注册同套校验器 `proofread-window`。
-  - `parse_changes` 仅收改动行，严格 5 列 `序号|类别|纠错文|译文|理由`：序号窗内不重、类别在 `CATEGORIES`、两文字非空且不同为 `=`（单格未改可写 `=`，决策见 [`../ledgers/llm_design_notes.md#校对输出没改的格可以写--的决策记录2026-11-20`](../ledgers/llm_design_notes.md#校对输出没改的格可以写--的决策记录2026-11-20)，写回由 `restored` 还原）。
+  - `parse_changes` 仅收改动行，严格 5 列 `序号|类别|纠错文|译文|理由`：序号窗内不重、类别在 `CATEGORIES`、两文字非空且不同为 `=`（单格未改可写 `=`，决策见 [`../ledgers/llm_design_notes.md#校对输出没改的格可以写--的决策记录2026-11-20`](../ledgers/llm_design_notes.md#校对输出没改的格可以写--的决策记录2026-11-20)，写回由 `restored` 还原）。有标记的窗多收类别 7，序号可以写连着的几行（`12,13`）并成一条：除第一行外都要标着 `可并`、并完不越绝对门槛、译文写出整句（`MergeRules.refusal`）；校验器从 `validator.params.rules` 拿到同一份规则。
   - **严格拒收**：任一列多半角 `|`（防列挪位静默污染成品）或块内再现 `<proofread>`（分不清草稿边界）整份拒收；换行 `\n` 往返。
-  - **写回不变式**：只改 `corrected_text`、`translation` 与重算字数；源、类型、时间轴、`conf`、`note` 绝不动。
+  - **写回不变式**：只改 `corrected_text`、`translation` 与重算字数；源、类型、时间轴、`conf`、`note` 绝不动。例外只有并成一条的几行：源与起止取全体，`conf` 取最没把握的一档，`note` 接起来；被并掉的行在 `ProofreadResult.segments` 里是 `None`，成品写出前去掉。
 - **重试、失败降级与续跑（`proofread.json`）**：解析失败带原因重问（空答盲重问），与 agent 修复轮、临时错误共用 `src/finesub/settings.py::MAX_RETRIES_PER_WINDOW`；`zero_thinking` 另享 1 次新会话重答；额度/限速中止整个 pass 3。没有任务目录时 `proofread.json` 等写进由输出名推出的 `.llm-artifacts`。单窗失败保留 pass 2 行、整体记 `failed`、其余窗照用；整步失败时最终产物留 pass 2 且 `mark_failed` 覆盖为 `failed`（绝不留旧 `done`）。
   - `proofread.json` 按 `_input_digest` 复用（不含 prompt 措辞，总表见 [`resume-and-invalidation.md`](resume-and-invalidation.md)）；升 `src/finesub/llm/stages/proofread/run.py::PROMPT_VERSION` 照用旧答不重验（含孤立 `=` 还原），告警 `proofread-older-prompt-windows`。
   - **欠校对绕过成品捷径**：记录开 pass 3 且 `proofread_owed` 为真时，续跑不走 `_finished_output`，跳过裁判、纠错窗全缓存回放、pass 3 仅问失败/变更窗；`--no-resume` 成品在仍复用，一旦重跑 pass 3 则全窗重问；`off` 不写 `proofread.json`。

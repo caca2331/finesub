@@ -13,6 +13,7 @@ from .chunking import SubtitleWindow
 from .media_upload import (
     UploadedFileRef,
     with_media_duration,
+    with_source_video,
     with_speech_spans,
 )
 
@@ -123,8 +124,9 @@ class WindowClipPrefetcher:
         # cannot be probed reliably (see UploadedFileRef.duration_seconds).
         origin, end = float(window.clip_start), float(window.clip_end)
         rows = [*window.preceding_segments, *window.segments, *window.overlap_segments]
+        ref = with_source_video(self._upload_fn(clip_path, self._cancel), self._audio_path, origin)
         return with_speech_spans(
-            with_media_duration(self._upload_fn(clip_path, self._cancel), end - origin),
+            with_media_duration(ref, end - origin),
             sorted(
                 (max(0.0, float(row.start) - origin), min(end, float(row.end)) - origin)
                 for row in rows

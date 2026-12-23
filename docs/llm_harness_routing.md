@@ -42,7 +42,7 @@ provider adapter 从一开始就带 base URL，只有打包模型走的这条不
 `[llm.preferred_targets]`（`default` 或按任务组一行）的值是**模型组或 target 二选一**
 （kb-followups B，owner 决定 2026-08-28）：预设解析完之后对应格**整体换绑**——组值直接绑该组，
 target 值绑成单成员组（`target:<id>`），**不保留原回退链**。能力不匹配的调用响亮失败而非静默
-回退；`-mm` 格失聪降级为启动警告（成员校验照跑在换绑后的 bindings 上）。test_target 可达性
+回退；这次的媒体开关换绑后没有模型能接时，转写之前就报错（见[「无静默降级红线」](llm_harness_behavior/switches-and-task-graph.md#输出系数-output_coefficient-与能力硬校验)）。test_target 可达性
 校验跑在**声明面**（overlay 前）——test 端点本来就按 target id 直连、不走组绑定。
 **激活预设与 default 预设都会被覆盖**，因为未绑定的格子会回落到 default。
 
@@ -78,7 +78,7 @@ efficiency（降到 lite 组，是"免费额度尽→切档继续"的出口；ow
 一对与执行档整个删了）。新增 catalog 模型不会自动上线，必须显式进入模型组和预设绑定。
 绑定期告警在启动校验时按**当前激活的预设**打印：**能力下限只查 quality 格**（下限守的是
 任务的标称质量；correction/knowledge 要「中」，research 要「低」——difficulty 只是定位，quality 以下的格绑什么由预设自己定，不告警）、
-规划包络、-mm 格媒体能力与模型的 `avoid`（不推荐用于哪些任务组，owner 2026-11-09）查全部格子；默认预设零告警有测试保护。下限的「参考模型」是**派生
+规划包络与模型的 `avoid`（不推荐用于哪些任务组，owner 2026-11-09）查全部格子；出厂预设零告警有测试保护。-mm 格里没有能听的模型不告警：这次用得到它就在转写前报错，用不到就与这次无关（owner 2026-12-22）。下限的「参考模型」是**派生
 的**（default 预设**该格**所绑模型组的首个成员，所以 correction 的 efficiency 格参考的是
 3.5 Flash Lite），不在声明里写死。
 
@@ -149,7 +149,7 @@ fallback。provider tier（`LOCAL_CODEX`/`LOCAL_CLAUDE`/`LOCAL_AGY`）决定用�
 对象 48 小时过期，调用失败时会丢弃缓存条目，下次重传）。
 
 媒体规划包络按**声明的**候选链算，不看 agy 是否真的装了：只要路由里有 `video_high_resolution_only`
-的成员，视频就按高分辨率档（269 tok/帧，对低档 71 的 3.79×）切窗。方向是保守的，但在没装 agy
+的成员（agy 的 Gemini、Codex 的 GPT-6.3 Astra），视频就按高分辨率档（269 tok/帧，对低档 71 的 3.79×）切窗。方向是保守的，但在没装 agy
 的机器上选了 agent 策略，视频窗口会白白变小。
   fast/correction 的可直接调用 stage 入口也会在剪辑或 Gemini Files 上传前按实际 routed plan
   做媒体能力 preflight，因此不会先产生 provider 辅助请求再失败。
@@ -382,6 +382,8 @@ catalog 的键；`config.toml` 只留编排（`[llm.model_groups]`、`[llm.prese
   retry（可重试错误）后进入冷却：**0–20 分钟** skip（立即换链上下一组合，不干等）、**20–120
   分钟** probe（sticky retry=0，成功清除、失败重置起点）、**≥120 分钟**自动清除。持久化于
   `.state`，与 daily-exhausted 独立。probe 是**每个冷却窗口一次**，不是每个并发窗口一次：
+  媒体调用也遵守 skip 和 probe。文件钉住的 key 在当前模型上冷却或已有调用认领探测时，
+  整个候选按不可用处理，不轮换 key，不因跳过而丢弃上传缓存。下一模型可用同一把 key 读同一文件。
   读相位是纯读，`continuity=parallel` 下所有并发调用会同时读到 probe，所以由
   `claim_combo_probe()` 原子认领，认领失败者按 skip 处理（与 daily strike 的 `departed_at`
   闸门同理——把「N 个并发观测同一件事」压成一次）。认领只存在于进程内、按窗口起点计，

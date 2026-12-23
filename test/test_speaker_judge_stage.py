@@ -518,6 +518,23 @@ def test_the_dry_run_writes_the_judge_prompts(tmp_path, monkeypatch):
     assert "speaker_judge_messages" not in json.loads((tmp_path / "prompts" / "plan.json").read_text(encoding="utf-8"))
 
 
+def test_the_dry_run_judge_prompt_takes_the_previewed_tier_and_ratio(tmp_path, monkeypatch):
+    """The dry run plans the judge's windows itself; without the tier its pass 1 prompt read 保留 at any tier."""
+    import finesub.llm.correction_translation as orchestration
+    import finesub.llm.stages.speaker_judge.task as judge_task
+
+    stable = judge_files(tmp_path)
+    fast_whole_file(monkeypatch, orchestration)
+    seen = []
+    real = judge_task.preview_task
+    monkeypatch.setattr(judge_task, "preview_task",
+                        lambda request, windows, **kw: seen.extend(windows) or real(request, windows, **kw))
+    request = replace(task_request(tmp_path, stable, mode="plan", on_plan=lambda _: None),
+                      filler_tier="精简", split_length_scale=0.8)
+    orchestration.run_correction_task(request)
+    assert seen and {(w.filler_tier, w.length_scale) for w in seen} == {("精简", 0.8)}
+
+
 def test_a_file_the_judge_cannot_run_on_counts_as_covered(tmp_path):
     """Else a finished task with the judge on but no labels would leave the finished-task shortcut on every run."""
     stable = tmp_path / "clip-stable.json"
@@ -628,10 +645,28 @@ def test_the_modality_is_the_switchs_and_falls_back_to_text_without_an_audio_mod
     assert task.judge_media(request, warnings.append) == "audio", "the correction reading text does not decide"
     assert warnings == [task.AUDIO_JUDGE_NOTE], "a judge that hears is told it is no better than reading"
     warnings = []
+    with monkeypatch.context() as patch:
+        patch.setattr(task, "judges_well_by_ear", lambda difficulty: True)
+        assert task.judge_media(request, warnings.append) == "audio" and warnings == []
     monkeypatch.setattr(task, "audio_route_usable", lambda difficulty: False)
     assert task.judge_media(request, warnings.append) == "text" and "纯文本" in warnings[0]
     assert task.judge_media(SimpleNamespace(speaker_judge="text"), print) == "text"
     assert judge_run.judge_group("audio") == "correction-mm" and judge_run.judge_group("text") == "correction-text"
+
+
+def test_only_a_chain_of_models_measured_to_judge_by_ear_drops_the_note(monkeypatch):
+    import finesub.llm.stages.speaker_judge.task as task
+    from finesub.llm.routing.model_routes import default_model_routes
+
+    def well(*targets):
+        facts = {name: default_model_routes().target_fact(name) for name in targets}
+        monkeypatch.setattr(task, "_hearing_endpoints", lambda difficulty: list(targets))
+        monkeypatch.setattr("finesub.llm.routing.model_routes.runtime_fact_for", facts.get)
+        return task.judges_well_by_ear("quality")
+
+    assert well("local-codex-gpt-6_3-astra")
+    assert not well("local-codex-gpt-6_3-astra", "local-agy-gemini-4-hydrogen"), "a fallback may answer too"
+    assert not well()
 
 
 def test_a_broken_judge_never_fails_the_correction(tmp_path, monkeypatch):
@@ -931,7 +966,7 @@ def test_calls_that_all_fail_do_not_cut_the_window(tmp_path):
 def input_check(per_row):
     from types import SimpleNamespace
 
-    limits = SimpleNamespace(prompt_input_limit=300, output_limit=65536, audio_tokens_per_second=32)
+    limits = SimpleNamespace(prompt_input_limit=300, output_limit=65536, audio_tokens_per_second=32, max_audio_seconds=0)
     return {"limits": limits, "counter": SimpleNamespace(count_text=lambda text: text.count("▶") * per_row)}
 
 
@@ -947,6 +982,17 @@ def test_a_half_whose_prompt_is_still_too_long_fails_without_a_call(tmp_path):
     client = FakeClient()
     report = run(stable, client, tmp_path, cut=((1, 40),), **input_check(20))
     assert client.calls == [] and (report.failed, report.cut) == (2, 1)
+
+
+def test_a_unit_with_more_audio_than_a_request_holds_is_too_long():
+    from types import SimpleNamespace
+
+    limits = SimpleNamespace(prompt_input_limit=10**6, audio_tokens_per_second=32, max_audio_seconds=1380)
+    counter = SimpleNamespace(count_text=len)
+    assert judge_run._too_long("s", "u", 1381.0, limits, counter)
+    assert not judge_run._too_long("s", "u", 1380.0, limits, counter)
+    limits.max_audio_seconds = 0
+    assert not judge_run._too_long("s", "u", 1381.0, limits, counter)
 
 
 def test_a_resumed_run_judges_the_half_still_owed(tmp_path, usage_ceiling):
