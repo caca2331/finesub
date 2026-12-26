@@ -916,3 +916,40 @@ def test_process_alive_on_windows() -> None:
     child = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
                            capture_output=True, text=True, check=True)
     assert not separator_aoti._process_alive(int(child.stdout))
+
+
+@pytest.mark.parametrize("found_by_name", [True, False])
+def test_the_cuda_runtime_a_package_links_is_loaded_from_its_toolkit(tmp_path, monkeypatch, found_by_name):
+    """A toolkit of another major than torch's: the Store's Python does not find its DLL through PATH."""
+
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    library = tmp_path / "time" / "data" / "model.wrapper.pyd"
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"\x00torch_cuda.dll\x00cudart64_12.dll\x00")
+    old, linked = tmp_path / "v11.8", tmp_path / "v12.8"
+    from_toolkit = str(linked / "bin" / "cudart64_12.dll")
+    tried = []
+
+    def load(name):
+        tried.append(name)
+        if name != from_toolkit and not found_by_name:
+            raise OSError("WinError 126")
+
+    monkeypatch.setattr(separator_aoti, "os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr(separator_aoti, "ctypes", SimpleNamespace(WinDLL=load))
+    monkeypatch.setattr(separator_aoti, "_cuda_toolkits", lambda: [old, linked, tmp_path / "unused"])
+    separator_aoti._preload_cuda_runtime(tmp_path)
+
+    expected = ["cudart64_12.dll", str(old / "bin" / "cudart64_12.dll"), from_toolkit]
+    assert tried == (expected[:1] if found_by_name else expected)
+
+
+def test_the_toolkit_a_build_links_is_asked_before_the_recorded_ones(monkeypatch):
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    monkeypatch.setattr("torch.utils.cpp_extension.CUDA_HOME", "home")
+    for name in [name for name in os.environ if name.upper().startswith("CUDA_PATH")]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("CUDA_PATH_V12_8", "v12.8")
+    assert separator_aoti._cuda_toolkits() == [Path("home"), Path("v12.8")]

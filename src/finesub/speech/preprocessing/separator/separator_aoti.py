@@ -17,10 +17,12 @@ half-supported second implementation to keep alive.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -733,11 +735,47 @@ def _extraction_dir() -> tempfile.TemporaryDirectory:
     )
 
 
+def _preload_cuda_runtime(folder: Path) -> None:
+    """Load the CUDA runtime the unpacked package in ``folder`` links, by its full path. Windows only.
+
+    torch ships no ``cudart.lib``, so a build links the one of the installed CUDA
+    toolkit and needs that toolkit's ``cudart64_<major>.dll``. Of another major
+    than torch's own it is not in the process yet, and the Microsoft Store's
+    Python does not look for it on ``PATH``. Once loaded, Windows takes it by
+    name. Not found is left to the load itself, which names the failure.
+    """
+
+    if os.name != "nt":
+        return
+    linked = {
+        name.decode()
+        for library in folder.rglob("*.pyd")
+        for name in re.findall(rb"cudart64_\d+\.dll", library.read_bytes())
+    }
+    for name in linked:
+        for candidate in (name, *(str(toolkit / "bin" / name) for toolkit in _cuda_toolkits())):
+            try:
+                ctypes.WinDLL(candidate)  # the bare name finds torch's own
+                break
+            except OSError:
+                continue
+
+
+def _cuda_toolkits() -> list[Path]:
+    """The installed CUDA toolkits: the one a build links first, then those its installer recorded."""
+
+    from torch.utils.cpp_extension import CUDA_HOME
+
+    recorded = [value for name, value in sorted(os.environ.items()) if name.upper().startswith("CUDA_PATH")]
+    return [Path(value) for value in (CUDA_HOME, *recorded) if value]
+
+
 def _load_unpacked(package: Any, folder: Path) -> Any:
     """Unpack ``package`` (a path or a file object) into ``folder`` and load it from there."""
 
     with zipfile.ZipFile(package) as archive:
         archive.extractall(folder)
+    _preload_cuda_runtime(folder)
     # torch expects a .pt2 and says so twice before it takes the directory.
     logs = [
         logging.getLogger(name)
@@ -788,7 +826,6 @@ def _sweep_stale_extractions(
 
 
 def _process_alive(pid: int) -> bool:
-    import ctypes
     from ctypes import wintypes
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)

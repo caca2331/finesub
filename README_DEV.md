@@ -117,6 +117,10 @@ cl.exe 不认的 GCC 写法（`__attribute__((noinline))`，2.16 仍是），建
 做**：没有编译器的机器直接落到 `jit`，不会先宣告一次「即将编译约 90 秒」再降级。首次
 构建约 90 秒，会在 stderr 说明。
 
+编译还要本机装的 CUDA 工具包：`cudart.lib` 只在那里有，torch 按 `CUDA_PATH` 找，不核对版本。工具包的大版本与 torch
+不同（例如 12.8 对 cu130）时，包要的是工具包的 `cudart64_12.dll`；微软商店版 Python 不在 `PATH` 里找它，所以加载之前
+先按完整路径载入（`_preload_cuda_runtime`）。
+
 2.14.1 上只在 270 秒素材上复测过，`eager` 与热缓存的 `jit` 耗时与 2.11 相差 3% 以内，`aoti` 也看不出变化（`docs/experiments/separator-optimization.md` E11「2.14.1 上的复测」）。
 
 JIT 有时长门槛而 AOTI 没有，是因为每进程准备成本差一个量级（约 35s vs 2s）；实测回本点
