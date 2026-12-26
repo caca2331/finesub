@@ -389,9 +389,8 @@ test_target = "local-agy-gemini-4-hydrogen"
 "knowledge/quality" = "agy-only-capable"
 "research/quality" = "agy-only-basic"
 
-# A subscription user who does not want to manage keys: `local` retrieval
-# needs Exa / Gemini Free / Tavily keys and has no keyless fallback, so search
-# goes through agy's own tool instead (owner 2026-09-30). The command line still wins.
+# A subscription user who does not want to manage keys: search goes through agy's
+# own tool (owner 2026-09-30, when `local` retrieval still needed a key). The command line still wins.
 [presets.agy.defaults]
 retrieval = "native"
 

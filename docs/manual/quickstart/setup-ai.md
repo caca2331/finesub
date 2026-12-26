@@ -37,6 +37,6 @@ finesub keys
 
 能看到打码后的 `GEMINI_FREE   main=AIza...` 这一行，就说明 `.env` 已被正确读到（这一步只验证本地文件格式，不会联网测试代理；网络是否通畅会在下一步试跑时确认）。
 
-> 其他情况：已有本机 Antigravity / Codex / Claude Code 等订阅想免 Key 运行，见 [用本机 AI 订阅跑](../guide/agent.md)；配置多把 Key、免费联网搜索（Exa）或了解 `.env` 加密保护见 [环境变量与 API Key 详解](../guide/env.md)；接入其他模型或自定义端点见 [接入自定义模型与端点](../guide/custom-models.md)。
+> 其他情况：已有本机 Antigravity / Codex / Claude Code 等订阅想免 Key 运行，见 [用本机 AI 订阅跑](../guide/agent.md)；配置多把 Key、联网搜索（不填 Key 也能用）或了解 `.env` 加密保护见 [环境变量与 API Key 详解](../guide/env.md)；接入其他模型或自定义端点见 [接入自定义模型与端点](../guide/custom-models.md)。
 
 下一步：[跑出第一份中文字幕 →](first-subtitle.md)

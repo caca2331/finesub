@@ -263,15 +263,16 @@ def test_a_gated_call_that_fails_on_the_card_still_drops_the_model_and_gives_the
 def test_dropping_collects_and_empties_the_cache_with_no_model_loaded(monkeypatch):
     import sys
 
+    from finesub.speech.runtime import device
+
     emptied = []
-    fake = type("Torch", (), {"cuda": type("Cuda", (), {"empty_cache": staticmethod(lambda: emptied.append(1))})()})()
-    monkeypatch.setitem(sys.modules, "torch", fake)
+    monkeypatch.setattr(device, "empty_device_cache", emptied.append)
     monkeypatch.setattr(A, "_LOADED", None)
     A._drop()
-    assert emptied == [1]
+    assert emptied == ["cuda", "mps"]
     monkeypatch.delitem(sys.modules, "torch")
     A._drop()  # torch never imported (a `[cloud]` install): nothing to empty, no import
-    assert emptied == [1] and "torch" not in sys.modules
+    assert emptied == ["cuda", "mps"] and "torch" not in sys.modules
 
 
 def test_a_gated_call_takes_no_whisper_re_timing():

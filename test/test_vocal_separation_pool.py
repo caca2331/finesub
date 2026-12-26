@@ -13,8 +13,12 @@ import soundfile as sf
 import torch
 
 from finesub.speech.preprocessing.separator import separation as vocal_separation
+from finesub.speech.runtime import device as runtime_device
 
 from .support.fakes import WarningCodeRecorder
+
+#: Taken before `conftest` gives every test a machine that passes it.
+SLOW_STEPS_REFUSAL = runtime_device.slow_steps_refusal
 
 
 class _FakeModelInstance:
@@ -61,6 +65,14 @@ def _fake_gpu(monkeypatch, family: str | None = "cuda") -> None:
 
     monkeypatch.setattr(vocal_separation, "cuda_usable", lambda: family == "cuda")
     monkeypatch.setattr(vocal_separation, "xpu_usable", lambda: family == "xpu")
+    monkeypatch.setattr(vocal_separation, "mps_usable", lambda: family == "mps")
+    monkeypatch.setattr(runtime_device, "slow_steps_refusal", SLOW_STEPS_REFUSAL)  # it asks in its own module
+    monkeypatch.setattr(runtime_device, "cuda_usable", lambda: family == "cuda")
+    monkeypatch.setattr(runtime_device, "xpu_usable", lambda: family == "xpu")
+    if family == "mps":
+        monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: True)
+        monkeypatch.setattr(runtime_device, "mps_unusable_reason", lambda: None)
+        monkeypatch.setattr(runtime_device, "_mlx_missing", lambda: None)
 
 
 def test_shared_separator_clone_isolates_state_but_reuses_model() -> None:
@@ -285,48 +297,34 @@ def test_an_explicit_cpu_request_keeps_separation_off_a_working_card(
     assert seen and all(device == "cuda" for device in seen)
 
 
-def test_an_omitted_device_on_a_machine_without_a_usable_card_says_it_fell_back(
-    tmp_path: Path,
-    monkeypatch,
+@pytest.mark.parametrize("family, options, says", [
+    (None, {}, "it cannot be used (no CUDA driver)"),
+    # `auto` answers the `cpu` tier here by itself, which is not the user's choice
+    (None, {"gpu_tier": "auto"}, "it cannot be used (no CUDA driver)"),
+    (None, {"device": "xpu"}, "the Intel GPU asked for cannot be used (no Intel GPU here)"),
+    # asking for one family must not quietly run the other
+    ("cuda", {"device": "xpu"}, "the Intel GPU asked for cannot be used (no Intel GPU here)"),
+])
+def test_without_the_card_asked_for_separation_stops_and_names_the_ways_out(
+    tmp_path: Path, monkeypatch, family, options, says
 ) -> None:
-    """The default request is the accelerator, so losing it is a fallback.
+    """A caller other than the pipeline has no check before it, so the stage has its own."""
 
-    The bare CLI and the library call leave `device` out. Read as "the CPU was
-    chosen", a GPU tier on a box whose card is unusable would run the heaviest
-    stage on the CPU without the warning that says why.
-    """
+    _fake_gpu(monkeypatch, family=family)
+    monkeypatch.setattr(runtime_device, "cuda_unusable_reason", lambda: "no CUDA driver")
+    monkeypatch.setattr(runtime_device, "xpu_unusable_reason", lambda: "no Intel GPU here")
+    monkeypatch.setattr(vocal_separation, "_acquire_separator", lambda *a, **k: pytest.fail("a separator was built"))
+    source = tmp_path / "input.wav"
+    _write_striped_source(source, 8000)
 
-    from finesub.reporting import reporting_to
-
-    sample_rate = 8000
-    input_path = tmp_path / "input.wav"
-    _write_striped_source(input_path, sample_rate)
-    state = {"active": 0, "peak": 0, "calls": 0}
-    _install_counting_separator(monkeypatch, state, barrier_parties=1)
-    _fake_gpu(monkeypatch, family=None)
-    # The device module too, so a host with a working card cannot answer for
-    # an omitted device through `gpu_device()` and turn this green.
-    from finesub.speech.runtime import device as runtime_device
-
-    monkeypatch.setattr(runtime_device, "cuda_usable", lambda: False)
-    monkeypatch.setattr(runtime_device, "xpu_usable", lambda: False)
-    monkeypatch.setattr(vocal_separation, "cuda_unusable_reason", lambda: "no CUDA driver")
-    monkeypatch.setattr(vocal_separation, "separator_worker_limit", lambda seconds: 1)
-
-    reporter = WarningCodeRecorder()
-    meta: dict = {}
-    with reporting_to(reporter):
+    with pytest.raises(RuntimeError) as caught:
         vocal_separation.run_vocal_separation(
-            input_path,
-            output_path=tmp_path / "out.flac",
-            block_seconds=0.1,
-            pad_seconds=0,
-            gpu_tier="standard",
-            metadata_sink=meta,
+            source, output_path=tmp_path / "out.flac", **{"gpu_tier": "standard", **options}
         )
 
-    assert meta["device"] == "cpu"
-    assert reporter.codes == ["cpu-fallback"]
+    message = str(caught.value)
+    assert says in message
+    assert "Transcribe in the cloud" in message and "add --device cpu" in message
 
 
 def test_an_intel_gpu_is_named_as_the_separation_device(
@@ -377,116 +375,31 @@ def test_an_intel_gpu_is_named_as_the_separation_device(
     assert meta["amp"] is False
 
 
-def test_an_unusable_intel_gpu_falls_back_to_cpu_with_the_intel_reason(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    """A requested Intel GPU that cannot run is a fallback, and says so.
-
-    The wording matters: "XPU is the default ..." sends the user looking for a
-    product called XPU. The subject is the card they asked for, and the reason
-    is the XPU reason, not the CUDA one.
-    """
-
-    from finesub.reporting import NullReporter, reporting_to
-
-    class _Collect(NullReporter):
-        def __init__(self) -> None:
-            self.messages: list[tuple[str, str]] = []
-
-        def warning(self, code, message, **kwargs) -> None:  # noqa: D102
-            self.messages.append((code, message))
-
+def test_a_macs_gpu_runs_one_worker_on_mlx_and_says_so(tmp_path: Path, monkeypatch) -> None:
     sample_rate = 8000
     input_path = tmp_path / "input.wav"
     _write_striped_source(input_path, sample_rate)
     state = {"active": 0, "peak": 0, "calls": 0}
     _install_counting_separator(monkeypatch, state, barrier_parties=1)
-    _fake_gpu(monkeypatch, family=None)
-    monkeypatch.setattr(
-        vocal_separation,
-        "xpu_unusable_reason",
-        lambda: "the driver is missing",
-    )
-    monkeypatch.setattr(vocal_separation, "separator_worker_limit", lambda seconds: 1)
+    _fake_gpu(monkeypatch, family="mps")
+    monkeypatch.setattr(vocal_separation, "note_accelerated_stage", lambda stage, device: device)
+    monkeypatch.setattr(vocal_separation, "separator_worker_limit", lambda seconds: 4)
+    monkeypatch.setattr(vocal_separation, "_select_accel_backend", lambda seconds: pytest.fail("torch's tiers"))
+    inner, backends = vocal_separation._acquire_separator, []
+    monkeypatch.setattr(vocal_separation, "_acquire_separator",
+                        lambda *a, **k: backends.append(k["accel_backend"]) or inner(*a, **k))
 
-    reporter = _Collect()
+    plan, workers = vocal_separation.plan_separation_blocks, []
+    monkeypatch.setattr(vocal_separation, "plan_separation_blocks",
+                        lambda *a, **k: workers.append(k["workers"]) or plan(*a, **k))
+
     meta: dict = {}
-    with reporting_to(reporter):
-        vocal_separation.run_vocal_separation(
-            input_path,
-            output_path=tmp_path / "out.flac",
-            block_seconds=0,
-            pad_seconds=0,
-            gpu_tier="standard",
-            device="xpu",
-            metadata_sink=meta,
-        )
+    vocal_separation.run_vocal_separation(input_path, output_path=tmp_path / "out.flac", block_seconds=1,
+                                          pad_seconds=0, gpu_tier="standard", metadata_sink=meta)
 
-    assert meta["device"] == "cpu"
-    assert [code for code, _ in reporter.messages] == ["cpu-fallback"]
-    code, message = reporter.messages[0]
-    assert message == (
-        "the Intel GPU was requested for vocal separation but the driver is "
-        "missing; falling back to CPU."
-    )
-
-
-def test_a_cuda_box_asked_for_the_intel_gpu_falls_back_to_cpu(
-    tmp_path: Path,
-    monkeypatch,
-) -> None:
-    """Asking for one family must not quietly run the other.
-
-    `--device xpu` on an NVIDIA machine used to mean "any GPU": the stage took
-    the CUDA card and recorded an Intel run. The contract allows the silent
-    substitution only the other way round -- `cuda` is the default and may land
-    on Intel -- so this is a fallback with a warning, not a reprogramming of
-    the run behind the user's back.
-    """
-
-    from finesub.reporting import NullReporter, reporting_to
-
-    class _Collect(NullReporter):
-        def __init__(self) -> None:
-            self.messages: list[tuple[str, str]] = []
-
-        def warning(self, code, message, **kwargs) -> None:  # noqa: D102
-            self.messages.append((code, message))
-
-    sample_rate = 8000
-    input_path = tmp_path / "input.wav"
-    _write_striped_source(input_path, sample_rate)
-    state = {"active": 0, "peak": 0, "calls": 0}
-    _install_counting_separator(monkeypatch, state, barrier_parties=1)
-    _fake_gpu(monkeypatch, family="cuda")
-    monkeypatch.setattr(
-        vocal_separation,
-        "xpu_unusable_reason",
-        lambda: "this machine has no Intel GPU",
-    )
-    monkeypatch.setattr(vocal_separation, "separator_worker_limit", lambda seconds: 1)
-
-    reporter = _Collect()
-    meta: dict = {}
-    with reporting_to(reporter):
-        vocal_separation.run_vocal_separation(
-            input_path,
-            output_path=tmp_path / "out.flac",
-            block_seconds=0,
-            pad_seconds=0,
-            gpu_tier="standard",
-            device="xpu",
-            metadata_sink=meta,
-        )
-
-    assert meta["device"] == "cpu"
-    assert meta["amp"] is False
-    assert [code for code, _ in reporter.messages] == ["cpu-fallback"]
-    assert reporter.messages[0][1] == (
-        "the Intel GPU was requested for vocal separation but this machine has "
-        "no Intel GPU; falling back to CPU."
-    )
+    assert (meta["device"], meta["amp"], meta["effective"]) == ("mps", False, 1)
+    assert state["peak"] == 1 and backends == ["mlx"]
+    assert workers == [2]  # cut as for a card of that tier, run one at a time
 
 
 def test_acquire_pins_autocast_on_the_pooled_clone(monkeypatch) -> None:
@@ -519,45 +432,16 @@ def test_acquire_pins_autocast_on_the_pooled_clone(monkeypatch) -> None:
     lease.release()
 
 
-def test_a_failed_intel_pin_is_recorded_as_the_cpu_run_it_is(monkeypatch) -> None:
-    """The plan said xpu; the wrapper never left the CPU. The records follow it.
+def test_a_failed_intel_pin_stops_the_task(monkeypatch) -> None:
+    """A version bump that renames what `_build_separator` steers leaves the library on the CPU: neither go on
+    there nor announce or record a run on the card."""
 
-    A version bump that renames what `_build_separator` steers leaves the
-    library on the CPU. Recording the plan would then make the artefact, the
-    support-level notice and the worker count describe a run that never touched
-    the card -- the one thing a user cannot check afterwards.
-    """
-
-    from finesub.reporting import NullReporter, reporting_to
-
-    class _Collect(NullReporter):
-        def __init__(self) -> None:
-            self.messages: list[tuple[str, str]] = []
-
-        def warning(self, code, message, **kwargs) -> None:  # noqa: D102
-            self.messages.append((code, message))
-
-    def announce(*args, **kwargs):  # pragma: no cover - must not be reached
-        raise AssertionError("a CPU landing must not be announced as accelerated")
-
-    monkeypatch.setattr(vocal_separation, "note_accelerated_stage", announce)
-    lease = SimpleNamespace(placement="cpu")
-    meta: dict = {"device": "xpu", "amp": True}
-
-    reporter = _Collect()
-    with reporting_to(reporter):
-        actual = vocal_separation._record_separation_placement(
-            "xpu", lease, metadata_sink=meta, use_amp=True
-        )
-
-    assert actual == "cpu"
-    assert meta["device"] == "cpu"
-    assert meta["amp"] is False
-    assert [code for code, _ in reporter.messages] == ["cpu-fallback"]
-    assert reporter.messages[0][1] == (
-        "vocal separation could not be steered to the Intel GPU; "
-        "running on the CPU."
+    monkeypatch.setattr(
+        vocal_separation, "note_accelerated_stage", lambda *a: pytest.fail("announced as accelerated")
     )
+    with pytest.raises(RuntimeError, match="could not be steered to the Intel GPU.*--device cpu"):
+        vocal_separation._check_separation_placement("xpu", SimpleNamespace(placement="cpu"))
+    vocal_separation._check_separation_placement("cpu", SimpleNamespace(placement="cpu"))
 
 
 def _install_counting_separator(monkeypatch, state: dict, *, barrier_parties: int):

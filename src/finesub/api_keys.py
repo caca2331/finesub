@@ -21,11 +21,15 @@ GEMINI_FREE_POOL = "gemini_free"
 GEMINI_PAID_POOL = "gemini_paid"
 EXA_POOL = "exa"
 TAVILY_POOL = "tavily"
+PARALLEL_POOL = "parallel"
+NIMBLE_POOL = "nimble"
 MOSS_PRO_POOL = "moss_pro"
 ELEVENLABS_POOL = "elevenlabs"
 QWEN_ASR_POOL = "qwen_asr"
 
 GEMMA4_GROUNDED_PROVIDER = "gemma4_grounded"
+#: Search vendors that answer without a key as well, up to a free allowance; `[providers] <name> = false` shuts both.
+KEYLESS_SEARCH_PROVIDERS = frozenset({EXA_POOL, PARALLEL_POOL, NIMBLE_POOL, TAVILY_POOL})
 
 
 @dataclass(frozen=True)
@@ -59,6 +63,8 @@ POOL_SPECS: Mapping[str, PoolSpec] = {
     GEMINI_PAID_POOL: PoolSpec("GEMINI_PAID", None),
     EXA_POOL: PoolSpec("EXA_KEYS", 3),
     TAVILY_POOL: PoolSpec("TAVILY_KEYS", 3),
+    PARALLEL_POOL: PoolSpec("PARALLEL_KEYS", 3),
+    NIMBLE_POOL: PoolSpec("NIMBLE_KEYS", 3),
     MOSS_PRO_POOL: PoolSpec("MOSS_PRO", 3),
     ELEVENLABS_POOL: PoolSpec("ELEVENLABS", 3),
     QWEN_ASR_POOL: PoolSpec("QWEN_ASR", 3),

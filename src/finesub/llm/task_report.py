@@ -13,6 +13,7 @@ from finesub.reporting import format_clock
 from finesub_bootstrap.fsops import write_atomic
 from .exchange_metadata import AGENT_SESSION_USAGE_FILENAME, is_session_response_record
 from .knowledge.base import TASK_ARTIFACT_FILENAME
+from .knowledge.feedback import UNSEARCHED_ARTIFACT_KIND, UNSEARCHED_WINDOW
 from . import token_books
 
 TASK_REPORT_FILENAME = "task-report.md"
@@ -210,8 +211,13 @@ def _flawed_section(records: Sequence[Mapping[str, Any]]) -> list[str]:
             continue
         if kind in ("correction_window_flawed", "research_flawed"):
             flawed[_flawed_key(kind, payload)] = _flawed_line(kind, payload)
+        elif kind == UNSEARCHED_ARTIFACT_KIND and payload.get("scope") == UNSEARCHED_WINDOW:
+            flawed[f"search:{payload.get('chunk_id')}"] = _bullet(
+                f"Window {payload.get('chunk_id')} ({format_clock(float(payload.get('start') or 0))}-"
+                f"{format_clock(float(payload.get('end') or 0))}): a web search failed ({payload.get('error')})")
         elif kind == "correction_window_response" and payload.get("validation_ok"):
             flawed.pop(str(payload.get("chunk_id")), None)
+            flawed.pop(f"search:{payload.get('chunk_id')}", None)
         elif kind in ("prepare_task_request", "prepare_task_response") and not payload.get("parse_error"):
             flawed.pop(_flawed_key(kind, payload), None)
     return ["", "## Accepted With Flaws", *flawed.values()] if flawed else []

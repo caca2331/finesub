@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import threading
-import time
 from pathlib import Path
+
+import httpx
+import pytest
 
 from finesub.llm.web_search import (
     ExtractRequest,
-    GEMMA4_SEARCH_BATCH_QUERY_LIMIT,
     QueryExtractResult,
     QuerySearchResult,
     SearchRequest,
@@ -21,11 +21,11 @@ from finesub.llm.web_search import (
 )
 from finesub.llm.routing.execution_policy import ExecutionSettings
 
-from .support.fakes import WarningCodeRecorder
 
 
 class FakeResponse:
-    def __init__(self, *, status_code: int = 200, payload=None, text: str = "") -> None:
+    def __init__(self, *, status_code: int = 200, payload=None, text: str = "", headers=None) -> None:
+        self.headers = headers or {}
         self.status_code = status_code
         self._payload = payload
         self.text = text or (json.dumps(payload) if payload is not None else "")
@@ -34,24 +34,6 @@ class FakeResponse:
         if self._payload is None:
             raise ValueError("not json")
         return self._payload
-
-    # The streamed side (Gemma4): the scripted body as one SSE chunk, closed
-    # with a finishReason the way a real stream closes.
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self.text.encode("utf-8")
-
-    def iter_lines(self):
-        payload = json.loads(json.dumps(self._payload))
-        for candidate in payload.get("candidates") or []:
-            candidate.setdefault("finishReason", "STOP")
-        yield "data: " + json.dumps(payload)
-        yield ""
 
 
 class FakeHttpClient:
@@ -70,10 +52,6 @@ class FakeHttpClient:
         self.calls.append(("post", url, kwargs))
         return self.script.pop(0)
 
-    def stream(self, method, url, **kwargs):
-        self.calls.append(("stream", url, kwargs))
-        return self.script.pop(0)
-
     def close(self) -> None:
         return None
 
@@ -90,6 +68,9 @@ def _client(script, calls, tmp_path: Path, **kwargs):
         exa_keys=[],
         gemma_keys=[],
         tavily_keys=["tvly-key"],
+        parallel_keys=[],
+        nimble_keys=[],
+        keyless_providers=(),
         state_path=tmp_path / "state.json",
         client_factory=factory,
         sleep_func=lambda _: None,
@@ -145,7 +126,7 @@ def test_disabled_search_providers_are_skipped_without_network_calls(tmp_path, m
 
     result = client.search("disabled providers")
 
-    assert result.error == "no provider available"
+    assert result.error.startswith("no provider available")
     assert calls == []
 
 
@@ -167,7 +148,7 @@ def test_agent_only_disables_gemma_model_fallback_even_if_explicitly_enabled(tmp
     result = client.search("must not call Gemini")
 
     assert client.provider_flags["gemma4"] is False
-    assert result.error == "no provider available"
+    assert result.error.startswith("no provider available")
     assert calls == []
 
 
@@ -338,462 +319,488 @@ def test_a_key_straddling_the_error_body_cut_is_not_half_quoted(tmp_path) -> Non
     assert secret[:10] not in event.detail and "[redacted]" in event.detail
 
 
-def test_exa_key_error_falls_back_to_gemma4_before_tavily(tmp_path) -> None:
-    calls = []
+def test_a_permanent_key_error_locks_immediately_without_retrying(tmp_path) -> None:
+    # A 402 (credits exhausted) or 401/403 cannot recover on retry; locking at
+    # once avoids ~63.5 s of wasted exponential backoff before falling back.
+    calls, waits = [], []
     script = [
-        FakeResponse(status_code=429, text="exa rate limited"),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '<gemma4_search_results>{"results":[{"id":"q1",'
-                                        '"query":"query","summary":"Gemma 摘要",'
-                                        '"sources":[{"title":"Gemma Source",'
-                                        '"url":"https://gemma.test/a"}]}]}'
-                                        "</gemma4_search_results>"
-                                    )
-                                }
-                            ]
-                        },
-                        "groundingMetadata": {
-                            "webSearchQueries": ["query"],
-                            "groundingChunks": [
-                                {
-                                    "web": {
-                                        "uri": "https://gemma.test/a",
-                                        "title": "Gemma Source",
-                                    }
-                                }
-                            ],
-                            "groundingSupports": [
-                                {
-                                    "segment": {"text": "接地句子"},
-                                    "groundingChunkIndices": [0],
-                                }
-                            ],
-                        },
-                    }
-                ],
-                "usageMetadata": {"promptTokenCount": 25},
-            }
-        ),
-    ]
-    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], gemma_keys=["gemma-key"])
-
-    result = client.search("query")
-
-    assert result.provider == "gemma4"
-    assert result.answer == "Gemma 摘要"
-    assert result.items[0].url == "https://gemma.test/a"
-    assert result.items[0].snippet == "接地句子"
-    assert [event.reason for event in result.fallbacks] == ["key_locked"]
-    assert [method for method, _, _ in calls] == ["post", "stream"]
-    assert "api.exa.ai/search" in calls[0][1]
-    assert "gemma-4-31b-it:streamGenerateContent?alt=sse" in calls[1][1]
-    gemma_payload = calls[1][2]["json"]
-    assert gemma_payload["tools"] == [{"google_search": {}}]
-    assert "<|think|>" in gemma_payload["contents"][0]["parts"][0]["text"]
-    assert "medium-depth thinking" in gemma_payload["contents"][0]["parts"][0]["text"]
-
-
-def test_gemma4_search_metadata_is_compact(tmp_path) -> None:
-    calls = []
-    script = [
-        FakeResponse(status_code=500, text="exa down"),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '<gemma4_search_results>{"results":[{"id":"q1",'
-                                        '"summary":"摘要","sources":[{"url":"https://a.test"}]}]}'
-                                        "</gemma4_search_results>"
-                                    )
-                                }
-                            ]
-                        },
-                        "groundingMetadata": {
-                            "webSearchQueries": ["q"],
-                            "groundingChunks": [
-                                {"web": {"uri": "https://a.test", "title": "A"}}
-                            ],
-                            "groundingSupports": [
-                                {
-                                    "segment": {"text": "A support"},
-                                    "groundingChunkIndices": [0],
-                                }
-                            ],
-                        },
-                    }
-                ]
-            }
-        ),
-    ]
-    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], gemma_keys=["gemma-key"])
-
-    metadata = search_results_metadata([client.search("q")])
-
-    provider_meta = metadata[0]["provider_metadata"]
-    assert provider_meta["web_search_queries"] == ["q"]
-    assert provider_meta["grounding_chunks"] == [{"title": "A", "url": "https://a.test"}]
-    assert provider_meta["grounding_supports"] == [
-        {"text": "A support", "groundingChunkIndices": [0]}
-    ]
-
-
-def test_gemma4_without_grounding_falls_back_to_tavily(tmp_path) -> None:
-    calls = []
-    script = [
-        FakeResponse(status_code=500, text="exa down"),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {"content": {"parts": [{"text": "ungrounded answer"}]}}
-                ]
-            }
-        ),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {"content": {"parts": [{"text": "still ungrounded"}]}}
-                ]
-            }
-        ),
-        FakeResponse(
-            payload={
-                "results": [
-                    {"title": "t", "url": "https://tv.test", "content": "tavily 命中"}
-                ]
-            }
-        ),
+        FakeResponse(status_code=402, text="No API credits available"),
+        _tavily_answer(),
     ]
     client = _client(
         script,
-        calls, tmp_path,
+        calls,
+        tmp_path,
         exa_keys=["exa-key"],
-        gemma_keys=["gemma-key"],
         tavily_keys=["tvly-key"],
+        max_retries=7,
+        sleep_func=waits.append,
+    )
+
+    result = client.search("query")
+
+    assert result.provider == "tavily"
+    assert [event.reason for event in result.fallbacks] == ["key_locked"]
+    assert len(calls) == 2 and waits == []
+
+
+def test_a_403_is_tried_once_more_and_never_locks_the_key(tmp_path) -> None:
+    # It may be about this one query (Exa's content policy), a proxy on the way, or Gemini having a bad moment.
+    calls, waits = [], []
+    blocked = '{"error":"rejected by content safety moderation","tag":"PROHIBITED_CONTENT"}'
+    script = [
+        FakeResponse(status_code=403, text=blocked),
+        FakeResponse(status_code=403, text=blocked),
+        _tavily_answer(),
+        FakeResponse(payload={"results": [{"title": "t", "url": "https://e.test", "summary": "exa 命中"}]}),
+    ]
+    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], max_retries=7, sleep_func=waits.append)
+
+    first, second = client.search("one"), client.search("two")
+
+    assert first.provider == "tavily" and waits == [0.5]
+    assert [event.reason for event in first.fallbacks] == ["key_refused"]
+    assert second.provider == "exa"
+
+
+def test_a_refused_key_is_asked_again_after_an_hour(tmp_path) -> None:
+    now = [1_000_000.0]
+    calls = []
+    exa_hit = FakeResponse(payload={"results": [{"title": "t", "url": "https://e.test", "summary": "exa 命中"}]})
+    script = [FakeResponse(status_code=402, text="no credits"), _tavily_answer(), _tavily_answer(), exa_hit]
+    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], now_func=lambda: now[0])
+
+    providers = []
+    for wait in (0, 59 * 60, 2 * 60):
+        now[0] += wait
+        providers.append(client.search(f"query {wait}").provider)
+
+    assert providers == ["tavily", "tavily", "exa"]
+
+
+_KEYLESS = ("parallel", "nimble")
+
+
+def _mcp_body(text: str) -> str:
+    return json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": text}]}}, ensure_ascii=False)
+
+
+def _parallel_body(results) -> str:
+    return _mcp_body(json.dumps({"search_id": "s", "results": results}, ensure_ascii=False))
+
+
+@pytest.mark.parametrize("wrap", ["{}", "event: message\ndata: {}\n\n"])
+def test_parallel_answers_after_exa_without_a_key(tmp_path, wrap) -> None:
+    calls = []
+    body = _parallel_body([{"title": "wiki", "url": "https://p.test", "excerpts": ["桑多涅\u2028", "愚人众"]}])
+    script = [FakeResponse(status_code=402, text="no credits"), FakeResponse(text=wrap.replace("{}", body))]
+    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], keyless_providers=_KEYLESS)
+
+    result = client.search("サンドローネ", guided_query="中文名")
+
+    assert result.provider == "parallel" and result.items[0].snippet == "桑多涅\u2028\n愚人众"
+    _, url, kwargs = calls[1]
+    assert url == "https://mcp.parallel.ai/mcp" and "Authorization" not in kwargs["headers"]
+    arguments = kwargs["json"]["params"]["arguments"]
+    assert arguments["objective"] == "中文名" and arguments["search_queries"] == ["サンドローネ"]
+
+
+def test_a_spent_keyless_allowance_moves_on_at_once_and_rests(tmp_path) -> None:
+    calls, waits = [], []
+    script = [
+        FakeResponse(text=json.dumps({"result": {"isError": True, "content": [{"type": "text", "text": "busy"}]}})),
+        FakeResponse(status_code=429, text="daily limit"),
+        _tavily_answer(),
+        FakeResponse(text=_parallel_body([{"title": "t", "url": "https://p.test", "excerpts": ["x"]}])),
+    ]
+    client = _client(script, calls, tmp_path, keyless_providers=_KEYLESS, max_retries=7, sleep_func=waits.append)
+
+    result = client.search("one")
+
+    assert result.provider == "tavily" and waits == []
+    assert [(event.provider, event.reason, event.detail) for event in result.fallbacks] == [
+        ("parallel", "provider_error", "tool call failed: busy"),
+        ("nimble", "key_locked", "HTTP 429: daily limit"),
+    ]
+    assert client.search("two").provider == "parallel"
+    assert client.keyless_pools["nimble"].locked_key_ids() == ["keyless"]
+
+
+@pytest.mark.parametrize("body", [{"message": "moved"}, {"results": []}])
+def test_a_keyless_vendor_with_nothing_to_show_passes_the_query_on(tmp_path, body) -> None:
+    script = [FakeResponse(text=_parallel_body([])), FakeResponse(payload=body), _tavily_answer()]
+    client = _client(script, [], tmp_path, keyless_providers=_KEYLESS)
+
+    result = client.search("query")
+
+    assert result.provider == "tavily"
+    assert [event.provider for event in result.fallbacks] == ["parallel", "nimble"]
+
+
+def test_nimble_reads_its_snippets_and_sends_no_key(tmp_path) -> None:
+    calls = []
+    hit = {"title": "t", "url": "https://n.test", "description": "nimble 命中"}
+    script = [FakeResponse(payload={"results": [hit]})]
+    client = _client(script, calls, tmp_path, tavily_keys=[], keyless_providers=("nimble",))
+
+    result = client.search("query")
+
+    assert (result.provider, result.items[0].snippet) == ("nimble", "nimble 命中")
+    assert "Authorization" not in calls[0][2]["headers"]
+    assert client.has_provider()
+
+
+def test_every_vendor_with_a_keyless_door_is_there_without_any_setup(tmp_path, monkeypatch) -> None:
+    from finesub import api_keys
+
+    monkeypatch.setattr(api_keys, "read_config", lambda: {"providers": {"nimble": False}})
+    client = _client([], [], tmp_path, tavily_keys=[], keyless_providers=api_keys.KEYLESS_SEARCH_PROVIDERS)
+
+    assert client.has_provider()
+    assert set(client.keyless_pools) == {"exa", "parallel", "tavily"}  # `false` shuts a vendor's keyless door too
+
+
+def _exa_body(*results) -> str:
+    return _mcp_body(json.dumps({"results": list(results)}, ensure_ascii=False))
+
+
+def test_exa_is_asked_without_a_key_first_and_aims_at_the_goal(tmp_path) -> None:
+    calls = []
+    hit = {"title": "wiki", "url": "https://e.test", "highlights": ["桑多涅"]}
+    client = _client([FakeResponse(text=_exa_body(hit))], calls, tmp_path, exa_keys=["k"], keyless_providers=("exa",))
+
+    result = client.search("サンドローネ", guided_query="中文名")
+
+    assert (result.provider, result.items[0].snippet) == ("exa", "桑多涅")
+    _, url, kwargs = calls[0]
+    assert url.startswith("https://mcp.exa.ai/mcp") and "x-api-key" not in kwargs["headers"]
+    arguments = kwargs["json"]["params"]["arguments"]
+    assert (arguments["query"], arguments["objective"], arguments["highlightsQuery"]) == ("サンドローネ", "中文名", "中文名")
+
+
+@pytest.mark.parametrize("refusal", [
+    dict(status_code=429, text="allowance", headers={"retry-after": "6043"}),
+    dict(status_code=403, text="proxied"),
+    dict(status_code=500, text="down"),
+    dict(text="{}"),
+    dict(text="not json"),
+])
+def test_a_keyless_door_that_fails_leaves_the_query_to_the_key(tmp_path, refusal) -> None:
+    calls, waits = [], []
+    answer = FakeResponse(payload={"results": [{"title": "t", "url": "https://e.test", "summary": "s"}]})
+    script = [FakeResponse(**refusal)] * (2 if refusal.get("status_code") == 500 else 1) + [answer]
+    client = _client(
+        script, calls, tmp_path, exa_keys=["exa-key"], keyless_providers=("exa",), max_retries=7, sleep_func=waits.append)
+
+    result = client.search("query")
+
+    assert result.provider == "exa" and calls[-1][2]["headers"] == {"x-api-key": "exa-key"}
+    assert sum(waits) <= 1
+
+
+def test_exas_rate_limit_told_in_a_successful_reply_is_waited_out(tmp_path) -> None:
+    waits = []
+    limited = {"result": {"isError": True, "content": [{"type": "text", "text": "You've hit Exa's free MCP rate limit."}]}}
+    hit = {"title": "t", "url": "https://e.test", "highlights": ["x"]}
+    script = [FakeResponse(payload=limited), FakeResponse(text=_exa_body(hit))]
+    client = _client(script, [], tmp_path, keyless_providers=("exa",), max_retries=7, sleep_func=waits.append)
+
+    assert client.search("query").provider == "exa" and waits == [2.0]
+
+
+def test_a_keyless_door_refused_through_its_waits_rests_a_minute_and_costs_no_pacing_meanwhile(tmp_path) -> None:
+    clock, waits = [1_800_000_000.0], []
+    busy = FakeResponse(status_code=429, text="busy", headers={"retry-after": "1"})
+    client = _client(
+        [busy, busy, busy, _tavily_answer(), _tavily_answer()], [], tmp_path, keyless_providers=("exa",), max_retries=7,
+        sleep_func=waits.append, now_func=lambda: clock[0], query_interval_seconds=100.0)
+
+    assert client.search("one").provider == "tavily"
+    assert len(waits) == 3 and sum(wait > 50 for wait in waits) == 1  # two waits, one pace between the two doors
+    clock[0] += 50
+    assert client.search("two").provider == "tavily"
+    assert len(waits) == 4  # the resting door was neither asked nor paced for
+
+
+@pytest.mark.parametrize("read", [False, True])
+def test_a_key_that_brings_nothing_leaves_the_request_to_the_next_vendor(tmp_path, read) -> None:
+    script = [FakeResponse(payload={"results": []}), FakeResponse(payload={"results": [{"url": "u", "raw_content": "x"}]})]
+    client = _client(script, [], tmp_path, exa_keys=["exa-key"])
+
+    result = client.extract("https://e.test") if read else client.search("query")
+
+    assert result.provider == "tavily" and [event.provider for event in result.fallbacks] == ["exa"]
+
+
+def test_a_keyless_door_that_hangs_is_left_after_one_short_timeout(tmp_path) -> None:
+    timeouts = []
+
+    class Hanging(FakeHttpClient):
+        def post(self, url, **kwargs):
+            timeouts.append((url, self.timeout.read))
+            if "mcp" in url:
+                raise httpx.ReadTimeout("slow")
+            return super().post(url, **kwargs)
+
+    hit = FakeResponse(payload={"results": [{"title": "t", "url": "https://e.test", "summary": "s"}]})
+    client = _client(
+        [hit], [], tmp_path, exa_keys=["exa-key"], keyless_providers=("exa",), max_retries=7,
+        client_factory=lambda **kwargs: Hanging([hit], [], **kwargs))
+
+    assert client.search("query").provider == "exa"
+    assert [seconds for _, seconds in timeouts] == [20.0, 60.0]
+
+
+def test_a_keyless_refusal_of_a_second_is_waited_out_and_a_long_one_rests_that_long(tmp_path) -> None:
+    clock, waits = [1_800_000_000.0], []
+    hit = {"title": "t", "url": "https://e.test", "highlights": ["x"]}
+    script = [
+        FakeResponse(status_code=429, text="busy", headers={"retry-after": "1"}), FakeResponse(text=_exa_body(hit)),
+        FakeResponse(status_code=429, text="day", headers={"retry-after": "6000"}), _tavily_answer(),
+        _tavily_answer(),
+        FakeResponse(text=_exa_body(hit)),
+    ]
+    client = _client(
+        script, [], tmp_path, keyless_providers=("exa",), max_retries=7, sleep_func=waits.append,
+        now_func=lambda: clock[0])
+
+    assert client.search("one").provider == "exa" and waits == [1.0]
+    assert client.search("two").provider == "tavily"
+    clock[0] += 5900
+    assert client.search("three").provider == "tavily"
+    clock[0] += 200
+    assert client.search("four").provider == "exa"
+
+
+def test_parallel_and_nimble_take_a_key_after_their_keyless_doors(tmp_path) -> None:
+    calls = []
+    spent = FakeResponse(status_code=429, text="spent")
+    script = [
+        spent, FakeResponse(status_code=402, text="no credits"), spent,
+        FakeResponse(payload={"results": [{"title": "t", "url": "https://n.test", "description": "x"}]}),
+    ]
+    client = _client(
+        script, calls, tmp_path, parallel_keys=["p-key"], nimble_keys=["n-key"], keyless_providers=_KEYLESS)
+
+    assert client.search("query").provider == "nimble"
+    assert [url.split("/")[2] for _, url, _ in calls] == [
+        "mcp.parallel.ai", "api.parallel.ai", "api.nimbleway.com", "api.nimbleway.com"]
+    assert calls[1][2]["headers"] == {"x-api-key": "p-key"}
+    assert [kwargs["headers"] for *_, kwargs in calls[2:]] == [{}, {"Authorization": "Bearer n-key"}]
+
+
+def test_exa_and_tavily_read_a_page_without_a_key(tmp_path) -> None:
+    calls = []
+    script = [
+        FakeResponse(text=_mcp_body("# 櫻川めぐ\nURL: https://w.test\nPublished: 2026-11-22\n\n歌手、声優\n\nRoselia")),
+        FakeResponse(text=_mcp_body("Error fetching page")),
+        FakeResponse(payload={"results": [{"raw_content": "全文"}]}),
+    ]
+    client = _client(script, calls, tmp_path, tavily_keys=[], keyless_providers=("exa", "tavily"))
+
+    page = client.extract("https://w.test", "代表作")
+    assert (page.provider, page.title, page.content) == ("exa", "櫻川めぐ", "歌手、声優\n\nRoselia")
+    assert calls[0][2]["json"]["params"]["arguments"]["query"] == "代表作"
+    other = client.extract("https://x.test")
+    assert (other.provider, other.content) == ("tavily", "全文")
+    assert calls[2][2]["headers"] == {"X-Tavily-Access-Mode": "keyless"}
+
+
+def test_a_429_key_error_still_retries_before_locking(tmp_path) -> None:
+    calls, waits = [], []
+    script = [
+        FakeResponse(status_code=429, text="rate limited"),
+        FakeResponse(status_code=429, text="still limited"),
+        _tavily_answer(),
+    ]
+    client = _client(
+        script,
+        calls,
+        tmp_path,
+        exa_keys=["exa-key"],
+        tavily_keys=["tvly-key"],
+        max_retries=1,
+        sleep_func=waits.append,
+    )
+
+    result = client.search("query")
+
+    assert result.provider == "tavily"
+    assert [event.reason for event in result.fallbacks] == ["key_locked"]
+    assert len(calls) == 3 and waits == [0.5]
+
+
+def test_exa_key_error_falls_back_to_tavily_before_gemma4(tmp_path) -> None:
+    calls = []
+    script = [
+        FakeResponse(status_code=402, text="exa no credits"),
+        _tavily_answer(),
+    ]
+    client = _client(
+        script,
+        calls,
+        tmp_path,
+        exa_keys=["exa-key"],
+        tavily_keys=["tvly-key"],
+        gemma_keys=["gemma-key"],
     )
 
     result = client.search("query")
 
     assert result.provider == "tavily"
     assert result.items[0].snippet == "tavily 命中"
-    assert [event.provider for event in result.fallbacks] == ["exa", "gemma4"]
+    assert [(event.provider, event.reason) for event in result.fallbacks] == [("exa", "key_locked")]
+    assert [method for method, _, _ in calls] == ["post", "post"]
+    assert "api.exa.ai/search" in calls[0][1]
+    assert "api.tavily.com/search" in calls[1][1]
 
 
-class FakeStream(FakeResponse):
-    """A 200 whose SSE body is given line by line."""
+def _gemma_answer(text="Gemma Source: 接地句子", *, sources=(("gemma.test", "https://gemma.test/a"),)) -> FakeResponse:
+    return FakeResponse(
+        payload={
+            "candidates": [
+                {
+                    "content": {"parts": [{"text": "想一想", "thought": True}, {"text": text}]},
+                    "groundingMetadata": {
+                        "webSearchQueries": ["query"],
+                        "groundingChunks": [{"web": {"uri": uri, "title": title}} for title, uri in sources],
+                    },
+                }
+            ]
+        }
+    )
 
-    def __init__(self, lines) -> None:
-        super().__init__(status_code=200, text="")
-        self._lines = lines
 
-    def iter_lines(self):
-        yield from self._lines
+def test_tavily_failure_falls_back_to_gemma4(tmp_path) -> None:
+    calls = []
+    script = [
+        FakeResponse(status_code=429, text="exa rate limited"),
+        FakeResponse(status_code=432, text="tavily quota exceeded"),
+        _gemma_answer(),
+    ]
+    client = _client(
+        script, calls, tmp_path, exa_keys=["exa-key"], tavily_keys=["tvly-key"], gemma_keys=["gemma-key"]
+    )
+
+    result = client.search("サンドローネ", guided_query="官方中文名")
+
+    assert (result.provider, result.answer) == ("gemma4", "Gemma Source: 接地句子")
+    assert [(item.title, item.url) for item in result.items] == [("gemma.test", "https://gemma.test/a")]
+    assert [(event.provider, event.reason) for event in result.fallbacks] == [
+        ("exa", "key_locked"),
+        ("tavily", "key_locked"),
+    ]
+    assert "gemma-4-26b-a4b-it:generateContent" in calls[2][1]
+    payload = calls[2][2]["json"]
+    assert payload["tools"] == [{"google_search": {}}]
+    prompt = payload["contents"][0]["parts"][0]["text"]
+    assert "exactly this query: サンドローネ\n" in prompt and "官方中文名" in prompt
+    assert search_results_metadata([result])[0]["provider_metadata"] == {
+        "web_search_queries": ["query"],
+        "grounding_chunks": [{"title": "gemma.test", "url": "https://gemma.test/a"}],
+    }
 
 
-_TAVILY_HIT = {"results": [{"title": "t", "url": "https://tv.test", "content": "tavily 命中"}]}
+def test_gemma4_is_asked_again_when_it_lost_its_search(tmp_path) -> None:
+    # Seen 2026-12-25: an empty turn, or text from memory with no source, on a query answered the next time.
+    calls = []
+    empty = FakeResponse(payload={"candidates": [{"content": {"parts": []}, "finishReason": "STOP"}]})
+    script = [_gemma_answer("凭记忆说的", sources=()), empty, _gemma_answer()]
+    client = _client(script, calls, tmp_path, tavily_keys=[], gemma_keys=["gemma-key"], max_retries=7)
+
+    assert client.search("query").answer == "Gemma Source: 接地句子"
+    assert len(calls) == 3
+
+
+def test_an_answer_without_sources_is_an_error_not_a_result(tmp_path) -> None:
+    client = _client([_gemma_answer(sources=())], [], tmp_path, tavily_keys=[], gemma_keys=["gemma-key"])
+
+    result = client.search("query")
+
+    assert result.error and not result.answer
+    assert [(event.provider, event.reason) for event in result.fallbacks] == [("gemma4", "provider_error")]
+
+
+def test_five_queries_of_one_tool_call_outlast_an_overloaded_gemma4(tmp_path, monkeypatch) -> None:
+    """agy cuts a tool call off after three minutes; the tool asks its queries one by one."""
+    from finesub.llm import web_search
+
+    clock = [0.0]
+    monkeypatch.setattr(web_search.time, "monotonic", lambda: clock[0])
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    calls = []
+    client = _client(
+        [FakeResponse(status_code=503, text="overloaded")] * 40 + [_gemma_answer()], calls, tmp_path, tavily_keys=[],
+        gemma_keys=["gemma-key"], max_retries=7, sleep_func=sleep, gemma_rate_limiter=_Limiter(),
+    )
+
+    first = client.search("one")
+    spent_on_the_first = clock[0]
+    rest = [client.search(query) for query in ("two", "three", "four", "five")]
+
+    assert all(result.error for result in (first, *rest))
+    assert spent_on_the_first <= 35 and clock[0] <= 35 + 4 * 15
+    assert len(calls) >= 5 * 4
 
 
 def test_gemma4_key_error_locks_the_key_and_redacts_it(tmp_path) -> None:
     calls = []
     script = [
         FakeResponse(status_code=429, text="quota exhausted for gemma-key"),
-        FakeResponse(payload=_TAVILY_HIT),
-    ]
-    client = _client(script, calls, tmp_path, gemma_keys=["gemma-key"], tavily_keys=["tvly-key"])
-
-    result = client.search("query")
-
-    assert result.provider == "tavily"
-    (event,) = result.fallbacks
-    assert (event.provider, event.reason) == ("gemma4", "key_locked")
-    assert "gemma-key" not in event.detail and "[redacted]" in event.detail
-
-
-def test_gemma4_error_inside_a_200_stream_is_classified_by_its_own_code(tmp_path) -> None:
-    """Gemini reports exhaustion mid-stream as an error event on a 200; the
-    key must lock exactly as for an HTTP 429."""
-
-    calls = []
-    script = [
-        FakeStream(
-            [
-                'data: {"error": {"code": 429, "message": "Resource exhausted", "status": "RESOURCE_EXHAUSTED"}}',
-                "",
-            ]
-        ),
-        FakeResponse(payload=_TAVILY_HIT),
-    ]
-    client = _client(script, calls, tmp_path, gemma_keys=["gemma-key"], tavily_keys=["tvly-key"])
-
-    result = client.search("query")
-
-    assert result.provider == "tavily"
-    assert [(event.provider, event.reason) for event in result.fallbacks] == [("gemma4", "key_locked")]
-
-
-def test_gemma4_retries_without_visible_thinking_when_grounding_is_empty(tmp_path) -> None:
-    calls = []
-    script = [
-        FakeResponse(status_code=500, text="exa down"),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {"content": {"parts": [{"text": "thinking but no chunks"}]}}
-                ],
-                "usageMetadata": {"promptTokenCount": 20},
-            }
-        ),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '<gemma4_search_results>{"results":[{"id":"q1",'
-                                        '"summary":"retry 摘要",'
-                                        '"sources":[{"url":"https://retry.test"}]}]}'
-                                        "</gemma4_search_results>"
-                                    )
-                                }
-                            ]
-                        },
-                        "groundingMetadata": {
-                            "webSearchQueries": ["q"],
-                            "groundingChunks": [
-                                {"web": {"uri": "https://retry.test", "title": "Retry"}}
-                            ],
-                        },
-                    }
-                ],
-            }
-        ),
-    ]
-    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], gemma_keys=["gemma-key"])
-
-    result = client.search("q")
-
-    assert result.provider == "gemma4"
-    assert result.items[0].url == "https://retry.test"
-    assert result.metadata["retried_without_visible_thinking"] is True
-    first_prompt = calls[1][2]["json"]["contents"][0]["parts"][0]["text"]
-    retry_prompt = calls[2][2]["json"]["contents"][0]["parts"][0]["text"]
-    assert "<|think|>" in first_prompt
-    assert "<|think|>" not in retry_prompt
-
-
-def test_gemma4_search_batches_pending_queries_at_eight_per_pass(tmp_path) -> None:
-    def gemma_payload(count: int):
-        rows = [
-            {
-                "id": f"q{idx + 1}",
-                "summary": f"摘要 {idx + 1}",
-                "sources": [{"url": f"https://gemma.test/{idx + 1}"}],
-            }
-            for idx in range(count)
-        ]
-        chunks = [
-            {
-                "web": {
-                    "uri": f"https://gemma.test/{idx + 1}",
-                    "title": f"Source {idx + 1}",
-                }
-            }
-            for idx in range(count)
-        ]
-        return {
-            "candidates": [
-                {
-                    "content": {
-                        "parts": [
-                            {
-                                "text": (
-                                    "<gemma4_search_results>"
-                                    + json.dumps({"results": rows}, ensure_ascii=False)
-                                    + "</gemma4_search_results>"
-                                )
-                            }
-                        ]
-                    },
-                    "groundingMetadata": {
-                        "webSearchQueries": [f"query-{idx + 1:02d}" for idx in range(count)],
-                        "groundingChunks": chunks,
-                    },
-                }
-            ],
-        }
-
-    calls = []
-    script = [
-        FakeResponse(payload=gemma_payload(GEMMA4_SEARCH_BATCH_QUERY_LIMIT)),
-        FakeResponse(payload=gemma_payload(1)),
     ]
     client = _client(script, calls, tmp_path, gemma_keys=["gemma-key"], tavily_keys=[])
 
-    results = client.search_many(
-        [f"query-{idx + 1:02d}" for idx in range(GEMMA4_SEARCH_BATCH_QUERY_LIMIT + 1)]
-    )
+    result = client.search("query")
 
-    assert len(results) == GEMMA4_SEARCH_BATCH_QUERY_LIMIT + 1
-    assert {result.provider for result in results} == {"gemma4"}
-    gemma_calls = [call for call in calls if "gemma-4-31b-it:streamGenerateContent" in call[1]]
-    assert len(gemma_calls) == 2
-    first_prompt = gemma_calls[0][2]["json"]["contents"][0]["parts"][0]["text"]
-    second_prompt = gemma_calls[1][2]["json"]["contents"][0]["parts"][0]["text"]
-    assert "query-08" in first_prompt
-    assert "query-09" not in first_prompt
-    assert "query-09" in second_prompt
-
-
-def test_gemma4_uses_long_provider_specific_timeout(tmp_path) -> None:
-    calls = []
-    script = [
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '<gemma4_search_results>{"results":[{"id":"q1",'
-                                        '"summary":"摘要",'
-                                        '"sources":[{"url":"https://timeout.test"}]}]}'
-                                        "</gemma4_search_results>"
-                                    )
-                                }
-                            ]
-                        },
-                        "groundingMetadata": {
-                            "groundingChunks": [
-                                {"web": {"uri": "https://timeout.test", "title": "Timeout"}}
-                            ]
-                        },
-                    }
-                ]
-            }
-        )
-    ]
-    clients = []
-
-    class RecordingHttpClient(FakeHttpClient):
-        def __init__(self, script, calls, *, timeout: float) -> None:
-            super().__init__(script, calls, timeout=timeout)
-            clients.append(self)
-
-    def factory(**factory_kwargs):
-        return RecordingHttpClient(script, calls, **factory_kwargs)
-
-    client = WebSearchClient(
-        exa_keys=[],
-        gemma_keys=["gemma-key"],
-        tavily_keys=[],
-        state_path=tmp_path / "state.json",
-        client_factory=factory,
-        query_interval_seconds=0.0,
-        max_retries=0,
-    )
-
-    result = client.search("q")
-
-    assert result.provider == "gemma4"
-    # The whole-call deadline; httpx's own read timeout is set to the same.
-    assert clients[0].timeout.read == 600.0
-
-
-_GEMMA4_ANSWER = {
-    "candidates": [
-        {
-            "content": {
-                "parts": [
-                    {
-                        "text": (
-                            '<gemma4_search_results>{"results":[{"id":"q1",'
-                            '"summary":"摘要","sources":[{"url":"https://hedge.test"}]}]}'
-                            "</gemma4_search_results>"
-                        )
-                    }
-                ]
-            },
-            "groundingMetadata": {
-                "groundingChunks": [{"web": {"uri": "https://hedge.test", "title": "Hedge"}}]
-            },
-        }
-    ]
-}
+    assert result.error
+    (event,) = result.fallbacks
+    assert (event.provider, event.reason) == ("gemma4", "key_locked")
+    assert "gemma-key" not in event.detail and "[redacted]" in event.detail
 
 
 class _Limiter:
     """Records the Gemma4 limiter calls; never waits."""
 
     def __init__(self) -> None:
-        self.acquired: list[int] = []
         self.key_ids: list[str] = []
 
     def acquire(self, endpoint, estimated_input_tokens, *, key_id="", **_kwargs):
-        self.acquired.append(estimated_input_tokens)
-        self.key_ids.append(key_id)
-
-    def settle(self, *_args, key_id="", **_kwargs) -> None:
         self.key_ids.append(key_id)
 
 
-def _gemma4_pair(tmp_path, monkeypatch, *sends):
-    """A Gemma4-only client whose soft timeout is 0.1 s; request n runs
-    `sends[n](progress)`."""
-
+def test_a_429_that_outlasts_gemma4s_time_does_not_lock_its_key(tmp_path, monkeypatch) -> None:
+    # It may be the minute's limit, shared with another process on the same key.
     from finesub.llm import web_search
 
-    calls = iter(sends)
-    monkeypatch.setattr(
-        web_search, "stream_within_deadline", lambda url, *, progress, **_: next(calls)(progress)
-    )
-    limiter = _Limiter()
+    clock = [0.0]
+    monkeypatch.setattr(web_search.time, "monotonic", lambda: clock[0])
+    busy = [FakeResponse(status_code=429, text="too many requests")] * 7
     client = _client(
-        [], [], tmp_path, gemma_keys=["gemma-key"], tavily_keys=[], gemma_timeout_seconds=0.2,
-        gemma_rate_limiter=limiter,
-    )
-    codes: list[str] = []
-
-    return client, limiter, codes, WarningCodeRecorder(codes)
-
-
-def _silent_until_closed(progress):
-    from finesub.llm.http import StreamCancelled
-
-    while not progress.cancelled:
-        time.sleep(0.01)
-    raise StreamCancelled("closed")
-
-
-def test_a_silent_gemma4_call_gets_a_backup_that_counts_toward_its_limits(tmp_path, monkeypatch) -> None:
-    from finesub.reporting import reporting_to
-
-    client, limiter, codes, reporter = _gemma4_pair(
-        tmp_path, monkeypatch, _silent_until_closed, lambda progress: _GEMMA4_ANSWER
+        [*busy, _gemma_answer()], [], tmp_path, tavily_keys=[], gemma_keys=["key-1", "key-2"], max_retries=7,
+        sleep_func=lambda seconds: clock.__setitem__(0, clock[0] + seconds), gemma_rate_limiter=_Limiter(),
     )
 
-    with reporting_to(reporter):
-        result = client.search("q")
+    result = client.search("query")
 
-    assert result.provider == "gemma4"
-    assert codes == ["llm-api-soft-timeout", "llm-api-backup-outcome"]
-    # The first call's reservation, then the backup's: the same input twice.
-    assert len(limiter.acquired) == 2 and limiter.acquired[0] == limiter.acquired[1]
-    # Audit A-10: booked in the key's own bucket, as the main path books --
-    # not one bucket for the whole pool.
-    assert set(limiter.key_ids) == {client.gemma_entries[0].key_id}
+    assert result.provider == "gemma4"  # the second key's turn
+    assert [event.reason for event in result.fallbacks] == ["key_refused"]
+    assert client.gemma_pool.locked_key_ids() == []
+
+
+def test_every_gemma4_request_is_booked_on_its_key(tmp_path) -> None:
+    # Audit A-10: in the key's own bucket, as the main path books -- not one bucket for the whole pool. A failed
+    # request counts at Google too.
+    limiter = _Limiter()
+    script = [FakeResponse(status_code=503, text="overloaded"), _gemma_answer()]
+    client = _client(
+        script, [], tmp_path, tavily_keys=[], gemma_keys=["gemma-key"], max_retries=1, gemma_rate_limiter=limiter
+    )
+
+    assert client.search("query").provider == "gemma4"
+    assert limiter.key_ids == [client.gemma_entries[0].key_id] * 2
 
 
 def test_clients_without_their_own_ledger_share_the_process_limiter() -> None:
@@ -812,44 +819,9 @@ def test_clients_without_their_own_ledger_share_the_process_limiter() -> None:
         shared_rate_limiter.cache_clear()
 
 
-def test_a_failed_gemma4_request_keeps_its_partial_text(tmp_path, monkeypatch) -> None:
-    from finesub.llm import http as llm_http
-
-    # Events, not fixed sleeps: the backup goes out from a timer thread after
-    # 0.1 s of silence, and on a loaded CI runner a first request that gave up
-    # after a fixed 0.15 s could fail before its backup was ever sent.
-    backup_sent = threading.Event()
-    first_failed = threading.Event()
-
-    def breaks_off(progress):
-        progress.headers()
-        progress.output("half of a search answer")
-        backup_sent.wait(5.0)
-        first_failed.set()
-        raise RuntimeError("HTTP 500: internal")
-
-    def answers_after_the_first_failed(progress):
-        backup_sent.set()
-        progress.headers()
-        progress.output("unused")
-        first_failed.wait(5.0)
-        return _GEMMA4_ANSWER
-
-    client, _limiter, _codes, _reporter = _gemma4_pair(
-        tmp_path, monkeypatch, breaks_off, answers_after_the_first_failed
-    )
-
-    assert client.search("q").provider == "gemma4"
-
-    kept = list((llm_http.resolve_logs_dir() / llm_http.PARTIAL_TEXT_DIR).iterdir())
-    assert len(kept) == 1
-    text = kept[0].read_text(encoding="utf-8")
-    assert "why: HTTP 500: internal" in text and text.endswith("half of a search answer")
-
-
 def test_tavily_search_requests_advanced_answer_and_ten_results(tmp_path) -> None:
     calls = []
-    script = [FakeResponse(payload={"results": []})]
+    script = [FakeResponse(payload={"answer": "a", "results": []})]
     client = _client(script, calls, tmp_path)
 
     client.search("query")
@@ -912,55 +884,21 @@ def test_extract_falls_back_from_exa_to_tavily(tmp_path) -> None:
 def test_extract_falls_back_from_exa_to_gemma4_and_decodes_url_in_prompt(tmp_path) -> None:
     calls = []
     encoded_url = "https://zh.moegirl.org.cn/%E8%87%B3%E5%86%AC%E5%9C%B0%E5%8C%BA"
-    decoded_url = "https://zh.moegirl.org.cn/至冬地区"
     script = [
         FakeResponse(status_code=402, text="exa payment required"),
-        FakeResponse(
-            payload={
-                "candidates": [
-                    {
-                        "content": {
-                            "parts": [
-                                {
-                                    "text": (
-                                        '<gemma4_extract_results>{"results":[{"id":"u1",'
-                                        f'"url":"{decoded_url}","title":"至冬地区",'
-                                        '"content":"整页摘要",'
-                                        f'"sources":[{{"title":"至冬地区","url":"{decoded_url}"}}]'
-                                        "}]}</gemma4_extract_results>"
-                                    )
-                                }
-                            ]
-                        },
-                        "groundingMetadata": {
-                            "webSearchQueries": [decoded_url],
-                            "groundingChunks": [
-                                {"web": {"uri": decoded_url, "title": "至冬地区"}}
-                            ],
-                            "groundingSupports": [
-                                {
-                                    "segment": {"text": "正文支持句"},
-                                    "groundingChunkIndices": [0],
-                                }
-                            ],
-                        },
-                    }
-                ]
-            }
-        ),
+        _gemma_answer("整页摘要", sources=(("moegirl.org.cn", "https://redirect.test/a"),)),
+        _gemma_answer("PAGE_NOT_FOUND", sources=(("other.test", "https://redirect.test/b"),)),
+        _gemma_answer("别的网站上的内容", sources=(("other.test", "https://redirect.test/b"),)),
     ]
-    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], gemma_keys=["gemma-key"])
+    client = _client(script, calls, tmp_path, exa_keys=["exa-key"], tavily_keys=[], gemma_keys=["gemma-key"])
 
     result = client.extract(encoded_url, guided_query="历史")
 
-    assert result.provider == "gemma4"
-    assert result.title == "至冬地区"
-    assert "整页摘要" in result.content
-    assert "正文支持句" in result.content
+    assert (result.provider, result.content) == ("gemma4", "整页摘要")
     prompt = calls[1][2]["json"]["contents"][0]["parts"][0]["text"]
-    assert decoded_url in prompt
-    assert encoded_url in prompt
-    assert result.metadata["decoded_url"] == decoded_url
+    assert "https://zh.moegirl.org.cn/至冬地区" in prompt and "about: 历史" in prompt
+    assert not client.extract("https://other.test/page").ok
+    assert not client.extract("https://nowhere.test/page").ok
 
 
 def test_extract_reports_error_when_all_providers_fail(tmp_path) -> None:
@@ -976,7 +914,7 @@ def test_extract_reports_error_when_all_providers_fail(tmp_path) -> None:
 
 def test_search_request_guided_query_is_carried_into_search_many(tmp_path) -> None:
     calls = []
-    script = [FakeResponse(payload={"results": []})]
+    script = [FakeResponse(payload={"answer": "a", "results": []})]
     client = _client(script, calls, tmp_path, exa_keys=["exa-key"])
 
     client.search_many([SearchRequest(query="q1", guided_query="focus")])
@@ -1022,7 +960,7 @@ def test_extract_many_dedupes_on_url_and_guided_query(tmp_path) -> None:
 
 def test_search_many_dedupes_on_query_and_guided_query(tmp_path) -> None:
     calls = []
-    script = [FakeResponse(payload={"results": []}), FakeResponse(payload={"results": []})]
+    script = [FakeResponse(payload={"answer": "a", "results": []}), FakeResponse(payload={"answer": "a", "results": []})]
     client = _client(script, calls, tmp_path, exa_keys=["exa-key"])
 
     results = client.search_many(
@@ -1071,7 +1009,7 @@ def test_tavily_quota_error_locks_key_and_retries_next_pool_key(tmp_path) -> Non
             }
         ),
         # Second query prefers the most recently successful key.
-        FakeResponse(payload={"results": []}),
+        FakeResponse(payload={"answer": "a", "results": []}),
     ]
     client = _client(script, calls, tmp_path, tavily_keys=["bad-key", "good-key"])
 
@@ -1128,8 +1066,8 @@ def test_all_tavily_pool_keys_locked_reports_error_result(tmp_path) -> None:
 def test_search_many_dedupes_caps_and_paces(tmp_path) -> None:
     calls = []
     script = [
-        FakeResponse(payload={"results": []}),
-        FakeResponse(payload={"results": []}),
+        FakeResponse(payload={"answer": "a", "results": []}),
+        FakeResponse(payload={"answer": "a", "results": []}),
     ]
     client = _client(script, calls, tmp_path)
 
@@ -1193,73 +1131,6 @@ def test_search_results_metadata_is_compact() -> None:
     assert metadata[0]["urls"] == ["https://a.test"]
     assert metadata[0]["fallbacks"] == []
     assert "snippet" not in metadata[0]
-
-
-def test_a_query_the_model_skipped_is_reported_rather_than_invented() -> None:
-    """A result with no `error` counts as success and never falls through.
-
-    The loop built one result per request unconditionally, so a query the model
-    simply did not answer came back "successful" with the *batch's* grounding
-    chunks as its sources and the raw model text as its summary -- one query's
-    findings served as another's, and no fallback to Tavily because it was
-    never pending. The same fabricated evidence then decremented the fact's
-    priority in the search loop, marking it as progressed.
-    """
-    from finesub.llm.web_search import _gemma4_rows_by_request
-
-    # The model answered only the first of three.
-    text = (
-        "<gemma4_search_results>"
-        '{"results": [{"id": "q1", "summary": "about A"}]}'
-        "</gemma4_search_results>"
-    )
-    rows = _gemma4_rows_by_request(
-        text,
-        tag="gemma4_search_results",
-        row_key="results",
-        expected_ids=["q1", "q2", "q3"],
-    )
-
-    assert set(rows) == {"q1"}, "q2/q3 must not be conjured from position"
-
-
-def test_a_partial_unlabelled_answer_is_not_matched_by_position() -> None:
-    """Rows for q1 and q3 used to be read as q1 and q2."""
-    from finesub.llm.web_search import _gemma4_rows_by_request
-
-    text = (
-        "<gemma4_search_results>"
-        '{"results": [{"summary": "first"}, {"summary": "third"}]}'
-        "</gemma4_search_results>"
-    )
-    rows = _gemma4_rows_by_request(
-        text,
-        tag="gemma4_search_results",
-        row_key="results",
-        expected_ids=["q1", "q2", "q3"],
-    )
-
-    assert rows == {}, "an incomplete unlabelled batch is not positional"
-
-
-def test_a_complete_unlabelled_answer_is_still_matched_by_position() -> None:
-    """Position stays trustworthy when every request got a row."""
-    from finesub.llm.web_search import _gemma4_rows_by_request
-
-    text = (
-        "<gemma4_search_results>"
-        '{"results": [{"summary": "first"}, {"summary": "second"}]}'
-        "</gemma4_search_results>"
-    )
-    rows = _gemma4_rows_by_request(
-        text,
-        tag="gemma4_search_results",
-        row_key="results",
-        expected_ids=["q1", "q2"],
-    )
-
-    assert set(rows) == {"q1", "q2"}
-    assert rows["q2"]["summary"] == "second"
 
 
 def test_every_provider_request_says_one_line_about_itself(tmp_path) -> None:

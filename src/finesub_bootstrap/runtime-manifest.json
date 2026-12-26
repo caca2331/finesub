@@ -68,7 +68,8 @@
     },
     {
       "id": "yt-dlp",
-      "version": "2026.8.19",
+      "follows_pypi": "yt-dlp",
+      "version": "2026.12.12",
       "destination": "runtime",
       "directory": "yt-dlp",
       "archive_type": "zip",
@@ -76,9 +77,9 @@
         "yt_dlp/__init__.py"
       ],
       "asset": {
-        "url": "https://files.pythonhosted.org/packages/69/b2/8cd1613f56eed7ceb64fbd4df3f1c01246bfb098e6f398228bafda22b80b/yt_dlp-2026.8.19-py3-none-any.whl",
-        "size": 3185533,
-        "sha256": "1d57897e94c6665a0a6f9bc54b34e584284e32c034ffab3a7df25d8f7b24eedf"
+        "url": "https://files.pythonhosted.org/packages/c8/b0/648ddb4e9c0a03af66f85e363f8034def1ca281c48e73118238e00676299/yt_dlp-2026.12.12-py3-none-any.whl",
+        "size": 3201786,
+        "sha256": "76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974"
       }
     },
     {

@@ -605,7 +605,7 @@ def _part(model, processor, audio: np.ndarray, pcm: np.ndarray, spans: list[tupl
     if p.acoustic:
         events.append({"kind": "acoustic", "segments": p.acoustic})
     p.dec = None  # free the pass's K/V buffers and graphs before any window
-    torch.cuda.empty_cache()
+    D.release_memory()
     fills = 0
     dur = len(audio) / D.SR
     # (start, end, kind): a `cont` goes on from where a window that hit its token budget stopped. The gaps are the
@@ -624,7 +624,7 @@ def _part(model, processor, audio: np.ndarray, pcm: np.ndarray, spans: list[tupl
         extra = [{**s, "start": s["start"] + lo, "end": s["end"] + lo} for s in sub.run()]
         capped = sub.capped
         sub.dec = None
-        torch.cuda.empty_cache()
+        D.release_memory()
         anchors, off = R.clock_off(extra, segs, lo, hi)
         if R.CLOCK_CHECK and off > R.ANCHOR_TOL:
             extra = []
@@ -675,7 +675,7 @@ def punctuate(model, processor, audio: np.ndarray, spans: list[tuple[float, floa
                    [(a - lo, b - lo) for a, b in spans if b > lo and a < hi], prompt, language, budget_gib, window=True)
         heard = "".join(x["text"] for x in sub.run() if s["start"] <= lo + (x["start"] + x["end"]) / 2 <= s["end"])
         sub.dec = None
-        torch.cuda.empty_cache()
+        D.release_memory()
         text, added, similar = R.graft(s["text"], heard)
         events.append({"kind": "punct", "segment": [round(s["start"], 2), round(s["end"], 2)], "added": added,
                        "similarity": round(similar, 2), "heard": heard, "events": sub.events})

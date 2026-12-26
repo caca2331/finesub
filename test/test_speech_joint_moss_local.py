@@ -17,6 +17,7 @@ from finesub.speech.joint import relink as RL
 from finesub.speech.joint import stage as joint_stage
 from finesub.speech.joint.model import Transcript, Unit, segment_turns
 from finesub.speech.joint.mosspro import SpeechSpans
+from finesub.speech.joint.moss_local import cuda as C
 from finesub.speech.joint.moss_local import decoder as D
 from finesub.speech.joint.moss_local import rescue
 from finesub.speech.joint.moss_local import rules as R
@@ -384,7 +385,7 @@ def test_punctuate_re_decodes_only_japanese_segments_that_lost_their_commas(monk
             return [seg(10.0, 18.0, lost.replace("継いで", "継いで、"))]
 
     monkeypatch.setattr(rescue, "Pass", FakePass)
-    monkeypatch.setattr(rescue.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(D, "release_memory", lambda: None)
     segs = [seg(10.0, 18.0, lost), seg(20.0, 22.0, "短いです。"), seg(30.0, 40.0, "这" * 50)]
     out, events = rescue.punctuate(None, None, np.zeros(60 * D.SR, np.float32), [], segs, "ja", "", 1.0)
     assert out[0]["text"] == lost.replace("継いで", "継いで、") and out[1:] == segs[1:]
@@ -597,7 +598,7 @@ def test_only_a_long_holes_window_gets_its_hole(monkeypatch):
             return [] if self.window else [seg(0.0, 20.0, "a"), seg(25.0, 100.0, "b"), seg(160.0, 200.0, "c")]
 
     monkeypatch.setattr(rescue, "Pass", FakePass)
-    monkeypatch.setattr(rescue.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(D, "release_memory", lambda: None)
     monkeypatch.setattr(RL.VOICEPRINTS_CUDA, "release", lambda: None)
     rescue._part(None, None, np.zeros(200 * D.SR, np.float32), None, [(0.0, 200.0)], "en", "", 1.0, "")
     assert holes[0] is None  # 20-25 s, a short gap
@@ -682,7 +683,7 @@ def test_a_window_that_stops_short_of_its_hole_leaves_the_rest_to_another_window
             return [seg(59.0, 178.0, "second window")]
 
     monkeypatch.setattr(rescue, "Pass", FakePass)
-    monkeypatch.setattr(rescue.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(D, "release_memory", lambda: None)
     monkeypatch.setattr(RL.VOICEPRINTS_CUDA, "release", lambda: None)
     segs, events = rescue._part(None, None, np.zeros(200 * D.SR, np.float32), None, [(0.0, 200.0)], "en", "", 1.0, "")
     assert windows == [200.0, 179.0]  # 0-200 s, then from the first window's line at 21 s
@@ -718,7 +719,7 @@ def test_a_window_that_hits_its_token_budget_goes_on_from_its_last_segment_witho
             return [seg(0.0, 121.0, "continued")]
 
     monkeypatch.setattr(rescue, "Pass", FakePass)
-    monkeypatch.setattr(rescue.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(D, "release_memory", lambda: None)
     monkeypatch.setattr(RL.VOICEPRINTS_CUDA, "release", lambda: None)
     spans = [(0.0, 76.0), (80.0, 200.0)]
     segs, events = rescue._part(None, None, np.zeros(200 * D.SR, np.float32), None, spans, "en", "", 1.0, "")
@@ -797,7 +798,7 @@ def test_the_main_pass_takes_the_main_prompt_and_windows_the_plain_one(monkeypat
             return [seg(1.0, 150.0, "window")] if self.window else [seg(0.0, 20.0, "main")]
 
     monkeypatch.setattr(rescue, "Pass", FakePass)
-    monkeypatch.setattr(rescue.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(D, "release_memory", lambda: None)
     monkeypatch.setattr(RL.VOICEPRINTS_CUDA, "release", lambda: None)
     rescue._part(None, None, np.zeros(200 * D.SR, np.float32), None, [(0.0, 200.0)], "en", "plain", 1.0, "main")
     assert prompts[0] == (False, "main") and prompts[1:] and all(p == (True, "plain") for p in prompts[1:])
@@ -820,7 +821,7 @@ def test_comma_re_decodes_get_the_later_part_prompt_in_every_part(monkeypatch):
 
     monkeypatch.setattr(rescue, "Pass", FakePass)
     monkeypatch.setattr(rescue, "punctuate", lambda *a: got.append(a[6]) or (a[4], []))
-    monkeypatch.setattr(rescue.torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(D, "release_memory", lambda: None)
     monkeypatch.setattr(RL.VOICEPRINTS_CUDA, "release", lambda: None)
     for language in ("ja", None):  # no --language: the Japanese segments still get the Japanese example
         rescue._part(None, None, np.zeros(200 * D.SR, np.float32), None, [(0.0, 200.0)], language, D.DEFAULT_PROMPT,
@@ -851,6 +852,7 @@ def fake_gpu(monkeypatch, tmp_path):
     monkeypatch.setattr(torch.cuda, "set_per_process_memory_fraction",
                         lambda fraction, card=None: state["fractions"].append(round(fraction, 4)))
     monkeypatch.setattr(D, "check_transformers", lambda backend: None)
+    monkeypatch.setattr(D, "engine", lambda: C)
 
     def prepare(manifest_id):
         state["prepared"] += 1
@@ -876,7 +878,7 @@ def fake_gpu(monkeypatch, tmp_path):
     monkeypatch.setattr(ML, "SpeechSpans", lambda source, **kw: SpeechSpans(source, [(1.0, 5.0)],
                                                                             np.zeros(6 * 16000, np.int16), **kw))
     monkeypatch.setattr(ML, "_quiet_transformers", nullcontext)
-    monkeypatch.setattr(ML, "_triton_cache_in_checkout", nullcontext)
+    monkeypatch.setattr(C, "_triton_cache_in_checkout", nullcontext)
     return state
 
 
@@ -885,7 +887,7 @@ def test_the_adapter_hands_back_segments_and_what_the_metadata_records(fake_gpu,
                                       device=None)
     assert (transcript.provider, transcript.unit, transcript.duration) == ("moss-local", "segment", 6.0)
     assert [(u.start, u.end, u.speaker) for u in transcript.units()] == [(1.0, 2.0, "S01"), (3.0, 5.0, "S02")]
-    assert route == {"revision": "rev123", "kv": [{"start": 0.0, "kv": "bf16", "positions": 8192}],
+    assert route == {"revision": "rev123", "device": "cuda", "kv": [{"start": 0.0, "kv": "bf16", "positions": 8192}],
                      "events": {"eos": 1}, "sung": 0.0}
     from finesub.speech.runtime.resources import get_resource_profile
 
@@ -963,7 +965,7 @@ def test_the_sdpa_swap_lasts_only_while_the_prefill_runs():
     hf_sdpa = pytest.importorskip("transformers.integrations.sdpa_attention")
     original = hf_sdpa.use_gqa_in_sdpa
     with pytest.raises(ValueError):
-        with D._expanded_kv_sdpa():
+        with C._expanded_kv_sdpa():
             assert hf_sdpa.use_gqa_in_sdpa(None, None) is False
             raise ValueError("prefill failed")
     assert hf_sdpa.use_gqa_in_sdpa is original
@@ -976,11 +978,11 @@ def test_triton_compiles_into_the_checkout_cache_only_during_the_step(monkeypatc
 
     monkeypatch.setattr(finesub.paths, "resolve_cache_dir", lambda: tmp_path / "cache")
     monkeypatch.delenv("TRITON_CACHE_DIR", raising=False)
-    with ML._triton_cache_in_checkout():
+    with C._triton_cache_in_checkout():
         assert os.environ["TRITON_CACHE_DIR"] == str(tmp_path / "cache" / "moss-local-triton")
     assert "TRITON_CACHE_DIR" not in os.environ  # Inductor reads it too: the separator's kernels go elsewhere
     monkeypatch.setenv("TRITON_CACHE_DIR", "mine")
-    with ML._triton_cache_in_checkout():
+    with C._triton_cache_in_checkout():
         assert os.environ["TRITON_CACHE_DIR"] == "mine"
     assert os.environ["TRITON_CACHE_DIR"] == "mine"
 
@@ -1002,7 +1004,8 @@ def test_a_pass_is_as_long_as_the_tiers_vram_holds(monkeypatch, tier, minutes):
     from finesub.speech.runtime.resources import get_resource_profile
 
     monkeypatch.delenv("MOSS_FAST_KV", raising=False)
-    monkeypatch.setattr(D, "fp8_kernels", lambda: True)
+    monkeypatch.setattr(D, "engine", lambda: C)
+    monkeypatch.setattr(C, "fp8_kernels", lambda: True)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: int(1.69 * 2**30))  # the weights
     budget = get_resource_profile(tier).usable_gib - D.CONTEXT_GIB
     assert D.longest_pass(_Model, rescue.TOKENS_PER_SECOND, budget) == 60.0 * minutes
@@ -1013,7 +1016,8 @@ def test_the_entry_tier_holds_no_minute_so_the_check_refuses_it_up_front(monkeyp
 
     from finesub.speech.runtime.resources import get_resource_profile
 
-    monkeypatch.setattr(D, "fp8_kernels", lambda: True)
+    monkeypatch.setattr(D, "engine", lambda: C)
+    monkeypatch.setattr(C, "fp8_kernels", lambda: True)
     monkeypatch.setattr(torch.cuda, "memory_allocated", lambda *a: int(1.69 * 2**30))
     with pytest.raises(RuntimeError, match="holds no minute"):
         D.longest_pass(_Model, rescue.TOKENS_PER_SECOND, get_resource_profile("entry").usable_gib - D.CONTEXT_GIB)
@@ -1031,6 +1035,7 @@ def nvidia(monkeypatch):
 
     card = {"capability": (8, 9), "unusable": None, "rocm": False}
     monkeypatch.setattr(resources, "detect_gpu_tier", lambda **k: "standard")
+    monkeypatch.setattr(device_module, "is_apple_silicon", lambda: False)
     monkeypatch.setattr(device_module, "cuda_unusable_reason", lambda: card["unusable"])
     monkeypatch.setattr(device_module, "is_rocm", lambda: card["rocm"])
     monkeypatch.setattr(device_module, "gpu_name", lambda index=None: "Test GPU")
@@ -1058,6 +1063,56 @@ def test_anything_else_is_refused_with_the_reason_and_the_way_out(nvidia, tier, 
     assert says in reason
     assert reason.startswith("--asr moss-local needs an NVIDIA card of compute capability 8.0")
     assert "--asr local" in reason
+
+
+@pytest.fixture
+def mac(monkeypatch):
+    """An Apple Silicon Mac with MLX; what it has can be changed."""
+    import importlib.util
+
+    from finesub.speech.runtime import resources
+
+    has = {"memory": 48.0, "mlx": object(), "metal": None}
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: has["mlx"] if name == "mlx" else real(name, *a))
+    monkeypatch.setattr(resources, "detect_gpu_tier", lambda **k: "standard")
+    monkeypatch.setattr(device_module, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(device_module, "unified_memory_gib", lambda: has["memory"])
+    monkeypatch.setattr(device_module, "mps_unusable_reason", lambda: has["metal"])
+    return has
+
+
+def test_an_apple_silicon_mac_runs_it(mac):
+    assert device_module.moss_local_unusable_reason(None, None) is None
+    mac["memory"] = 15.9  # what a 16 GB machine may report
+    assert device_module.moss_local_unusable_reason("auto", None) is None
+
+
+@pytest.mark.parametrize("tier, device, has, says", [
+    (None, "cpu", {}, "--device cpu"),
+    ("cpu", None, {}, "--gpu-tier cpu"),
+    (None, None, {"memory": 8.0}, "this Mac has 8 GB of memory"),
+    (None, None, {"mlx": None}, "MLX is not installed"),
+    (None, None, {"metal": "Metal is unavailable"}, "Metal is unavailable"),
+    ("entry", None, {}, "GPU tier (entry) gives it 3 GiB"),
+])
+def test_a_mac_that_cannot_is_refused_with_the_reason(mac, tier, device, has, says):
+    mac.update(has)
+    reason = device_module.moss_local_unusable_reason(tier, device)
+    assert says in reason and "an Apple Silicon Mac with 16 GB" in reason and "--asr local" in reason
+
+
+@pytest.mark.parametrize("apple, name", [(True, "metal"), (False, "cuda")])
+def test_the_engine_is_this_machines_and_has_the_whole_face(monkeypatch, apple, name):
+    if apple:
+        pytest.importorskip("mlx.core")
+    monkeypatch.setattr(device_module, "is_apple_silicon", lambda: apple)
+    engine = D.engine()
+    assert engine.__name__.endswith("." + name)
+    for face in ("DEVICE", "load", "encode_inputs", "fits", "compact_kv", "Decoder", "Blocks", "runtime",
+                 "release_memory", "check"):
+        assert hasattr(engine, face), face
 
 
 # --- the stage and the batch ----------------------------------------------------------------------------------

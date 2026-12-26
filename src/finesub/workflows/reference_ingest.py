@@ -358,7 +358,9 @@ def run_reference_knowledge_update(
         apply=apply,
         difficulty=difficulty,
     )
-    if apply:
+    if report.get("skipped"):
+        print(f"Knowledge update skipped: {report['skipped']}")
+    elif apply:
         print(
             f"Applied knowledge update ({report['mode']}): "
             f"{len(report['chunks'])} chunk(s); ledger: {report['ledger_path']}"

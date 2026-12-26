@@ -281,7 +281,7 @@ def run_diarization(
     waveform, _ = resample_if_needed(waveform, sample_rate, TARGET_SR)
     import gc
 
-    from ..runtime.device import device_type
+    from ..runtime.device import empty_device_cache, is_gpu_device
     from ..runtime.gpu_stage_gate import GPU_STAGE_GATE, clear_frames
 
     # On the card, never together with the separator, the local Whisper ASR, the joint backends' Whisper re-timing or
@@ -289,7 +289,7 @@ def run_diarization(
     # a batch's network task re-times on the GPU while this runs (`docs/batch-scheduler.md`). What this left on the
     # card is freed before the gate lets another family on: the activity comes off it, and a failure's frames, which
     # hold the model, are cleared.
-    on_card = device_type(device) == "cuda"
+    on_card = is_gpu_device(device)
     lease = GPU_STAGE_GATE.acquire(GATE_FAMILY, enabled=on_card)
     try:
         try:
@@ -302,7 +302,7 @@ def run_diarization(
         finally:
             if on_card:
                 gc.collect()
-                torch.cuda.empty_cache()
+                empty_device_cache(device)
     finally:
         lease.release()
     tracks = tuple(segments_from_activity(

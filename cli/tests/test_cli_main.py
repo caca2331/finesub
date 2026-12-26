@@ -3,6 +3,8 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from finesub_bootstrap.capabilities import (
     capabilities_from_arguments,
     preferred_capabilities_from_arguments,
@@ -431,3 +433,29 @@ def test_a_closed_or_interrupted_prompt_falls_back_to_the_default(
 
         monkeypatch.setattr("builtins.input", raising)
         assert cli.ask_big_data_dir(tmp_path / "default") is None
+
+
+def test_version_answers_without_a_shell(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(cli, "_shell", lambda: pytest.fail("built a shell"))
+    monkeypatch.setattr(cli, "installed_version", lambda: "1.2.3")
+    assert cli.main(["--version"]) == 0
+    assert capsys.readouterr().out == "finesub 1.2.3\n"
+
+
+def test_a_lock_directory_that_cannot_be_made_is_a_sentence_not_a_traceback(tmp_path: Path, monkeypatch, capsys) -> None:
+    from finesub_bootstrap.locks import holding_activity
+
+    (tmp_path / ".task-activity").write_text("", encoding="utf-8")
+
+    class Shell:
+        paths = None
+
+        def dispatch(self, arguments):
+            with holding_activity(tmp_path):
+                return 0
+
+    monkeypatch.setattr(cli, "_shell", Shell)
+    monkeypatch.setattr(cli, "_update_check", lambda *a: None)
+    assert cli.main(["a.wav"]) == 1
+    error = capsys.readouterr().err
+    assert str(tmp_path / ".task-activity") in error and "Traceback" not in error

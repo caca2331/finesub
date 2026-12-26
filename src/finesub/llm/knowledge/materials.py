@@ -42,6 +42,7 @@ from ..output_protocol import (
 from ..side_tracks.tracks import NOTE_MARK
 from ..text_cells import decode_text_cell, encode_text_cell
 from .feedback import (
+    UNSEARCHED_ARTIFACT_KIND,
     FeedbackAggregate,
     aggregate_task_update_feedback,
     iter_task_artifacts,
@@ -254,6 +255,23 @@ def load_executed_windows(
         ExecutedWindow(chunk_id=chunk_id, source_ids=source_ids)
         for chunk_id, source_ids in windows.items()
     ]
+
+
+def load_unsearched_windows(artifact_paths: Iterable[str | Path]) -> frozenset[str]:
+    """The windows whose committed answer was made without all its searches, its own or its background's, under
+    `--accept-flawed` (`stages.correction.attempts._unsearched`): what they say of names nobody checked, so the
+    knowledge update leaves them out (owner 2026-12-25). A later answer that passes takes a window off."""
+
+    unsearched: set[str] = set()
+    for record in iter_task_artifacts(artifact_paths):
+        payload = record.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        if record.get("kind") == UNSEARCHED_ARTIFACT_KIND:
+            unsearched.add(str(payload.get("chunk_id")))
+        elif record.get("kind") == "correction_window_response" and payload.get("validation_ok"):
+            unsearched.discard(str(payload.get("chunk_id")))
+    return frozenset(unsearched)
 
 
 # ---------------------------------------------------------------------------
@@ -683,6 +701,13 @@ def build_knowledge_materials(
         )
         refined_assignment = split_refined_by_window(refined_segments, groups)
 
+    # Out only now: their rows are theirs, not the next window's.
+    unsearched = load_unsearched_windows(artifact_dirs)
+    left_out = [group.chunk_id for group in groups if group.chunk_id in unsearched]
+    if left_out:
+        warnings.append(f"联网搜索有没搜成的、按 --accept-flawed 放行的窗口不进知识更新：{'、'.join(left_out)}")
+        groups = [group for group in groups if group.chunk_id not in unsearched]
+
     window_materials = [
         WindowMaterials(
             chunk_id=group.chunk_id,
@@ -708,6 +733,6 @@ def build_knowledge_materials(
         mode=mode,
         windows=tuple(window_materials),
         feedback=feedback,
-        general_context=context_pack.general_text_whole(),
+        general_context=context_pack.searched().general_text_whole(),
         warnings=tuple(warnings),
     )

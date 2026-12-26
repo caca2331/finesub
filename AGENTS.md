@@ -68,8 +68,8 @@ python -m compileall -q src test && ruff check && python -m pytest -q && git sta
 - **resume 延续任务自己的产物与当时的选择**：参数不同不是让产物失效的理由；只有损坏、身份不符、契约读不了才失效，
   只在「直接续跑会报错或丢数据」的形状变化时作废。provenance 指纹只告警，compatibility key 才失效。全文：
   [复用的依据是任务身份](README_DEV.md#复用的依据是任务身份不是质量判断)。
-- **GPU 是预期配置**（≥4GB 显存，`--gpu-tier` 默认 `auto`）；CPU 回退必须往 stderr 打 `Warning:`；没检查过别假设
-  没有 GPU。「能不能用 GPU」只问 `speech/runtime/device.py`，不用裸 `torch.cuda.is_available()`。换 CT2 wheel 前读
+- **GPU 是预期配置**（≥4GB 显存，`--gpu-tier` 默认 `auto`）；人声分离与本地识别没有能用的卡就在开工前停下，
+  写明 `--device cpu` / `--gpu-tier cpu` 才用 CPU；别的阶段落到 CPU 必须往 stderr 打 `Warning:`；没检查过别假设没有 GPU。「能不能用 GPU」只问 `speech/runtime/device.py`，不用裸 `torch.cuda.is_available()`。换 CT2 wheel 前读
   `tools/wt_refine_port/ct2-patches/README.md`。
 - **阶段按存在性跳过**，不校验内容：要重跑就删该阶段产物及其下游。
 - **依赖只写 `pyproject.toml`**，不建 `requirements.txt`；生产入口直接调函数，不起子进程。

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 
+from finesub_bootstrap import pypi_latest
 from finesub_bootstrap.asset_resolve import resolve_asset
 from finesub_bootstrap.models import (
     DownloadProgress,
@@ -59,7 +60,19 @@ def _activation_failure_message(resource_id: str, error: OSError) -> str:
 class ResourceManager:
     def __init__(self, paths: AppPaths, resources: Iterable[ResourceSpec]) -> None:
         self.paths = paths
-        self.resources = {resource.id: resource for resource in resources}
+        self.resources = {
+            resource.id: pypi_latest.remembered(resource, self._resource_root(resource))
+            if resource.follows_pypi
+            else resource
+            for resource in resources
+        }
+
+    def follow_upstream(self, resource_id: str) -> None:
+        """Move a resource that follows PyPI to its newest release; `install` then fetches it."""
+
+        spec = self._spec(resource_id)
+        if spec.follows_pypi:
+            self.resources[resource_id] = pypi_latest.refreshed(spec, self._resource_root(spec))
 
     def check_all(self) -> list[ResourceStatus]:
         return [self.status(resource_id) for resource_id in self.resources]
@@ -264,9 +277,16 @@ class ResourceManager:
             return
         keep = {spec.version, f"{spec.version}.staging", "current.json"}
         root = self._resource_root(spec)
-        for entry in list(root.iterdir()) if root.is_dir() else []:
-            if entry.name in keep or not entry.is_dir():
-                continue
+        others = [
+            entry for entry in (root.iterdir() if root.is_dir() else ())
+            if entry.name not in keep and entry.is_dir()
+        ]
+        installed = [entry for entry in others if not entry.name.endswith(".staging")]
+        if spec.follows_pypi and installed:
+            # Upgraded every few weeks, and imported piece by piece while it runs: Windows would let the files go from
+            # under a run still downloading with them. The last one before this stays (about 10 MB).
+            others.remove(max(installed, key=lambda entry: entry.stat().st_mtime))
+        for entry in others:
             try:
                 remove_tree(entry)
             except OSError:
@@ -301,9 +321,12 @@ class ResourceManager:
             f"{spec.id}-{spec.version}{extension}"
         )
 
-    def install_path(self, resource_id: str) -> Path:
+    def active_path(self, resource_id: str) -> Path | None:
+        """The installed version's directory, which an upgrade that failed leaves behind the manifest's."""
+
         spec = self._spec(resource_id)
-        return self._version_dir(spec, spec.version)
+        active = self.active_version(resource_id)
+        return None if active is None else self._version_dir(spec, active)
 
     def _spec(self, resource_id: str) -> ResourceSpec:
         try:

@@ -256,6 +256,9 @@ class Caller:
             with audio.open("rb") as f:
                 r = client.post(API, headers=headers, data=data, files={"file": (audio.name, f)})
             if r.status_code == 402:
+                # The local account cannot tell why the server says no (fewer credits that day, use elsewhere): keep its words.
+                label = next((e.label for e in self.entries() if e.key == key), "")
+                current_reporter().debug("moss-pro refused", {"key": label, "status": 402, "body": " ".join(r.text[:2000].split())})
                 return None
             if 400 <= r.status_code < 500:
                 raise MossProRefused(f"HTTP {r.status_code}: {r.text[:2000]}")

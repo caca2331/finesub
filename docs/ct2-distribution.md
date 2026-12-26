@@ -209,7 +209,7 @@ URL 里的三元组（win_amd64 / cp312 / cu130）变成硬约束，任何其它
 - **cuBLAS 把 wheel 绑在一个 CUDA 主版本上，现在是 CUDA 13（owner 2026-12-04，推翻 2026-08-20 的「钉在 CUDA 12 是目标」）。**
   2026-08-20 那条的理由是 CUDA 12.x「SONAME 不变、内部前后兼容」；13.x 内部同样如此（cu130 编的 CT2
   在之后任何 13.x 的 cuBLAS 上都能加载），而 12.x 这条线对 RTX 50 系已经到头：Windows 上 torch 2.12
-  起只有 cu126 / cu130 / cu132，cu126 不支持 sm_120。所以 torch 用 2.11.0 的 cu130 构建、补丁 CT2 用 CUDA 13.0 编，
+  起只有 cu126 / cu130 / cu132，cu126 不支持 sm_120。所以 torch 用 cu130 构建（cu130 到 2.14 为止，2.15 起只有 cu132 / cu134）、补丁 CT2 用 CUDA 13.0 编，
   `cublas64_12.dll` 现在是**不受支持的环境**（一套没重建的 cu12x 旧环境）。代价是驱动下限 570 → 580、补丁 CT2 丢掉
   Volta（sm_70）。下面的机制记录说明这条钉子长什么样、以及为什么曾经是隐式的。
 
@@ -322,9 +322,9 @@ marker/文件名/摘要是否与 canonical 逐项一致，不一致就删产物�
 同一批文件、只差谁发货，按实际安装用的那份算会让跨地区被判成「依赖变了」而重建整个环境。
 
 外部工具（uv / ffmpeg / MinGit / yt-dlp / tokcount）**不进 lock**：它们在同目录的
-`runtime-manifest.json` 里（url + size + sha256 + required_files；ffmpeg 例外，见 [`download-routes.md`「会动的上游」](download-routes.md#6-会动的上游ffmpeg-与-digest_from)），由 `ResourceManager` 通用地
+`runtime-manifest.json` 里（url + size + sha256 + required_files；ffmpeg 与 yt-dlp 例外，见 [`download-routes.md`「会动的上游」](download-routes.md#6-会动的上游ffmpeg-与-digest_from)），由 `ResourceManager` 通用地
 下载/校验/版本化/原子切换，切换后删掉旧版本。改 manifest 不碰运行时，改 lock 会触发整个 Python 环境重建——对
-yt-dlp 这种要跟版本的工具，差别是 3MB 对上数 GB。
+yt-dlp 这种自动跟最新版的工具，差别是 3MB 对上数 GB。
 
 **附加包的锁**（`pylock.win-py312.<extra>.toml`，现在只有 `kb-phonetic`；做什么、何时装见
 `src/finesub_bootstrap/addons.py` 开头）：只列主锁里没有的包，因为它装在运行环境旁边的目录、排在 site-packages

@@ -3,7 +3,7 @@
 当视频本身就是中文（普通话、台湾国语、带口音的中文直播/播客）时，FineSub 会自动进入**「只纠错、不翻译、统一简体」**模式，不需要额外开关。
 
 ```powershell
-# 推荐：RTX 30 系及以上 8 GB 显卡用本地 MOSS
+# 推荐：RTX 30 系及以上 8 GB 显卡（或 16 GB 内存的 Apple Silicon Mac）用本地 MOSS
 finesub input.mp4 --asr moss-local --language zh --stage final-srt
 
 # 没有 8 GB 显卡时，用默认本机 Whisper 或云端 MAI2 / Qwen

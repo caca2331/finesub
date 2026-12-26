@@ -112,9 +112,12 @@ VAD 多 admit 约 2.7 倍时间，那一条还没有论证过无害。**16000 �
 | `eager` | 其余 | 1.000× |
 
 两档都需要 `triton`（Windows 上由 `triton-windows` 提供，自带 TinyCC，**不需要 Visual
-Studio**）。AOTI 额外需要 MSVC 编 C++ wrapper，由 `vswhere` 定位。**这次探测在选档之前
+Studio**）。AOTI 额外需要 MSVC 编 C++ wrapper，由 `vswhere` 定位。torch 2.12 起生成的 wrapper 带一句
+cl.exe 不认的 GCC 写法（`__attribute__((noinline))`，2.16 仍是），建包期间用一个强制包含的头文件把它抹掉（`_gcc_attributes_ignored`）。**这次探测在选档之前
 做**：没有编译器的机器直接落到 `jit`，不会先宣告一次「即将编译约 90 秒」再降级。首次
 构建约 90 秒，会在 stderr 说明。
+
+2.14.1 上只在 270 秒素材上复测过，`eager` 与热缓存的 `jit` 耗时与 2.11 相差 3% 以内，`aoti` 也看不出变化（`docs/experiments/separator-optimization.md` E11「2.14.1 上的复测」）。
 
 JIT 有时长门槛而 AOTI 没有，是因为每进程准备成本差一个量级（约 35s vs 2s）；实测回本点
 约 800 秒，取 600 秒是为了与 `block_seconds` 常数一致。
@@ -141,17 +144,15 @@ checkpoint 组成——**换任意一项即换目录，这就是失效机制**�
 5060 Ti 到 5090）赢的 tile 不一样，只按架构分目录会静默地把旧卡的包喂给新卡。
 `BUILD_FORMAT` 是给「key 本身分辨不出来」的构建配置变化留的手动闸：改了 inductor 开关或
 target 集合就把它加一，旧目录随之整体作废（2026-08-27 因 `max_autotune` 从 `1` 升到 `2`）。
-构建或加载失败会写进同目录的 `probe.json`，从而不会每次运行都重付一遍构建。这个判定 14 天后
+构建或加载失败会写进同目录的 `probe.json`（错误有多行时，全文在旁边的 `aoti-error.log`），从而不会每次运行都重付一遍构建。这个判定 14 天后
 失效（`PROBE_RETRY_SEC`）：它也会记下偶发的失败（GPU 正忙、磁盘满、文件被别的进程占着），
 不过期的话一次偶发就让本机永久走慢档。删掉整个 `cache/separator-accel/` 能让它立刻重试。
 
-Windows 上 torch 把 AOTI 包解压进系统临时目录本身、以包内顶层名命名，且不删（Linux 上是
-`mkdtemp` 出来的新目录）。所以 `load_packages` 给每个包的顶层名带上进程号
-与每次加载各自的随机段（`finesub_aoti_<pid>_<随机段>_<包名>_<块>`；随机段防的是同一进程重建分离器时
-覆盖自己还在用的文件），加载前清掉已退出进程留下的同类目录；名字固定时，
-前后两个进程会互相覆盖正在用的文件（2026-09、2026-12 实例：`error code: 32`、
-`device kernel image is invalid`）。名字因此比原来长约 30 个字符；没开 Windows 长路径、`TEMP` 又很深的机器
-可能碰到 260 字符的上限，那时加载失败、走上面的降级（本机最长约 180 字符，没在关掉长路径的机器上测过）。
+AOTI 包由 `separator_aoti` 自己解到临时目录的 `finesub_aoti_<pid>_<随机段>/<包名>_<块>/`，再把目录交给 torch 加载。
+不让 torch 解包，是因为它在 Windows 上收不干净：2.11 解到临时目录下的固定名字，前后两个进程会互相覆盖正在用的文件
+（2026-09、2026-12 实例：`error code: 32`、`device kernel image is invalid`）；2.14 在动态库还没卸载时去删，必然失败，
+每次运行往 stderr 打几十行、留下约 54 MB。我们的目录随模型一起释放：N 卡上一个进程连续分离
+3 个文件、并发 2 个文件，结束后都不留；目录名带进程号，没删掉的（例如首次建包后剩的约 1 MB）在下次加载前清（`_sweep_stale_extractions`）。没开 Windows 长路径、`TEMP` 又很深的机器可能碰到 260 字符的上限，那时加载失败、走下面的降级（没在关掉长路径的机器上测过）。
 
 ```bash
 rm -rf cache/separator-accel        # 重置全部加速状态（包、JIT 缓存、探测结果）
@@ -176,33 +177,53 @@ forward 什么都不编——所以恢复现场只会赶在它被读到之前把
 
 ### torch 版本范围
 
-**`torch==2.11.0` + `torchaudio==2.11.0` + `torchvision==0.26.0` +
-`triton-windows==3.6.0.post26`，全部精确钉版，要动一起动。**
+**`torch==2.14.1` + `torchaudio==2.11.0` + `torchvision==0.29.1` +
+`triton-windows==3.8.0.post29`，全部精确钉版，要动一起动。**
 
-原先钉死 2.8.x 的理由（「2.9 把解码路由到 torchcodec，打断这套栈的 ffmpeg 后端」）已经
-不成立：解码现在只走 soundfile，soundfile 打不开的容器由 ffmpeg 先转一份无损 FLAC
-（`ensure_decodable_input`），`torchaudio.load/info/save` 全部删除。torchaudio 的接触面
-只剩 `functional` 里的 `resample`、`highpass_biquad`、`lowpass_biquad` 三个纯 DSP 函数。
+torchaudio 停在 2.11.0，不再随 torch 发新版；这一版不声明 torch 约束，用到的几个函数在 2.14.1 下照常：
+`functional` 的 `resample`、`highpass_biquad`、`lowpass_biquad`，以及声纹与唱歌检测的 `compliance.kaldi.fbank`。
+解码不经过它：只走 soundfile，soundfile 打不开的容器由 ffmpeg 先转一份无损 FLAC（`ensure_decodable_input`）。
 
-**为什么是精确钉版而不是范围**：四样东西跟 torch 绑定，其中两样不会自己拦住你——
+**为什么是精确钉版而不是范围**：三样东西跟 torch 绑定，其中两样不会自己拦住你——
 `torchvision` 由 `audio-separator → onnx2torch-py313` 传递引入；`triton` 完全不声明 torch
-约束（映射见下表）；patched CT2 则通过它运行时加载的 cuBLAS SONAME 绑定 CUDA 大版本。
+约束（映射见下表，取自该 torch 版本自己的 CI）；patched CT2 则通过它运行时加载的 cuBLAS SONAME 绑定 CUDA 大版本。
 范围写法会让解析器有机会配错，而配错的症状是运行时那种难读的 dlopen 失败。
 
-**为什么停在 2.11**：
+**为什么是 2.14.1**（2026-12-24）：
+
+- 2.13 起修好了 Mac 上半精度 SDPA 的因果掩码错误（[`docs/gpu-profiles.md`](docs/gpu-profiles.md)）；2.13 没有别的地方比 2.14.1 好。
+- 2.14 是最后一条有 cu130 构建的线。2.15 起只有 cu132 / cu134，换过去要连补丁版 CT2 一起重验。
+- 2.16 删了 `torch.jit.load`，声纹与 Silero 的权重是 TorchScript，不换格式就升不上去（`docs/ledgers/speech-followups.md`）。
 
 | torch | torchaudio | 实测用的 CUDA 构建 | triton | 实测 |
 | --- | --- | --- | --- | --- |
 | 2.9.0 | 2.9.0 | cu128 | 3.5.0 | 基准语料所在版本 |
 | 2.10.0 | 2.10.0 | cu128 | 3.6.0 | ✅ 全链路 |
-| **2.11.0** | **2.11.0（最后一个）** | cu128（生产钉 cu130，见下） | 3.6.0 | ✅ 全链路 |
-| 2.12.1 | ❌ 不存在 | cu130 | 3.7.1 | ⚠️ 能跑但改了转写 |
+| 2.11.0 | 2.11.0 | cu128、cu130 | 3.6.0 | ✅ 全链路 |
+| 2.12.1 | 无配套版 | cu130 | 3.7.1 | ⚠️ 能跑，60 秒素材改了 1 处转写 |
+| **2.14.1** | 2.11.0 | cu130 | 3.8.0 | ✅ 全链路（N 卡与 Mac）；N 卡上字幕有抖动级的文字差异，见下 |
 
-2.12 起 torchaudio 没有配套版本，这是停在 2.11 的原因。
+**2.11.0 → 2.14.1 实测**（2026-12-24，完整 speech 链路）：
 
-**CUDA 构建是 cu130**：2.11.0 同时有 cu128 与 cu130 的三件套，生产用 cu130（2026-12 起，之前是 cu128）。
+- **Mac**：9 分钟素材的 `-raw.srt` 逐字节相同。
+- **N 卡（RTX 5070 Ti）**：同版本跑两遍都逐字节相同，跨版本有文字差异，来自人声分离编译档的 kernel——同一份人声轨喂给两版，
+  试过的两份素材 `-raw.srt` 逐字节相同；270 秒那份两版都用 eager 分离，也逐字节相同。差异的大小与在 2.11.0 上把 `aoti` 换成 `eager` 相当，按执行形态的抖动接受：
+
+| 素材 | 字符差异：升级（`aoti` 对 `aoti`） | 字符差异：2.11.0 换档（`aoti` 对 `eager`） | 对 MAI 转写的字错率：2.11.0 → 2.14.1（`aoti`） |
+| --- | ---: | ---: | ---: |
+| 270 秒，约 1100 字 | 28 | 23 | 没有 MAI 转写 |
+| 20 分钟，约 3920 字 | 57 | 66 | 3.98% → 3.66% |
+| 10 分钟电话，约 3610 字 | 228 | 210 | 27.22% → 26.91% |
+
+  MAI 转写是机器参照，不是人工真值，只用来看有没有明显变差。电话那份的差异集中在 10 字以内的短行与两人重叠处，没有整段丢失。
+- **本地 MOSS**（两份素材）对 MAI 转写的字错率 14.15% → 13.84%、19.87% → 20.02%。**Qwen 裁判**编译档 48 段里 5 段文字不同
+  （2.11.0 自己 `eager` 对编译档是 9 段），其中一段中日混说的音频只有 2.14.1 的编译档
+  把整段判成中文，前半的日语写成了中文乱码；2.14.1 的 `eager` 与 2.11.0 的两档都正常。只见过这一例，按抖动接受（owner 2026-12-24）；
+  中日混说的素材上再出现，先查裁判的语言判定。
+
+**CUDA 构建是 cu130**（2026-12 起，之前是 cu128）。
 patched CT2 同样用 CUDA 13 编，运行时按名字加载 torch 自带的 `cublas64_13.dll`，所以两边必须是同一个 CUDA 主版本
-（详见 [`docs/ct2-distribution.md`](docs/ct2-distribution.md)「约束与已定项」）。换构建时在本机（sm_120）量过：
+（详见 [`docs/ct2-distribution.md`](docs/ct2-distribution.md)「约束与已定项」）。从 cu128 换过来时在 torch 2.11.0 上（sm_120）量过：
 分离速度持平，分离输出与 cu128 差 77 dB SNR，和同一构建里 JIT 对 AOTI 的差一样，按执行形态的抖动刻画。
 代价是驱动下限 570 → 580，以及 CT2 丢掉 Volta（sm_70；torch 2.11 的 cu128 构建本来就没有 sm_70）。
 
@@ -218,7 +239,7 @@ patched CT2 同样用 CUDA 13 编，运行时按名字加载 torch 自带的 `cu
 （AMP vs FP32：max 4.27e-4 / SI-SDR 71.4dB），且真实语音段边界只差一两个 20ms VAD 帧，
 唯一较大的变化是一个 `ご視聴ありがとうございました` 幻觉段的跨度从 5.0s 缩到 0.56s。
 **但这意味着 `docs/experiments/separator-optimization.md` 里 E0–E10 的数字是 2.9.0 上取的，不精确适用于
-2.11**——要让文档与生产一致，需在 2.11 上重跑关键几行。
+后来的版本。**
 
 **安装必须指向 download.pytorch.org/whl/cu130**：CUDA 构建带 `+cu130` local label，PyPI 上可能是
 不带 CUDA 的构建，装错了 GPU 路径会静默失效。
@@ -228,15 +249,12 @@ HIP 版 CT2 不加载 cuBLAS、Windows ROCm 的分离器走 eager 不用 triton�
 torchaudio/torchvision。AMD 的 Windows 版就停在 2.9.1，而 2.9 正是上表里基准语料所在的那条线。
 `[asr]` 与它的差集只能是 torch 那四项，`test_packaging.py` 钉着。Linux + AMD 无此问题，仍用 `[asr]`。
 
-**Windows + Intel 走同一版 torch 的 +xpu 构建**（`[asr-win-xpu]`，2.11.0+xpu / 2.11.0+xpu / 0.26.0+xpu）：
-XPU 索引上 2.11.0 这条线有配套的三件套（`torch.version.xpu == "20250302"`），所以 `[asr]` 与它的差集只有
-local tag 和去掉 `triton-windows` 这一项——XPU 的 triton 是另一个包（`triton-xpu`，由 XPU 的 torch 轮子
+**Windows + Intel 留在 2.11.0 的 +xpu 构建**（`[asr-win-xpu]`，2.11.0+xpu / 2.11.0+xpu / 0.26.0+xpu）：
+这一版在真卡（Arc 130T）上跑过，2.14.1+xpu 没有，等有 Intel 卡的人跑过再升。`[asr]` 与它的差集只有 torch 三件套和
+去掉 `triton-windows` 这一项——XPU 的 triton 是另一个包（`triton-xpu`，由 XPU 的 torch 轮子
 自己拉），`triton-windows` 那条 pin 在 XPU 线上根本解析不到，去掉它也不会把 CUDA 构建带回来。
 Python 3.12 是补丁版 CT2 的要求，不是 XPU 轮子的（后者 cp313/cp314 也有）。Intel 上分离器与裁判都走 eager，
 两个平台都一样：`triton-xpu` 装得上，但没有一个编译档在 Intel 卡上跑过（见 `docs/gpu-profiles.md`「Intel（XPU，2026-10-22）」）。
-
-**待办**：2.12 及以上要等 torchaudio 的替代方案（那三个 DSP 函数自实现并不难），triton-windows
-也要同步升级。CUDA 这一侧不再挡路：Windows 上 torch 2.12 起只有 cu126 / cu130 / cu132，我们已在 cu13x 上。
 
 ### patched CT2 的分发方案
 
@@ -432,13 +450,15 @@ flash attention），`[runtime]` 与两份锁引用其中的 Windows CUDA；`cub
   路：CUDA runtime 报设备数 0，`is_available()` 直接 False，现成分支就回退了（0.3.2 的一例 1060
   现场日志属于这条）。
 - 至少 8GB 空余系统内存。
-- CPU 回退只是兜底；发生回退时必须向 stderr 输出 `Warning:`。**回退有两个原因**：压根没有
+- 人声分离与本地识别不自动改用 CPU：torch 没有能用的卡、用户又没写明 CPU 时，建任务时就停下
+  （`runtime/device.py` 的 `slow_steps_refusal`，`run_vocal_separation` 与 `run_vad_asr` 也问它）。别的阶段（说话人分离、强制对齐、
+  语言裁判……）与 CTranslate2 用不了卡的识别仍会落到 CPU，那时必须向 stderr 输出 `Warning:`。**用不了卡有两个原因**：压根没有
   CUDA，以及有卡但这个 torch 构建没有它的 kernel（`is_available()` 为 True，老卡直到第一次
   真算才炸 `no kernel image is available`）。两者都由 `runtime/device.py` 的
   `resolve_device()` / `cuda_usable()` 统一判定——**不要在别处再写
   `torch.cuda.is_available()` 来决定活干在哪**，第三方库（audio-separator）自己那份判断要
   显式掰正，见 `separation.py` 的 `_build_separator`。
-- CPU 回退上 ASR 按整机线程数并行，不需要旋钮。前提是 patched CT2 wheel 的 CPU GEMM 后端是
+- ASR 在 CPU 上按整机线程数并行，不需要旋钮。前提是 patched CT2 wheel 的 CPU GEMM 后端是
   **oneDNN**——`wtrefine1` 用的 Ruy 会在模型析构时死锁（0.3.2 的现场故障），中途试过的 MKL 正确
   但多吃 3.4 GB 内存且默认只在 Intel CPU 上启用。动 wheel 之前先读
   `tools/wt_refine_port/ct2-patches/README.md` 的后端对照表与最小验收：这三种失败都只在真解码

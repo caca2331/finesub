@@ -133,6 +133,10 @@ def uses_aligner(value: str, backend: str, language: str | None, *, gpu_tier: st
         # device and `resolve_device` / its xpu branch say it runs on the CPU
         asked_cpu = str(device or "").strip().lower() == "cpu" or str(gpu_tier or "").strip().lower() == "cpu"
         return AlignerUse("cpu" if asked_cpu else str(device or "cuda"))
+    from ..runtime.device import is_apple_silicon
+
+    if is_apple_silicon():  # local MOSS on MLX: Whisper's re-timing needs CUDA's CTranslate2
+        return AlignerUse("cuda")  # the Mac's GPU, as `resolve_device` reads it
     english = value == "on"
     whisper = (backend in SEGMENT_BACKENDS and (english or lang != "en")
                and importlib.util.find_spec("faster_whisper") is not None)
@@ -630,7 +634,7 @@ def _diarization_aligned(src: Path, lines: list[dict], rows_record: dict[str, An
     got = moss_local.label_rows(src, lines, language=language, gpu_tier=gpu_tier, device=device, speech=speech)
     rows = dict(rows_record)
     record: dict[str, Any] = {
-        "backend": MOSS_DIAR_ALIGNER, "model": moss_local.MODEL_NAME, "revision": got.revision,
+        "backend": MOSS_DIAR_ALIGNER, "model": moss_local.MODEL_NAME, "revision": got.revision, "device": got.device,
         "rows": rows.pop("backend"), "rows_model": rows.pop("model"),
         "rows_source": given.source or ("api" if uploads.sent else "cache"), **rows,
         "parts": [[p["lo"], p["hi"], p["kv"]] for p in got.parts], "unlabelled": got.unlabelled,

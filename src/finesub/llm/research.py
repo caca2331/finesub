@@ -99,11 +99,13 @@ from .side_tracks.tracks import SideTracks, digest as side_tracks_digest, guard_
 from .token_truncate import cap_tokens
 from .web_search import (
     EXTRA_INFO_URL_EXTRACT_LIMIT,
+    SEARCH_FAILED,
     ExtractRequest,
     QueryExtractResult,
     WebSearchClient,
     extract_urls_from_text,
     render_extract_results,
+    search_failed,
 )
 
 
@@ -733,6 +735,7 @@ def _call_and_parse(
                 checkpoint_store is not None
                 and checkpoint_hash
                 and getattr(result, "resumable", True)
+                and not search_failed(result.raw_response)
             ):
                 checkpoint_store.commit(
                     session=checkpoint_session,
@@ -1236,10 +1239,19 @@ def _merge_chunk_packs(outcomes: Sequence[Mapping[str, Any]], chunk_plan: Sequen
         general = {NAME_TABLE_KEY: table, **general}
     merged = ContextPack(
         general_context=general, window_contexts=tuple(notes), general_chunks=tuple(chunks),
+        unsearched_source_ids=tuple(dict.fromkeys(
+            segment.id for outcome, windows in zip(outcomes, chunk_plan) if _went_unsearched(outcome["payload"])
+            for window in windows for segment in window.segments[len(window.overlap_segments):])),
         user_requests=tuple(dict.fromkeys(r for outcome in outcomes for r in outcome["pack"].user_requests)),
     )
     warn_dropped_general_chunks(merged.with_source_order([segment.id for segment in segments]))
     return merged
+
+
+def _went_unsearched(payload: Mapping[str, Any]) -> bool:
+    """Whether a preparation's payload was made without all its searches (`--accept-flawed`)."""
+
+    return SEARCH_FAILED in ((payload.get("flawed") or {}).get("reasons") or ())
 
 
 _IDENTITY_LABELS = {"zh": "中文写法", "type": "类型", "role": "身份"}
@@ -1273,13 +1285,14 @@ def warn_flawed_kept(where: str) -> None:
 
     current_reporter().warning(
         "research-flawed-kept", f"沿用了以前按 --accept-flawed 照收的{where}",
-        impact="那次准备任务失败或没有选出风格，这次没有重做", action="删掉译后字幕、不带 --accept-flawed 再跑（配置里开着就写 --no-accept-flawed）就会重做")
+        impact="那次准备任务失败、没有选出风格或有联网搜索没搜成，这次没有重做", action="删掉译后字幕、不带 --accept-flawed 再跑（配置里开着就写 --no-accept-flawed）就会重做")
 
 
 def _prepared(runner: Callable[..., Dict[str, Any]], *, accept_flawed: bool, **kwargs: Any) -> Dict[str, Any]:
     """The preparation task's payload. Under ``accept_flawed`` one whose reply never parsed, or that the content
     filter blocked, leaves the user's notes alone as the background, marked ``flawed``: it is reused only while the
-    run accepts such results, else prepared again. A call that failed (network, quota) stops the task either way."""
+    run accepts such results, else prepared again. A call that failed (network, quota) stops the task either way;
+    searches that failed are the runner's own to accept (`web_search.settle_searches`)."""
 
     if not accept_flawed:
         return runner(**kwargs)
@@ -1703,6 +1716,8 @@ def run_research_stage(
     bound_context = ContextPack.from_dict(
         research_payload["context_pack"]
     ).bind_window_ranges(windows, report_sink=bind_report)
+    if _went_unsearched(research_payload):  # a chunked run's pack names its own chunks' lines (`_merge_chunk_packs`)
+        bound_context = dataclass_replace(bound_context, unsearched_source_ids=tuple(segment.id for segment in segments))
     research_payload["context_pack"] = bound_context.to_dict()
     if bind_report.get("unplaceable_window_ids"):
         # Not fatal -- general context still covers every window -- but it

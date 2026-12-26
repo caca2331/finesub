@@ -20,6 +20,7 @@ from finesub_bootstrap.shell import (
     COMMANDS,
     PIPELINE_MODULE,
     Shell,
+    run_arguments_problem,
 )
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
@@ -80,7 +81,7 @@ def test_the_published_cli_advertises_the_table_and_nothing_else() -> None:
         "finesub_cli_main_under_test",
     )
 
-    assert _advertised(module.usage()) == _expected()
+    assert _advertised(module.usage()) == _expected() | {"--version"}  # answered by the CLI itself
 
 
 def test_the_knowledge_commands_forward_their_module_and_arguments(monkeypatch) -> None:
@@ -133,3 +134,39 @@ def test_the_knowledge_commands_forward_their_module_and_arguments(monkeypatch) 
         ("finesub.llm.knowledge.update", ["out/x/x.srt", "--refined-srt", "mine.srt"]),
         ("finesub.llm.knowledge.share", ["pull", "--remote", "u"]),
     ]
+
+
+def test_the_launchers_options_are_the_parsers_own() -> None:
+    from finesub.pipeline import build_parser
+    from finesub_bootstrap.run_options import RUN_OPTIONS
+
+    # One missing refuses a valid command; one too many lets a typo download the runtime first.
+    assert RUN_OPTIONS == set(build_parser()._option_string_actions)
+
+
+@pytest.mark.parametrize(
+    ("arguments", "problem"),
+    [
+        (["a.wav", "--modle", "x"], "是不是 --model？"),
+        (["--verison"], "没有 --verison 这个选项"),
+        (["a.wav", "-x"], "没有 -x 这个选项"),
+        (["--ass"], "没有给要转写的文件或网址"),
+        (["a.wav", "--model=x", "--no-ass", "-o", "b.srt"], ""),
+        (["a.wav", "-ob.srt", "--lang", "ja"], ""),  # argparse takes both forms
+        (["--manifest", "tasks.jsonl"], ""),
+        (["--resume-batch"], ""),
+        (["--resume"], ""),
+        (["a.wav", "--extra-info", "--- 片名 ---", "--gap", "-5"], ""),
+        (["--", "--odd name.wav"], ""),
+        (["a.wav", "--help"], ""),
+    ],
+)
+def test_a_command_line_that_is_no_run_is_named_before_anything_is_touched(arguments, problem) -> None:
+    found = run_arguments_problem(arguments)
+    assert (problem in found) if problem else found == ""
+
+
+def test_an_unknown_option_stops_before_the_data_directory(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(shell_module, "apply_pending", lambda *a, **k: pytest.fail("touched the data directory"))
+    assert object.__new__(Shell).dispatch(["--verison"]) == 2
+    assert "--verison" in capsys.readouterr().err

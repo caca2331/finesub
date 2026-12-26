@@ -63,7 +63,7 @@ from ..runtime.resource_usage import (
 # The default model and gap are declared torch-free (`asr_backend`, `segments`)
 # so `run_pipeline`'s signature can carry them without importing this module.
 DEFAULT_MODEL = asr_backend.DEFAULT_MODEL
-DEFAULT_DEVICE = "cuda"  # Preferred device; falls back to CPU if unavailable.
+DEFAULT_DEVICE = "cuda"  # The accelerator, whichever this machine has.
 DEFAULT_GAP_SEC = segment_ops.DEFAULT_GAP_SEC
 # Up to GAP_KEEP_REAL_MAX_SEC of the original gap audio is kept after the left
 # interval (preserves low-energy tails the VAD cut off); the synthetic silence

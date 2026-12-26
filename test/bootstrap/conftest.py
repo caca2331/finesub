@@ -14,7 +14,20 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import threading
 
+import httpx
 import pytest
+
+from finesub_bootstrap import pypi_latest
+
+
+@pytest.fixture(autouse=True)
+def _no_pypi(monkeypatch):
+    """A URL run asks PyPI for yt-dlp's newest release; here it finds nobody home."""
+
+    def offline(url: str) -> dict:
+        raise httpx.ConnectError(f"tests do not ask {url}")
+
+    monkeypatch.setattr(pypi_latest, "_get_json", offline)
 
 
 @dataclass

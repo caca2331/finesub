@@ -44,7 +44,8 @@ PLDA_FILES = ("plda/plda.npz", "plda/xvec_transform.npz")
 
 
 def embedding_file(device: str) -> str:
-    """The voiceprint TorchScript for `device`: a traced graph keeps the device it was traced on."""
+    """The voiceprint TorchScript for `device`: a traced graph keeps the device it was traced on, except that the CPU's
+    also runs on a Mac's GPU (`ts_runtime.load_on`)."""
     return "wespeaker-cuda.ts" if str(device).startswith("cuda") else "wespeaker-cpu.ts"
 
 
@@ -203,8 +204,7 @@ def windows(grid):
 
 def frame_activity(waveform, *, handle: Handle, device):
     """Nemotron-3's `(frames, 8)` activity at 10 ms, with the network loaded and released here."""
-    import torch
-
+    from ..runtime.device import empty_device_cache
     from . import nemotron3_model
 
     network = nemotron3_model.load(handle.model_dir, device)
@@ -214,8 +214,7 @@ def frame_activity(waveform, *, handle: Handle, device):
         # ⚠ Released before the voiceprints load: a batch run builds one of these per file, and
         # torch's caching allocator never hands blocks back on its own (`ts_runtime.loaded_model`).
         del network
-        if str(device).startswith("cuda"):
-            torch.cuda.empty_cache()
+        empty_device_cache(str(device))
 
 
 def vbx(probabilities, waveform, *, handle: Handle, device, max_speakers=None):

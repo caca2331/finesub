@@ -45,6 +45,7 @@
 - **作用与适用范围**：给 `moss-pro` / `moss-local` / `qwen-asr` 的超长段对轴；`gemini-transcribe` 是每个话轮都重定每字时间（含挤成一瞬的句子与 Live 补回的字）。`auto` 覆盖 11 种语言（中/粤/英/日/韩/法/德/意/葡/俄/西），需要 `[asr]` 里的 `transformers`（仅装 `[cloud]` 时静默跳过，改用 Silero 定时）。
 - **显卡与 CPU 差异**：
   - 有 CUDA 显卡时在卡上跑，且 MOSS / Qwen 会再借 Whisper（约 1.6 GB）精修存疑切点（`auto` 下传 `--language en` 不载 Whisper，`on` 不限语种且英语也修）。
+  - Mac 上用它的 GPU，不跑 Whisper。
   - 无可用 GPU、Intel 卡或 `--device cpu` 时在 CPU 上跑，不跑 Whisper。
   - 每音频小时多花的时间：MOSS / Qwen 长段在 CPU 上约 3 分钟；`gemini-transcribe` 要对齐全部话轮，有卡约 1.5–2 分钟，CPU 上约 7 分钟（46 分钟一集在 CPU 上多花 5.3 分钟，含加载对齐模型）。
 - **下载、降级与重跑**：首次使用自动下载约 1.8 GB 对齐模型，下载或加载失败会打 `Warning:` 并退回 Silero 定时；设为 `off`、或 `auto` 下语言不在上述 11 种里时直接用 Silero。重新对齐须删 `-aligned.json` 及下游重跑。
@@ -57,7 +58,7 @@
 finesub input.mp4 --asr moss-diarization-aligner --asr-rows gemini-transcribe --language ja
 ```
 
-- **显卡与来源顺序**：显卡要求与 `moss-local` 相同（RTX 30 系及以上且显存 ≥ 8 GB，无 CPU 回退），开工前即校验（不合格不会先调云端 API 才报错）。文字来源按顺序取：`--asr-transcript` → 当前任务目录已有的该家云端缓存 → 调用 `--asr-rows`（`mai2` / `scribe` / `gemini-transcribe`，对应 `[asr] rows`）API。
+- **显卡与来源顺序**：显卡要求与 `moss-local` 相同（RTX 30 系及以上且显存 ≥ 8 GB，或内存 ≥ 16 GB 的 Apple Silicon Mac；无 CPU 回退），开工前即校验（不合格不会先调云端 API 才报错）。文字来源按顺序取：`--asr-transcript` → 当前任务目录已有的该家云端缓存 → 调用 `--asr-rows`（`mai2` / `scribe` / `gemini-transcribe`，对应 `[asr] rows`）API。
 - **`--asr-overlap-cue` / `--no-asr-overlap-cue`**（`[asr] overlap_cue`，默认开）：与别的一体转写相同，在换过说话人之后合。
 - **拆开两个人粘成的一行**：云端把两人话写进同一行时，MOSS 在换人处听出另一人就拆成两行，后一行给那个人（无开关，`-raw.srt` 可见；拆开两半各至少 4 字；对齐略耗时；仅日语验证）。
 - **插话行的说话人**：云端与 MOSS 对短插话归属意见不一时按两条固定规则改正（无开关，仅日语验证）：云端读「甲 乙 甲」、MOSS 把中间插话归给甲时，插话改 MOSS 次选；云端读「甲 甲 乙」、MOSS 把中间一行归给乙时，改回甲。

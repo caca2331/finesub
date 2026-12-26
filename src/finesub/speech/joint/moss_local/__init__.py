@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import gc
-import os
 import sys
 from collections import Counter
 from dataclasses import dataclass
@@ -41,6 +40,7 @@ def transcribe(source: Path, *, language: str | None, duration: float, gpu_tier:
     """(transcript, what the metadata records about the run). `speech`: the source's samples and Silero's verdicts,
     shared with the stage's line timing. Raises `JointAsrError` when this run cannot use local MOSS (no suitable
     card, `--gpu-tier cpu`, `--device cpu`, no usable transformers)."""
+    from . import decoder as D
     from . import rescue
 
     budget_gib, plan = _prepare(MOSS_LOCAL, gpu_tier, device)
@@ -56,8 +56,8 @@ def transcribe(source: Path, *, language: str | None, duration: float, gpu_tier:
                                                                               budget_gib, speech, heard))
     units = [Unit.from_dict(s) for s in result.segments if s["end"] > s["start"]]
     transcript = Transcript(MOSS_LOCAL, MODEL_NAME, duration, "segment", segment_turns(units))
-    return transcript, {"revision": plan.revision, "kv": result.passes, "events": event_counts(result.events),
-                        "sung": round(sung, 1)}
+    return transcript, {"revision": plan.revision, "device": D.engine().DEVICE, "kv": result.passes,
+                        "events": event_counts(result.events), "sung": round(sung, 1)}
 
 
 @dataclass
@@ -83,6 +83,8 @@ class Labels:
     splits: dict[int, tuple[int, str]]
     #: the lines marked low by voice (`voice_marks`): line index -> its alternative's speaker, named as `speakers`
     voice: dict[int, str]
+    #: the engine's device (`cuda`, `mlx`)
+    device: str = "cuda"
 
     def alternatives(self, row: int) -> list[str]:
         """The global labels of the candidates other than the pick, in the part `kept` takes `row` from, best first
@@ -140,6 +142,7 @@ def label_rows(source: Path, lines: Sequence[dict], *, language: str | None, gpu
     voice sounds like another label of their part (`voice_marks`; none without the voiceprint model). Takes GPU_LOCK
     for the decode only. Raises `JointAsrError` as `transcribe` does."""
     from ..model import UNKNOWN_SPEAKER
+    from . import decoder as D
 
     budget_gib, plan = _prepare(MOSS_DIAR_ALIGNER, gpu_tier, device)
     audio = _decode(source)
@@ -178,7 +181,7 @@ def label_rows(source: Path, lines: Sequence[dict], *, language: str | None, gpu
     forks = {(k, i): fork for k, p in enumerate(parts) for i, _, _, fork in p.picks if fork is not None}
     return Labels(speakers, margins, recorded, merges, sum(s == UNKNOWN_SPEAKER for s in speakers), plan.revision,
                   kept, mapped, borrowed, row_splits(forks, kept, speakers, mapped, borrowed),
-                  {i: names[label] for i, label in voice.items() if label in names})
+                  {i: names[label] for i, label in voice.items() if label in names}, D.engine().DEVICE)
 
 
 def _voice_marks(lines: Sequence[dict], parts: list, got: list[dict], speech: SpeechSpans) -> dict[int, str]:
@@ -238,13 +241,13 @@ def _prepare(backend: str, gpu_tier: str | None, device: str | None):
 def _run(plan, budget_gib: float, work: Callable[[Any, Any], T]) -> T:
     """`work(model, processor)` with the model loaded, holding GPU_LOCK and the allocator cap; everything put on the
     process undone after."""
-    with GPU_LOCK, _allocator_capped(budget_gib), _triton_cache_in_checkout(), _quiet_transformers():
+    from . import decoder as D
+
+    with GPU_LOCK, D.runtime(budget_gib), _quiet_transformers():
         return _with_model(plan, work)
 
 
 def _with_model(plan, work: Callable[[Any, Any], T]) -> T:
-    import torch
-
     from ..relink import VOICEPRINTS_CUDA
     from . import decoder as D
 
@@ -262,7 +265,7 @@ def _with_model(plan, work: Callable[[Any, Any], T]) -> T:
         loaded = None
         VOICEPRINTS_CUDA.release()
         gc.collect()
-        torch.cuda.empty_cache()
+        D.release_memory()
 
 
 def event_counts(events: list[dict]) -> dict[str, int]:
@@ -289,23 +292,6 @@ def _decode(source: Path) -> np.ndarray:
 
 
 @contextlib.contextmanager
-def _allocator_capped(budget_gib: float) -> Iterator[None]:
-    """PyTorch's allocator held to the budget on the current card while local MOSS runs, then released: the cap is
-    process-wide, and the stages after it (separation, the referee, the aligner) have budgets of their own."""
-    import torch
-
-    from ...runtime.device import total_vram_gib
-
-    card = torch.cuda.current_device()
-    total = total_vram_gib()
-    torch.cuda.set_per_process_memory_fraction(min(1.0, budget_gib / total) if total else 1.0, card)
-    try:
-        yield
-    finally:
-        torch.cuda.set_per_process_memory_fraction(1.0, card)
-
-
-@contextlib.contextmanager
 def _quiet_transformers() -> Iterator[None]:
     """Without transformers' notice that the remote processor's `feature_extractor_class` is deprecated, and
     without its weight-loading bar: neither is something a user acts on."""
@@ -326,24 +312,3 @@ def _quiet_transformers() -> Iterator[None]:
         logger.removeFilter(keep)
         if bar_was_on:
             hf_logging.enable_progress_bar()
-
-
-@contextlib.contextmanager
-def _triton_cache_in_checkout() -> Iterator[None]:
-    """Triton's compiled kernels beside the other compile caches (a checkout's `cache/`) instead of `~/.triton`,
-    unless the user set TRITON_CACHE_DIR; Triton keys the files by source, version and card itself. Only while this
-    step runs: Inductor reads the same variable, and the separator's and the referee's kernels belong in their own
-    keyed directories. Every Triton compile of local MOSS (the probes, each bucket's graph capture) is inside it."""
-    if os.environ.get("TRITON_CACHE_DIR"):
-        yield
-        return
-    from ....paths import resolve_cache_dir
-
-    path = resolve_cache_dir() / "moss-local-triton"
-    path.mkdir(parents=True, exist_ok=True)
-    os.environ["TRITON_CACHE_DIR"] = str(path)
-    try:
-        yield
-    finally:
-        os.environ.pop("TRITON_CACHE_DIR", None)
-

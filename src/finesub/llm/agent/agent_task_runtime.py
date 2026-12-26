@@ -216,6 +216,15 @@ def _errors_fields(errors: Sequence[Any]) -> dict[str, list[Any]]:
     return {"validation_errors": list(errors), "validation_error_codes": error_codes(errors)}
 
 
+def _unserved(result: Mapping[str, Any]) -> str:
+    """`web_search.QuerySearchResult.unserved` of a search result as the ledger keeps it."""
+
+    from ..web_search import NO_RESULTS
+
+    nothing = any(event.get("reason") == NO_RESULTS for event in result.get("fallbacks") or ())
+    return "" if nothing else str(result.get("error") or "")
+
+
 def _normalized_retrieval_budget(value: Mapping[str, Any]) -> dict[str, int | float]:
     unknown = set(value) - set(DEFAULT_RETRIEVAL_BUDGET)
     if unknown:
@@ -2743,6 +2752,10 @@ class AgentTaskRuntime:
 
         Read-only and lease-free: this runs after the session is gone.
 
+        A search row's ``unserved`` says why no provider could be asked, "" where one answered
+        (`web_search.unserved_searches` reads it). A search the retrieval budget cut off has no row: the limit was
+        the harness's.
+
         Returns ``(rows, unreadable)``: a result this cannot read is dropped
         from the evidence, so the caller is handed its ref to report rather
         than left to publish a silently shortened source list.
@@ -2757,6 +2770,10 @@ class AgentTaskRuntime:
             rows: list[dict[str, Any]] = []
             unreadable: list[str] = []
             for row in task["retrieval"]["calls"].values():
+                if row.get("status") == "failed" and row.get("operation") == "search":
+                    rows.append({"event": "item.completed", "item_type": "web_search", "tool": "web_search",
+                                 "query": "", "urls": [], "unserved": str(row["response"].get("error") or "failed")})
+                    continue
                 if row.get("status") != "completed" or not row.get("result_ref"):
                     continue
                 try:
@@ -2783,6 +2800,7 @@ class AgentTaskRuntime:
                         "tool": f"web_{operation}",
                         "query": str(request.get("query") or result.get("query") or url),
                         "urls": urls,
+                        **({"unserved": _unserved(result)} if operation == "search" else {}),
                     }
                 )
             return rows, unreadable

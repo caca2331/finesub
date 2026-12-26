@@ -110,17 +110,38 @@ def is_apple_silicon() -> bool:
     return sys.platform == "darwin" and platform.machine() in {"arm64", "aarch64"}
 
 
-def cpu_by_design() -> bool:
-    """Whether torch and CTranslate2 stay on the CPU here by design, not as a fallback.
+def mps_unusable_reason() -> Optional[str]:
+    """A reason a Mac's GPU cannot be used, phrased for a user, or None if it can.
 
-    True on Apple Silicon: its GPU is reached only by the MLX ASR backend
-    (`docs/mlx-refine.md`); no torch stage and no CT2 build runs on it. A CPU
-    placement there is the plan, so "falling back to CPU" would send the user
-    after a fault that does not exist. Every fallback warning that a GPU tier
-    can reach asks this first.
+    ``"mps"`` is this module's token for that GPU, whichever library drives it:
+    torch's MPS backend (voiceprints, the forced aligner, the Qwen referee, the
+    speaker timeline) or MLX (vocal separation; the ASR backend and local MOSS
+    say ``"mlx"`` themselves). Users never spell it: ``--device cuda`` means
+    "the accelerator" here too.
     """
 
-    return is_apple_silicon()
+    if not is_apple_silicon():
+        return "this is not an Apple Silicon Mac"
+    try:
+        if torch.backends.mps.is_available():
+            return None
+    except Exception as exc:  # pragma: no cover - driver-level failure
+        return f"the Mac's GPU could not be queried ({exc})"
+    return "PyTorch cannot reach this Mac's GPU (Metal is unavailable, or macOS is too old for this build)"
+
+
+def mps_usable() -> bool:
+    """True on a Mac whose GPU torch can use."""
+
+    return mps_unusable_reason() is None
+
+
+def _mlx_missing() -> Optional[str]:
+    import importlib.util
+
+    if importlib.util.find_spec("mlx") is None:
+        return "MLX is not installed (pip install -e \".[asr]\")"
+    return None
 
 
 def is_rocm() -> bool:
@@ -239,24 +260,12 @@ class Accelerator:
 
     ``vendor`` is ``"nvidia"``, ``"amd"``, ``"intel"``, ``"apple"`` or ``""``
     (none). A description, never a placement decision: `cuda_usable`,
-    `xpu_usable` and `gpu_device` decide placement. Apple's GPU is reported so
-    a run can report it; local ASR uses MLX while torch stages remain on CPU.
-
-    ⚠ ``gpu_family`` used to be called ``cuda_family``. The rename is the
-    point: Intel is a GPU family that nothing reaches through ``torch.cuda``,
-    so a predicate named after that API would answer False about a card it
-    exists to describe. Callers ask "is this a GPU", never "is this CUDA".
+    `xpu_usable`, `mps_usable` and `gpu_device` decide placement.
     """
 
     vendor: str
     name: str = ""
     arch: str = ""
-
-    @property
-    def gpu_family(self) -> bool:
-        """A GPU from a vendor this pipeline can place work on (CUDA or XPU)."""
-
-        return self.vendor in {"nvidia", "amd", "intel"}
 
 
 def accelerator() -> Accelerator:
@@ -281,7 +290,7 @@ def accelerator() -> Accelerator:
     mps = getattr(torch.backends, "mps", None)
     try:
         if mps is not None and mps.is_available():
-            return Accelerator("apple", "Apple GPU (MPS)")
+            return Accelerator("apple", "Apple GPU")
     except Exception:  # pragma: no cover - driver-level failure
         pass
     return Accelerator("")
@@ -515,72 +524,146 @@ def validate_device_token(device: str | None) -> None:
     raise ValueError(_device_index_refusal(str(device)))
 
 
-_CT2_INTEL_WARNED: "weakref.WeakKeyDictionary[object, bool]" = weakref.WeakKeyDictionary()
+_ASR_ON_CPU_WARNED: "weakref.WeakKeyDictionary[object, bool]" = weakref.WeakKeyDictionary()
 
 
-def _warn_ct2_has_no_intel_backend() -> None:
-    """Say why the ASR stage stays on the CPU on an Intel GPU machine.
-
-    CTranslate2 -- the ASR binary, see `resolve_asr_device` -- ships CUDA and
-    oneDNN builds only, with no Intel GPU backend at all. The other accelerated
-    stages do run on the card, which is why the sentence names them: a user who
-    sees "the GPU is in use" for separation is owed the reason transcription is
-    not, or they will spend an evening trying to fix a design limit. The tail
-    qwen-verify follows the ASR device (`tail_verify_device`), so it is named
-    with ASR rather than with the referee that re-decodes languages.
+def _warn_asr_runs_on_the_cpu(message: str, *, impact: str) -> None:
+    """Say why the ASR stage stays on the CPU of a machine whose card the other stages use.
 
     Once per reporter, the rule `support_levels.note_accelerated_stage`
-    follows: a run asks `resolve_asr_device` more than once (the recall repair
-    asks again), and a batch binds a fresh reporter per task.
+    follows: a run asks `resolve_asr_device` more than once (when the task is
+    built, at the stage, again for the recall repair), and a batch binds a
+    fresh reporter per task.
     """
 
     reporter = current_reporter()
     try:
-        if _CT2_INTEL_WARNED.get(reporter):
+        if _ASR_ON_CPU_WARNED.get(reporter):
             return
     except TypeError:  # a reporter that cannot be weakly referenced
         pass
-    reporter.warning(
-        "cpu-fallback",
-        "CTranslate2 has no Intel GPU backend, so ASR and the qwen-verify check "
-        "after it run on the CPU; vocal separation, the Silero VAD assist and "
-        "the Qwen referee that re-decodes languages use the Intel GPU.",
-        impact="转写与转写后的 qwen-verify 用不上显卡，其余阶段照常",
-    )
+    reporter.warning("cpu-fallback", message, impact=impact)
     if reporter_delivers(reporter):
         try:
-            _CT2_INTEL_WARNED[reporter] = True
+            _ASR_ON_CPU_WARNED[reporter] = True
         except TypeError:
             pass
 
 
-#: Local MOSS (`--asr moss-local`) runs on NVIDIA cards from this compute capability on: below it bf16 has no
+#: Measured on `large-v3-turbo`: 725.8 s for 11.1 minutes on the CPU of a desktop with an NVIDIA card, 119.8 s for
+#: 68 s on an Arc 130T laptop (short audio, so on the high side).
+ASR_ON_CPU_IMPACT = "识别在 CPU 上跑，约为音频时长的 1–2 倍"
+
+
+def _warn_ct2_has_no_intel_backend() -> None:
+    """CTranslate2 -- the ASR binary, see `resolve_asr_device` -- ships CUDA,
+    ROCm and oneDNN builds only, with no Intel GPU backend at all. The sentence
+    names the stages that do run on the card: a user who sees "the GPU is in
+    use" for separation is owed the reason transcription is not, or they will
+    spend an evening trying to fix a design limit. The tail qwen-verify follows
+    the ASR device (`tail_verify_device`), so it is named with ASR rather than
+    with the referee that re-decodes languages.
+    """
+
+    _warn_asr_runs_on_the_cpu(
+        "CTranslate2 has no Intel GPU backend, so ASR and the qwen-verify check "
+        "after it run on the CPU; vocal separation, the Silero VAD assist and "
+        "the Qwen referee that re-decodes languages use the Intel GPU.",
+        impact=f"{ASR_ON_CPU_IMPACT}；转写后的 qwen-verify 也用不上显卡，其余阶段照常",
+    )
+
+
+#: Local MOSS (`--asr moss-local`) runs on Apple Silicon (MLX) and on NVIDIA cards from this compute capability on: below it bf16 has no
 #: tensor cores and the prefill's SDPA falls back to a kernel whose score matrix does not fit (owner 2026-11-03).
 MOSS_LOCAL_MIN_COMPUTE_CAPABILITY = (8, 0)
 MOSS_LOCAL_GPU_HINT = ("an NVIDIA card of compute capability 8.0 or newer (RTX 30 series and newer) with the free VRAM "
-                       "of the standard tier (an 8 GB card)")
+                       "of the standard tier (an 8 GB card), or an Apple Silicon Mac with 16 GB of memory")
+#: Unified memory a Mac needs for it: the standard tier's budget beside the process and the system. [Assumed; the
+#: 48 GB machine it was measured on says what it takes, not how a 16 GB one copes.]
+MOSS_LOCAL_MIN_UNIFIED_GIB = 16.0
 #: The free VRAM it needs (`standard`'s figure): below it the weights, the prefill's peak and the margin leave no
 #: room for a minute of audio, so the run would fail after the 1.7 GB download and the load.
 MOSS_LOCAL_MIN_USABLE_GIB = 6.5
+
+
+def unified_memory_gib() -> float:
+    """This machine's physical memory in GiB (a Mac's GPU allocates from it)."""
+
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 2**30
+
+
+def _apple_moss_local_reason() -> Optional[str]:
+    if (reason := _mlx_missing() or mps_unusable_reason()) is not None:
+        return reason
+    memory = unified_memory_gib()
+    # a 16 GB machine may report a little under 16
+    if memory < MOSS_LOCAL_MIN_UNIFIED_GIB - 0.5:
+        return f"this Mac has {memory:.0f} GB of memory"
+    return None
+
+
+def _kept_off_the_gpu(gpu_tier: Optional[str], device: Optional[str]) -> Optional[str]:
+    """The option that keeps this run off the GPU, as a sentence, or None. Read from what the user gave: on a machine
+    without a card `auto` resolves to the `cpu` tier by itself, which is nobody's choice."""
+
+    from .resources import AUTO_GPU_TIER, RESOURCE_PROFILES
+
+    tier = str(gpu_tier or "").strip().lower()
+    if str(device or "").strip().lower() == "cpu":
+        return "--device cpu keeps this run off the GPU"
+    if tier not in ("", AUTO_GPU_TIER) and tier in RESOURCE_PROFILES and not RESOURCE_PROFILES[tier].gpu:
+        return f"--gpu-tier {tier} keeps this run off the GPU"
+    return None
+
+
+def slow_steps_refusal(gpu_tier: Optional[str], device: Optional[str]) -> Optional[str]:
+    """Why vocal separation and local recognition do not start here, as the sentence to stop on, or None if they may.
+
+    Without a card torch can use they take many times longer, so they run on the CPU only when the user asked
+    for that (`gpu_tier` and `device` are the values given, not resolved ones). Asked for the whole run, by torch's
+    answer: a card only CTranslate2 cannot use is a warning (`resolve_asr_device`), as the rest still runs on it.
+    On a Mac both steps are MLX's.
+    """
+
+    if _kept_off_the_gpu(gpu_tier, device) is not None:
+        return None
+    if device_type(device or "cuda") == "xpu":
+        card, reason = "the Intel GPU asked for", xpu_unusable_reason()
+    elif is_apple_silicon():
+        card, reason = "it", _mlx_missing() or mps_unusable_reason()
+    else:
+        card, reason = "it", None if cuda_usable() or xpu_usable() else cuda_unusable_reason()
+    if reason is None:
+        return None
+    return (f"vocal separation and local recognition (--asr local) need a GPU, but {card} cannot be used ({reason}). "
+            "Transcribe in the cloud (docs/manual/guide/asr-backends.md), or add --device cpu (or --gpu-tier cpu) to "
+            "run them on the CPU, about 10 times slower")
+
+
+def stop_slow_steps_without_a_card(gpu_tier: Optional[str], device: Optional[str]) -> None:
+    """`slow_steps_refusal` for the two steps themselves: callers other than the pipeline reach them without its check
+    at the task's start, and `auto` would answer the `cpu` tier."""
+
+    if (refusal := slow_steps_refusal(gpu_tier, device)) is not None:
+        raise RuntimeError(refusal)
 
 
 def moss_local_unusable_reason(gpu_tier: Optional[str], device: Optional[str],
                                backend: str = "moss-local") -> Optional[str]:
     """Why this run cannot decode with local MOSS, as the sentence to stop on, or None if it can.
 
-    Unlike every other stage there is no CPU fallback: someone who picked MOSS gets MOSS or this error, not
+    There is no CPU way to run it: someone who picked MOSS gets MOSS or this error, not
     another model behind their back. `gpu_tier` and `device` are the run's `--gpu-tier` and `--device`;
     `backend` the `--asr` value the sentence names.
     """
 
-    from .resources import AUTO_GPU_TIER, RESOURCE_PROFILES, get_resource_profile
+    from .resources import get_resource_profile
 
-    tier = str(gpu_tier or "").strip().lower()
-    reason = None
-    if str(device or "").strip().lower() == "cpu":
-        reason = "--device cpu keeps this run off the GPU"
-    elif tier not in ("", AUTO_GPU_TIER) and tier in RESOURCE_PROFILES and not RESOURCE_PROFILES[tier].gpu:
-        reason = f"--gpu-tier {tier} keeps this run off the GPU"
+    reason = _kept_off_the_gpu(gpu_tier, device)
+    if reason is not None:
+        pass
+    elif is_apple_silicon():
+        reason = _apple_moss_local_reason()
     elif (unusable := cuda_unusable_reason()) is not None:
         reason = f"the GPU cannot be used ({unusable})"
     elif is_rocm():
@@ -588,14 +671,14 @@ def moss_local_unusable_reason(gpu_tier: Optional[str], device: Optional[str],
     else:
         try:
             capability = tuple(torch.cuda.get_device_capability())
+            if capability < MOSS_LOCAL_MIN_COMPUTE_CAPABILITY:
+                reason = f"{gpu_name()} has compute capability {capability[0]}.{capability[1]}"
         except Exception as exc:  # pragma: no cover - driver-level failure
-            capability, reason = None, f"the CUDA device could not be queried ({exc})"
-        if capability is not None and capability < MOSS_LOCAL_MIN_COMPUTE_CAPABILITY:
-            reason = f"{gpu_name()} has compute capability {capability[0]}.{capability[1]}"
-        elif reason is None:
-            profile = get_resource_profile(gpu_tier, device=device)
-            if profile.usable_gib < MOSS_LOCAL_MIN_USABLE_GIB:
-                reason = f"the run's GPU tier ({profile.gpu_tier}) gives it {profile.usable_gib:g} GiB of VRAM"
+            reason = f"the CUDA device could not be queried ({exc})"
+    if reason is None:
+        profile = get_resource_profile(gpu_tier, device=device)
+        if profile.usable_gib < MOSS_LOCAL_MIN_USABLE_GIB:
+            reason = f"the run's GPU tier ({profile.gpu_tier}) gives it {profile.usable_gib:g} GiB of VRAM"
     if reason is None:
         return None
     return (f"--asr {backend} needs {MOSS_LOCAL_GPU_HINT}, but {reason}; use --asr local (Whisper) or a cloud "
@@ -658,7 +741,9 @@ def resolve_asr_device(requested_device: str, *, gpu_allowed: bool = True) -> st
         return normalized
     if normalized != "cuda":
         raise ValueError(_device_index_refusal(device))
-    if not gpu_allowed or cpu_by_design():
+    if not gpu_allowed or is_apple_silicon():
+        # No CTranslate2 build runs on a Mac's GPU: recognition there is MLX's (`asr_backend.resolve_backend`), and
+        # what still asks here takes CTranslate2 on the CPU by design, so nothing fell back.
         return "cpu"
     if xpu_usable() and not cuda_usable():
         # `"cuda"` is the historical spelling of "the accelerator", so this is
@@ -669,10 +754,8 @@ def resolve_asr_device(requested_device: str, *, gpu_allowed: bool = True) -> st
     reason = ct2_cuda_unusable_reason()
     if reason is None:
         return "cuda"
-    current_reporter().warning(
-        "cpu-fallback",
-        f"CUDA requested for ASR but {reason}; falling back to CPU.",
-        impact="速度会显著下降",
+    _warn_asr_runs_on_the_cpu(
+        f"CUDA requested for ASR but {reason}; falling back to CPU.", impact=ASR_ON_CPU_IMPACT
     )
     return "cpu"
 
@@ -960,7 +1043,7 @@ def gpu_device_present() -> bool:
 
 
 def gpu_device() -> str:
-    """The accelerator this run may put work on: ``"cuda"``, ``"xpu"`` or ``""``.
+    """The accelerator this run may put work on: ``"cuda"``, ``"xpu"``, ``"mps"`` or ``""``.
 
     The token the stages place work with, and the reason they no longer write
     ``"cuda"`` by hand: with Intel in the picture that is a fact about the
@@ -977,11 +1060,13 @@ def gpu_device() -> str:
         return "cuda"
     if xpu_usable():
         return "xpu"
+    if mps_usable():
+        return "mps"
     return ""
 
 
 def device_type(device: str | None) -> str:
-    """The family of a device string: ``"cuda"``, ``"xpu"`` or ``"cpu"``.
+    """The family of a device string: ``"cuda"``, ``"xpu"``, ``"mps"`` or ``"cpu"``.
 
     For handing to ``torch.device(...)``, ``autocast`` and the cache helpers --
     not for deciding whether work may go there. ``None`` is ``"cpu"``: every
@@ -997,11 +1082,13 @@ def device_type(device: str | None) -> str:
         return "cuda"
     if text == "xpu" or text.startswith("xpu:"):
         return "xpu"
+    if text == "mps" or text.startswith("mps:"):
+        return "mps"
     return "cpu"
 
 
 def is_gpu_device(device: str | None) -> bool:
-    """Whether a device string names a GPU family: cuda, cuda:N, xpu or xpu:N.
+    """Whether a device string names a GPU family: cuda, cuda:N, xpu, xpu:N or mps.
 
     The replacement for ``startswith("cuda")`` in every gate that means "the
     user asked for the accelerator": after Intel that test silently routes an
@@ -1026,6 +1113,8 @@ def empty_device_cache(device: str | None = None) -> None:
             xpu = _xpu_backend()
             if xpu is not None:
                 xpu.empty_cache()
+        elif kind == "mps":
+            torch.mps.empty_cache()
         elif kind == "cuda":
             torch.cuda.empty_cache()
     except Exception:  # pragma: no cover - driver-level failure
@@ -1045,6 +1134,8 @@ def synchronize(device: str | None = None) -> None:
         xpu = _xpu_backend()
         if xpu is not None:
             xpu.synchronize()
+    elif kind == "mps":
+        torch.mps.synchronize()
     elif kind == "cuda":
         torch.cuda.synchronize()
 
@@ -1071,6 +1162,12 @@ def _gpu_family_and_index(
         return kind, int(text[len(prefix) :])
     except (TypeError, ValueError):
         return kind, None
+
+
+def _mlx_core():
+    """``mlx.core`` where this process has loaded it: only MLX keeps a peak on a Mac (torch's MPS allocator has none)."""
+
+    return sys.modules.get("mlx.core")
 
 
 def reset_peak_gpu_memory_stats(device: Optional[str] = None) -> None:
@@ -1103,6 +1200,9 @@ def reset_peak_gpu_memory_stats(device: Optional[str] = None) -> None:
                 xpu.reset_peak_memory_stats()
             else:
                 xpu.reset_peak_memory_stats(index)
+        elif kind == "mps":
+            if (mlx := _mlx_core()) is not None:
+                mlx.reset_peak_memory()
         elif cuda_usable():
             if index is None:
                 torch.cuda.reset_peak_memory_stats()
@@ -1141,6 +1241,9 @@ def peak_gpu_memory_bytes(device: Optional[str] = None) -> Optional[int]:
                 return 0
             get_allocated = xpu.max_memory_allocated
             get_reserved = xpu.max_memory_reserved
+        elif kind == "mps":
+            mlx = _mlx_core()
+            return None if mlx is None else int(mlx.get_peak_memory())
         else:
             if not cuda_usable():
                 return 0
@@ -1162,7 +1265,8 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
       machine whose accelerator is Intel it resolves to ``"xpu"`` silently --
       the user asked for the card, not for a vendor, and an AMD machine already
       reaches the same code under the ``cuda`` name for the same reason. No
-      warning: nothing went wrong, nothing was downgraded.
+      warning: nothing went wrong, nothing was downgraded. On a Mac it is
+      ``"mps"``, just as silently.
     * ``"xpu"`` is the explicit Intel request: honoured when it works, and
       answered with a warning plus the CPU when it does not.
     * ``"cpu"`` (and any other string) is honoured, trimmed and lower-cased.
@@ -1209,9 +1313,9 @@ def resolve_device(requested_device: str, *, context: str = "VAD-ASR") -> str:
     if xpu_usable():
         # The accelerator the user asked for is there, under another token.
         return "xpu"
-    if cpu_by_design():
-        return "cpu"
-    reason = cuda_unusable_reason()
+    if mps_usable():
+        return "mps"
+    reason = mps_unusable_reason() if is_apple_silicon() else cuda_unusable_reason()
     current_reporter().warning(
         "cpu-fallback",
         f"CUDA requested for {context} but {reason}; falling back to CPU.",
@@ -1338,7 +1442,7 @@ def bf16_supported() -> bool:
 
     ⚠ **Not `torch.cuda.is_bf16_supported()`**: on ROCm that returns True for
     every card before it looks at one (`torch/cuda/__init__.py` in the pinned
-    2.11: ``if torch.version.hip: return True``), so asking it would have made
+    2.14.1: ``if torch.version.hip: return True``), so asking it would have made
     this branch unconditional and the float32 fallback dead code. The card's
     own ``gfx`` target is what says, and `_rocm_arch` already reads it --
     including the ``HSA_OVERRIDE_GFX_VERSION`` override, which is the right
@@ -1355,8 +1459,14 @@ def bf16_supported() -> bool:
     content the dtype only moves at fp16-noise level. Guessing False would cost
     real time on every Intel run to avoid a difference no checked criterion
     sees.
+
+    A Mac answers False: fp32 says exactly what the CPU says there, bf16 changes a
+    little of it (measured on an M5 Pro). Before torch 2.13 half precision was plainly
+    wrong on MPS: SDPA with ``is_causal=True`` let positions see later ones.
     """
 
+    if is_apple_silicon():
+        return False
     if is_rocm():
         arch = _rocm_arch()
         if arch is None:

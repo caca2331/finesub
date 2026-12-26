@@ -473,11 +473,11 @@ def test_label_rows_names_speakers_in_order_and_leaves_lines_no_part_held_unknow
 
 
 def test_the_decoder_keeps_bf16_when_asked_whatever_moss_fast_kv_says(monkeypatch):
-    from finesub.speech.joint.moss_local import decoder as D
+    from finesub.speech.joint.moss_local import cuda as C
 
     monkeypatch.setenv("MOSS_FAST_KV", "fp8")
-    monkeypatch.setattr(D, "fits", lambda model, prompt, budget: {"bf16": 1000, "fp8": 2000})
-    assert D.plan_kv(None, 100, 5000, 8.0, "bf16") == ("bf16", 1000)
+    monkeypatch.setattr(C, "fits", lambda model, prompt, budget: {"bf16": 1000, "fp8": 2000})
+    assert C.plan_kv(None, 100, 5000, 8.0, "bf16") == ("bf16", 1000)
 
 
 def test_a_diarization_aligner_task_takes_the_gpu_lane_and_is_stopped_without_its_card(tmp_path, monkeypatch):

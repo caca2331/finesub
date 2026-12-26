@@ -328,6 +328,8 @@ def test_runtime_manifest_pins_every_asset_it_can() -> None:
         for resource in resources
         if isinstance(resource.asset, ResolvableAsset)
     } == {"ffmpeg"}
+    # The other way to move without us: PyPI's newest wheel. Only for a tool that is worth nothing once it is old.
+    assert {resource.id for resource in resources if resource.follows_pypi} == {"yt-dlp"}
 
     for resource in resources:
         if isinstance(resource.asset, ResolvableAsset):

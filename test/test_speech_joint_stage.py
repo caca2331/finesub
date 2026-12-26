@@ -930,6 +930,10 @@ def test_the_aligner_modes_choose_the_device_and_whether_whisper_re_times(monkey
 
     from finesub.speech.joint.stage import AlignerUse
 
+    from finesub.speech.runtime import device as device_module
+
+    apple = [False]
+    monkeypatch.setattr(device_module, "is_apple_silicon", lambda: apple[0])
     backends = ("moss-local", "moss-pro", "qwen-asr", "gemini-transcribe", "mai2", "scribe")
     gpu = []
     monkeypatch.setattr(joint_stage, "gpu_allowed", lambda tier, device: gpu.append((tier, device)) or bool(gpu_on))
@@ -967,6 +971,8 @@ def test_the_aligner_modes_choose_the_device_and_whether_whisper_re_times(monkey
     gpu_on = False
     assert use("auto", "moss-pro", "ja") is None and use("auto", "moss-local", "ja") == AlignerUse("cuda")
     assert use("on", "moss-pro", "ja") == AlignerUse("cuda")  # asked for: it fails with a warning
+    apple[0] = True  # local MOSS on MLX: no Whisper step
+    assert use("auto", "moss-local", "ja") == use("on", "moss-local", "ja") == AlignerUse("cuda")
     assert AlignerUse("cuda", whisper=True).retime("ja") == whisper_align.Retime("ja", False)
     assert AlignerUse("cuda").retime("ja") is None
     with pytest.raises(ValueError, match="--asr-aligner must be one of"):

@@ -84,7 +84,7 @@
 
 ### 重试用尽之后照收
 
-`--accept-flawed`（`[run] accept_flawed`，默认关）开着时，凡是要为一窗停任务的地方都改走 `src/finesub/llm/stages/correction/attempts.py::_accept_flawed`：两档预算用尽、拆过一次仍装不下、截断又不可拆、内容过滤阶梯走完仍被拦。网络、额度、鉴权类异常照抛。
+`--accept-flawed`（`[run] accept_flawed`，默认关）开着时，凡是要为一窗停任务的地方都改走 `src/finesub/llm/stages/correction/attempts.py::_accept_flawed`：两档预算用尽、拆过一次仍装不下、截断又不可拆、内容过滤阶梯走完仍被拦。网络、额度、鉴权类异常照抛；本地联网搜索没搜成是例外，走另一条路，见 [`llm_harness_research.md`「有搜索没搜成时」](../llm_harness_research.md#有搜索没搜成时)。
 
 - **留哪一份**：同一个窗（拆半之后重新算）各次没过的回答逐份补全（`src/finesub/llm/stages/correction/flawed.py::salvage`），留补原文最少的一份，并列取后一份。
 - **补全**：过了校验的行（含合法的 `discard`）照收，没着落的源各补一行原文（`conf` 为 `low`，`note` 写明没有纠错）。占位答案、几乎全丢弃、没有可读的 `<translated>` 时整窗补原文；被拦死且一份回答都没有时也是。

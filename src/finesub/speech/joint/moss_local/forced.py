@@ -8,7 +8,7 @@ it stands, before the text (the `head` rule of the exploration, `docs/joint-asr.
 context and the next line goes on from it. Each line keeps every candidate's log-probability: the margin (best minus
 second, None with one candidate) says how sure the pick was.
 
-Known tokens go through `blocks.Blocks` a block at a time; the label's two digits are single steps. The K/V are bf16
+Known tokens go through `decoder.Blocks` a block at a time; the label's two digits are single steps. The K/V are bf16
 only (the blocks write bf16). Parts as local MOSS's (`rescue.PART_SECONDS`, cut at Silero pauses by `cuts.window`),
 each also held to what bf16 K/V fit for its own lines (a dense stretch gets a shorter part); a part with no line is
 not decoded. The default prompt (`decoder.prompt_for`): the text is given, so the later-part example is not added.
@@ -98,12 +98,10 @@ def margin(cands: dict[int, float]) -> float | None:
 class _Stream:
     def __init__(self, model, processor, pcm: np.ndarray, budget_tokens: int, budget_gib: float,
                  language: str | None):
-        from .blocks import Blocks
-
         self.tok = processor.tokenizer
         inputs = D.encode_inputs(processor, pcm, D.prompt_for(language))
         self.dec = D.Decoder(model, inputs, budget_tokens, budget_gib, kv="bf16")
-        self.blocks = Blocks(self.dec)
+        self.blocks = D.Blocks(self.dec)
         self.cur = self.dec.logits(self.dec.prompt[-1]).clone()
         self._piece: dict[str, int] = {}
 
@@ -213,8 +211,6 @@ def decode_part(model, processor, pcm: np.ndarray, lines: Sequence[dict], lo: fl
     """`lines` (absolute seconds, in time order, all inside the part) forced over `pcm` (16 kHz float from `lo` s);
     -> (pick, candidates, best fork) per line. `fork` False: the `readable` lines are still fed one token at a time,
     but nothing forks."""
-    import torch
-
     tok = processor.tokenizer
     texts = [tok.encode(r["text"], add_special_tokens=False) for r in lines]
     f = _Stream(model, processor, pcm, sum(len(t) + ROW_TOKENS for t in texts) + 64, budget_gib, language)
@@ -233,7 +229,7 @@ def decode_part(model, processor, pcm: np.ndarray, lines: Sequence[dict], lo: fl
             pending = f.digits(f"{pick:02d}") + [f.one("]")] + text + [f.one("[")] + f.stamp(r["end"], lo)
         out.append((pick, cands, best))
     f = None  # frees the K/V buffers and the graphs
-    torch.cuda.empty_cache()
+    D.release_memory()
     return out
 
 

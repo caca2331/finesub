@@ -382,7 +382,7 @@ def test_capability_is_advisory_data_on_every_fact() -> None:
         fact_id
         for fact_id, fact in routes.facts.items()
         if fact.capability is Capability.VERY_LOW
-    ] == ["gemini-free-gemma-4-31b"]
+    ] == ["gemini-free-gemma-4-26b", "gemini-free-gemma-4-31b"]
 
 
 def test_capability_floor_warnings_name_both_tiers() -> None:

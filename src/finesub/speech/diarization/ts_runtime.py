@@ -87,6 +87,20 @@ def tf32_disabled():
         torch.backends.cudnn.allow_tf32 = cudnn
 
 
+def load_on(model_path: str | Path, device: str):
+    """The exported model on `device`, in eval mode. A Mac's GPU takes the CPU build, moved once loaded: read
+    straight onto it, the file's float64 constants raise."""
+    if str(device) == "mps":
+        return load_torchscript(Path(model_path), map_location="cpu").eval().to(device)
+    return load_torchscript(Path(model_path), map_location=device).eval()
+
+
+def fbank_device(device: str) -> str:
+    """Where the voiceprints' filterbank is computed: on the model's device, but on the CPU beside a Mac's GPU, which
+    has no float64 (a twentieth of the network's time)."""
+    return "cpu" if str(device) == "mps" else device
+
+
 @contextmanager
 def loaded_model(model_path: str | Path, device: str):
     """Load an exported model, and give its memory back when the caller is done with it.
@@ -102,15 +116,14 @@ def loaded_model(model_path: str | Path, device: str):
     15.8 of 16.3 GiB and put 8 GiB in shared memory, and each file went from minutes to tens of
     minutes. Nothing raised.
     """
-    import torch
+    from ..runtime.device import empty_device_cache
 
-    model = load_torchscript(Path(model_path), map_location=device).eval()
+    model = load_on(model_path, device)
     try:
         yield model
     finally:
         del model
-        if str(device).startswith("cuda"):
-            torch.cuda.empty_cache()
+        empty_device_cache(device)
 
 
-__all__ = ["jit_fusion_disabled", "loaded_model", "tf32_disabled"]
+__all__ = ["fbank_device", "jit_fusion_disabled", "load_on", "loaded_model", "tf32_disabled"]

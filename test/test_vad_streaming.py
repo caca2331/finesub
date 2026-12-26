@@ -74,20 +74,22 @@ def _assert_tracks_equal(path, *, core_sec: float, context_sec: float = 90.0) ->
 
     assert duration == n_samples / float(vad_energy.TARGET_SR)
     assert s_dbfs.shape == m_dbfs.shape
-    assert torch.equal(s_dbfs, m_dbfs), "frame dBFS diverged from the in-memory path"
     if _ARM64_MACOS:
         # Streaming/whole equivalence is kept where it can be (every x86 build),
         # and losing it is not a rejection (README_DEV.md, development
         # principles, class A). On Apple Silicon torch's CPU kernels reduce
-        # differently by block length, so the adaptive energy track differs at
+        # differently by block length, so the frame dBFS (one or two frames in
+        # 16 000, by one float32 step) and the adaptive energy track differ at
         # float level while the VAD intervals stay identical
         # (test_run_vad_file_matches_run_vad_intervals keeps that exact). The
         # size is reported so the characterisation stays visible in CI logs.
+        assert float((s_dbfs - m_dbfs).abs().max()) <= _ARM64_ENERGY_TOLERANCE_DB, "frame dBFS diverged"
         assert s_energy.shape == m_energy.shape
         diff = float(torch.max(torch.abs(s_energy - m_energy))) if s_energy.numel() else 0.0
         warnings.warn(f"arm64 macOS: streamed adaptive energy max |diff| = {diff:.3e} dB")
         assert diff <= _ARM64_ENERGY_TOLERANCE_DB, f"adaptive energy diverged by {diff} dB"
     else:
+        assert torch.equal(s_dbfs, m_dbfs), "frame dBFS diverged from the in-memory path"
         assert torch.equal(s_energy, m_energy), "adaptive energy diverged from the in-memory path"
     assert torch.equal(s_starts, m_starts)
     assert torch.equal(s_ends, m_ends)

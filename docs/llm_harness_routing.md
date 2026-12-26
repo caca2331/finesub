@@ -154,7 +154,7 @@ fallback。provider tier（`LOCAL_CODEX`/`LOCAL_CLAUDE`/`LOCAL_AGY`）决定用�
   fast/correction 的可直接调用 stage 入口也会在剪辑或 Gemini Files 上传前按实际 routed plan
   做媒体能力 preflight，因此不会先产生 provider 辅助请求再失败。
   该 policy 还会从 Harness local-retrieval fallback 移除 Gemma4 grounded，避免通过搜索子系统
-  绕行 Gemini `generateContent`；Exa/Tavily 仍按其独立 provider 配置工作。
+  绕行 Gemini `generateContent`；其余搜索服务仍按各自的 provider 配置工作。
 
 本地 agent 的完整设计与未实现项见 [`docs/llm_local_agent.md`](llm_local_agent.md)。Codex、Claude
 Code 与 Agy 共用 one-shot transport：每次调用在专用 parent 下原子建立 episode，以供应商各自的结构化事件

@@ -855,6 +855,15 @@ def _skipped_report(reason: str, *, warnings: Sequence[str] = (), name_check: An
             "skipped": reason, **({"name_check": name_check} if name_check is not None else {})}
 
 
+def _task_materials(**sources: Any) -> KnowledgeMaterials:
+    """`build_knowledge_materials`, saying what it found wrong with them."""
+
+    materials = build_knowledge_materials(**sources)
+    for warning in materials.warnings:
+        current_reporter().warning("knowledge-update-material", warning)
+    return materials
+
+
 def _writable_style_keys(knowledge_root: str | Path, style_names: Sequence[str], *, refined: bool) -> list[str]:
     """The style entry the update task may write into: none, or the first named one.
 
@@ -973,7 +982,7 @@ def _run_knowledge_update(
     # single-member group fails outright. The chunk cap is the group's too.
     knowledge_limits = planning_limits_for("knowledge", difficulty)
 
-    materials = build_knowledge_materials(
+    materials = _task_materials(
         stable_json=stable_json,
         annotated_csv=annotated_csv,
         final_srt=paths["final_srt"],
@@ -981,8 +990,8 @@ def _run_knowledge_update(
         artifact_dirs=[artifact_path],
         refined_srt=refined_srt,
     )
-    for warning in materials.warnings:
-        current_reporter().warning("knowledge-update-material", warning)
+    if not materials.windows:
+        return _skipped_report("no_windows", warnings=materials.warnings, name_check=name_check)
 
     refined = materials.mode == MODE_REFINED_ALIGNED
     refined_text = (

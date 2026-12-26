@@ -10,22 +10,26 @@ gemini_paid = true
 exa = true
 gemma4_grounded = true
 tavily = true
+parallel = true
+nimble = true
+# exa、tavily、parallel、nimble 是搜索服务,不填 key 也会用(搜索词可能带字幕里的人名、作品名);不想用哪家就写 false。
+# 见 docs/manual/guide/env.md「联网搜索：不填 Key 也能用」。
 
 [api]
-# 所有远程 API 请求(LLM 层、Exa/Tavily 检索、媒体上传、云端转写)共用的代理。不写=沿用环境变量,
+# 所有远程 API 请求(LLM 层、联网检索、媒体上传、云端转写)共用的代理。不写=沿用环境变量,
 # "direct"=强制直连并忽略环境变量。下载不受它影响,见 docs/manual/guide/model-routing.md。
 # 旧名字 [llm] proxy 照样读。
 # proxy = "http://127.0.0.1:7890"
 
 [run]
 # 重试用尽、仍有一小段不能用时(云端把一段写成了别的语言、一个纠错窗口总过不了校验),带着它继续(true)还是停下(默认)。
-# 断网、额度用尽、没配 key 总是停下。单次用 --accept-flawed / --no-accept-flawed。
+# 联网搜索有没搜成的(断网、免费额度用完)也归它管;别的断网、额度用尽、没配 key 总是停下。单次用 --accept-flawed / --no-accept-flawed。
 # 见 docs/manual/reference/rerun-and-batch.md「重试用尽之后」。
 # accept_flawed = true
 
 [asr]
 # 谁来转写:local(本机 GPU 上的 Whisper,默认)、云端的 mai2 / scribe / gemini-transcribe(gemini) / moss-pro(moss),
-# 或本机 GPU 上的开源 MOSS moss-local(8 GB 以上的 RTX 30 系列以上 N 卡),
+# 或本机 GPU 上的开源 MOSS moss-local(8 GB 以上的 RTX 30 系列以上 N 卡,或 16 GB 内存的 Apple Silicon Mac),
 # 或两者的组合 moss-diarization-aligner(配下面的 rows)。
 # 云端转写会把音频发给提供方,见 docs/manual/guide/asr-backends.md。任务已有的产物记着哪个后端就用哪个。
 # backend = "local"

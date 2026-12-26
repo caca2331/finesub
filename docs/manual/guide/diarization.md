@@ -24,7 +24,7 @@ finesub input.mp4 --language ja --stage final-srt --llm-difficulty quality
 | `judge-audio` | 同上，且让裁判边读字幕边听音频 | 需手动指定（只有 GPT-6.3 Astra 在两窗日语对谈上试下来比 `judge-text` 准；别的模型不一定更准，且更费额度） |
 
 - 首次启用会自动下载约 **450 MB** 的默认模型（NVIDIA Nemotron-3 + WeSpeaker），之后复用。
-- 1 小时音频在 GPU 上只需约 **30 秒**（显存约 1 GB）；无 GPU 时在 CPU 上约需 12 分钟。
+- 1 小时音频在 GPU 上只需约 **30 秒**（显存约 1 GB）；M5 Pro 的 Mac 上约 1.5 分钟；无 GPU 时在 CPU 上约需 12 分钟。
 - 声学分离失败（如下载中断）时会打印 `Warning:` 并继续出字幕，不会卡死任务。
 - **LLM 裁判的前提与费用**：`judge-text` / `judge-audio` 需跑到 LLM 阶段（`--stage translated-srt` 以上）才生效，正常每窗口多一次 LLM 调用；最值得开的是**声学层把几个相近声音并进一条轨**的素材（多角色配音、剧情）。
 

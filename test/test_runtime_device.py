@@ -2,43 +2,138 @@ from __future__ import annotations
 
 import builtins
 import io
+import sys
 from types import SimpleNamespace
 
 import pytest
 import torch
 
 from finesub.reporting import reporting_to, terminal_reporter
+# These two bind `cuda_usable` and its like as they are imported (the second through `energy`): inside a test they would
+# keep what a fixture had put there.
+from finesub.speech.preprocessing.separator import separation
+from finesub.speech.preprocessing.silero_ghost import resolve_silero_device
 from finesub.speech.runtime import device as runtime_device
+
+#: Taken before `conftest` gives every test a machine that passes it.
+slow_steps_refusal = runtime_device.slow_steps_refusal
 
 #: The real probe, before `conftest`'s autouse fixture stubs the attribute out.
 _REAL_INSTALLED_GPU_VENDORS = runtime_device.installed_gpu_vendors
 
 
-def test_apple_silicon_cpu_placement_is_by_design_not_a_fallback(monkeypatch, reported) -> None:
-    """`auto` lands on `standard` on Apple Silicon, so every GPU-tier fallback path is reached there.
+@pytest.fixture
+def mac(monkeypatch):
+    """An Apple Silicon Mac whose GPU works; what it has can be changed."""
 
-    Separation, the recall repair's ASR device (`resolve_asr_device` with `gpu_allowed` from the tier)
-    and the torch resolver all place on the CPU, and none of them may say "falling back".
-    """
+    import importlib.util
 
-    from finesub.speech.preprocessing.separator import separation
-    from finesub.speech.runtime.resources import get_resource_profile
-
+    has = {"metal": True, "mlx": object()}
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec",
+                        lambda name, *a: has["mlx"] if name == "mlx" else real(name, *a))
     monkeypatch.setattr(runtime_device, "is_apple_silicon", lambda: True)
-    for module in (runtime_device, separation):
+    for module in (runtime_device, separation):  # each has its own name for them
         monkeypatch.setattr(module, "cuda_usable", lambda: False)
         monkeypatch.setattr(module, "xpu_usable", lambda: False)
-    profile = get_resource_profile("standard")
-    assert profile.gpu
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: has["metal"])
+    return has
 
-    assert separation._settle_separation_device("cuda", profile) == (None, "cpu")
-    assert runtime_device.resolve_asr_device("cuda", gpu_allowed=profile.gpu) == "cpu"
-    assert runtime_device.resolve_device("cuda") == "cpu"
+
+def test_the_accelerator_asked_for_is_the_macs_gpu_without_a_word(mac, reported) -> None:
+    from finesub.speech.runtime.resources import get_resource_profile
+
+    profile = get_resource_profile("standard")
+    assert runtime_device.gpu_device() == runtime_device.resolve_device("cuda") == "mps"
+    assert separation._settle_separation_device("cuda", profile) == ("mps", "mps")
+    assert separation._settle_separation_device("cpu", profile) == (None, "cpu")
+    assert separation._settle_separation_device("cuda", get_resource_profile("cpu")) == (None, "cpu")
+    # CTranslate2 has no Apple GPU build, and Silero is not worth moving: the CPU by design, so no fallback warning
+    assert runtime_device.resolve_asr_device("cuda", gpu_allowed=True) == "cpu"
+    assert resolve_silero_device("cuda") == "cpu"
     assert reported.codes() == []
-    # Only the default accelerator request is by design: an explicit Intel one still says it fell back.
-    monkeypatch.setattr(separation, "xpu_unusable_reason", lambda: "no Intel GPU")
-    assert separation._settle_separation_device("xpu", profile) == (None, "cpu")
+
+
+def test_a_mac_whose_gpu_torch_cannot_reach_says_so(mac, reported) -> None:
+    mac["metal"] = False
+    assert runtime_device.gpu_device() == ""
+    assert runtime_device.resolve_device("cuda") == "cpu"
     assert reported.codes() == ["cpu-fallback"]
+
+
+def test_the_macs_gpu_is_a_family_of_its_own(mac, monkeypatch) -> None:
+    calls = []
+    monkeypatch.setattr(torch.mps, "empty_cache", lambda: calls.append("empty"))
+    monkeypatch.setattr(torch.mps, "synchronize", lambda: calls.append("sync"))
+    assert runtime_device.device_type("mps:0") == "mps" and runtime_device.is_gpu_device("mps")
+    runtime_device.empty_device_cache("mps")
+    runtime_device.synchronize("mps")
+    assert calls == ["empty", "sync"]
+    assert runtime_device.bf16_supported() is False  # torch's SDPA answers garbage there in bf16
+    assert runtime_device.free_vram_gib() is None  # no budget of its own: it shares the machine's memory
+    with pytest.raises(ValueError):  # ours, not the user's: `--device cuda` is how it is asked for
+        runtime_device.validate_device_token("mps")
+
+
+def test_only_mlx_knows_a_peak_on_the_macs_gpu(mac, monkeypatch) -> None:
+    monkeypatch.delitem(sys.modules, "mlx.core", raising=False)
+    runtime_device.reset_peak_gpu_memory_stats("mps")
+    assert runtime_device.peak_gpu_memory_bytes("mps") is None
+    peak = [7]
+    monkeypatch.setitem(sys.modules, "mlx.core", SimpleNamespace(
+        get_peak_memory=lambda: peak[0], reset_peak_memory=lambda: peak.__setitem__(0, 0)))
+    assert runtime_device.peak_gpu_memory_bytes("mps") == 7
+    runtime_device.reset_peak_gpu_memory_stats("mps")
+    assert runtime_device.peak_gpu_memory_bytes("mps") == 0
+
+
+@pytest.fixture
+def machine(monkeypatch):
+    """Which card torch can use here."""
+
+    has = {"cuda": None, "xpu": None}  # the reasons it cannot; None: it can
+    monkeypatch.setattr(runtime_device, "cuda_unusable_reason", lambda: has["cuda"])
+    monkeypatch.setattr(runtime_device, "xpu_unusable_reason", lambda: has["xpu"])
+    monkeypatch.setattr(runtime_device, "cuda_usable", lambda: has["cuda"] is None)
+    monkeypatch.setattr(runtime_device, "xpu_usable", lambda: has["xpu"] is None)
+    return has
+
+
+@pytest.mark.parametrize("tier, device, refused", [
+    (None, None, True), ("auto", "cuda", True), ("entry", None, True), (None, "xpu", True),
+    (None, "cpu", False), ("cpu", None, False), ("auto", " CPU ", False),
+])
+def test_without_a_card_only_an_asked_for_cpu_starts_the_slow_steps(machine, tier, device, refused) -> None:
+    machine.update(cuda="it is unavailable", xpu="no Intel GPU")
+    reason = slow_steps_refusal(tier, device)
+    assert (reason is not None) is refused
+    if refused:
+        assert "docs/manual/guide/asr-backends.md" in reason and "--device cpu" in reason
+
+
+def test_any_card_torch_can_use_starts_them_except_when_the_other_family_was_asked_for(machine) -> None:
+    machine.update(xpu="no Intel GPU")
+    assert slow_steps_refusal(None, None) is None
+    assert "the Intel GPU asked for cannot be used (no Intel GPU)" in slow_steps_refusal(None, "xpu")
+    machine.update(cuda="it is unavailable", xpu=None)
+    assert slow_steps_refusal(None, None) is slow_steps_refusal(None, "xpu") is None
+
+
+def test_recognition_called_without_the_pipeline_stops_too(monkeypatch, tmp_path) -> None:
+    from finesub.speech.recognition import vad_asr_stage
+
+    monkeypatch.setattr(runtime_device, "slow_steps_refusal", lambda tier, device: "no card")
+    with pytest.raises(RuntimeError, match="no card"):
+        vad_asr_stage.run_vad_asr(tmp_path / "talk.wav")
+
+
+def test_a_mac_starts_them_on_its_gpu_or_not_at_all(mac) -> None:
+    assert slow_steps_refusal(None, None) is slow_steps_refusal("auto", "cuda") is None
+    mac["mlx"] = None
+    assert "MLX is not installed" in slow_steps_refusal(None, None)
+    assert slow_steps_refusal(None, "cpu") is None
+    mac.update(mlx=object(), metal=False)
+    assert "Metal is unavailable" in slow_steps_refusal(None, None)
 
 
 def test_ct2_device_query_prepares_native_runtime_before_import(monkeypatch) -> None:
@@ -210,7 +305,7 @@ def xpu(monkeypatch: pytest.MonkeyPatch):
     return install
 
 
-#: `torch.cuda.get_arch_list()` of the pinned 2.11.0+cu130 Windows wheel.
+#: `torch.cuda.get_arch_list()` of the pinned 2.14.1+cu130 Windows wheel (2.11.0 had the same).
 CU130_ARCHES = ["sm_75", "sm_80", "sm_86", "sm_90", "sm_100", "sm_120"]
 
 
@@ -616,7 +711,7 @@ def test_bf16_is_decided_by_the_gfx_target_not_by_torch(amd, monkeypatch) -> Non
     """`torch.cuda.is_bf16_supported()` answers True for every ROCm card.
 
     It returns before looking at one (`if torch.version.hip: return True` in
-    the pinned 2.11), so asking it made the float32 branch dead code -- and the
+    the pinned 2.14.1), so asking it made the float32 branch dead code -- and the
     test that pinned the branch faked the API into saying False, which no card
     ever will. The card's own target is the thing that knows.
     """
@@ -744,27 +839,6 @@ def test_an_unknown_ct2_flash_attention_mode_is_off_and_said(ct2_flash, reported
 # --- Intel GPU (XPU) --------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("vendor", "family"),
-    [
-        ("nvidia", True),
-        ("amd", True),
-        ("intel", True),
-        # Reported so a run can say what it saw, but no stage uses MPS.
-        ("apple", False),
-        ("", False),
-    ],
-)
-def test_gpu_family_means_this_pipeline_can_place_work(vendor, family) -> None:
-    """The renamed predicate still answers about NVIDIA/AMD and now Intel."""
-
-    accelerator = runtime_device.Accelerator(vendor)
-    assert accelerator.gpu_family is family
-    # The rename has no alias: a caller still reaching for the old name is
-    # asking the wrong question and should fail loudly, not silently get False.
-    assert not hasattr(accelerator, "cuda_family")
-
-
 def test_a_torch_without_the_xpu_build_answers_safely(monkeypatch) -> None:
     """A stock PyPI wheel: every Intel entry point is inert, none is missing."""
 
@@ -796,7 +870,6 @@ def test_an_intel_card_is_reported_as_its_own_vendor(xpu) -> None:
     assert accelerator.name == "Intel(R) Arc(TM) 130T GPU (16GB)"
     # The PCI device id, not the opaque `architecture` integer.
     assert accelerator.arch == "xpu7d51"
-    assert accelerator.gpu_family is True
 
 
 def test_a_cuda_request_lands_on_the_intel_card_without_a_word(xpu) -> None:
@@ -865,7 +938,7 @@ def test_asr_on_an_intel_machine_stays_on_the_cpu_and_says_why(xpu, reported) ->
         "vocal separation, the Silero VAD assist and the Qwen referee that "
         "re-decodes languages use the Intel GPU"
     ) in warning.message
-    assert "其余阶段照常" in warning.impact
+    assert "其余阶段照常" in warning.impact and "1–2 倍" in warning.impact
 
 
 def test_the_intel_asr_warning_is_said_once_per_reporter(xpu) -> None:
@@ -1312,7 +1385,6 @@ def test_accelerator_answers_intel_even_when_the_name_query_fails(
     accelerator = runtime_device.accelerator()
 
     assert accelerator.vendor == "intel"
-    assert accelerator.gpu_family is True
     assert accelerator.name == ""
 
 

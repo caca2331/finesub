@@ -2,7 +2,7 @@
 
 The forced decode knows most of its tokens in advance (a row's start time, `]`, `[S`, then after the pick the
 label's digits, the text and the end time), so they go through the decoder the way the prompt does: one forward over
-a block of tokens at positions pos .. pos+n-1, their K/V written into the decoder's buffers (`decoder.KVCache`, bf16
+a block of tokens at positions pos .. pos+n-1, their K/V written into the decoder's buffers (`cuda.KVCache`, bf16
 only: the forced decode asks for bf16), attention causal over the buffers. The block is `Decoder._step_plain`
 widened to n tokens: transformers' projections and MLP, RMSNorm, RoPE and attention in plain PyTorch over the cache.
 Numerics differ from the fused step by rounding only (an execution-shape change: the exploration's 27 episodes read
@@ -26,7 +26,8 @@ from __future__ import annotations
 
 import torch
 
-from .decoder import BUCKET, Decoder, _rms, _rot
+from .cuda import Decoder, _rms, _rot
+from .decoder import BUCKET
 
 SIZES = (16, 32, 64, 128)
 QUERIES = 16

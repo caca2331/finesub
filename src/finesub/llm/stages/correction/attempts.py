@@ -43,7 +43,8 @@ from ...exchange_metadata import (
 )
 from ...knowledge.base import append_task_artifact, load_entry_texts
 from ...token_books import call_trace, error_fields
-from ...knowledge.feedback import remap_feedback_source_ids
+from ...knowledge.feedback import (
+    UNSEARCHED_PREPARATION, UNSEARCHED_WINDOW, remap_feedback_source_ids)
 from ...knowledge.style import record_style_injected, render_style_block
 from ...length_tier import warn_window_pick
 from ... import inline_proofread
@@ -64,6 +65,7 @@ from ...routing.profiles import TranslationProfile
 from ...prompt_variants import correct_only_name, for_window, grouped_variant, resolve_variant
 from ...prompts import ContextPack
 from ...token_truncate import cap_tokens
+from ...web_search import settle_searches, unserved_searches
 from .commit import WindowEntries, _window_input_hash, window_prompt_version
 from .context import CorrectionRun, RequestTurnProduct, _WindowRunOutcome
 from .flawed import salvage
@@ -707,6 +709,9 @@ def _accept(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, inj
     _warn_translation_shift(current, validation)
     if answer.style_choice is not None:
         _pin_style_pick(run, current, answer.style_choice)
+    unsearched = _unsearched(run, current)
+    if unsearched:
+        answer = dataclass_replace(answer, update_feedback="")
     if flawed is None:  # an answer that failed says nothing about the entries it was shown
         _log_window_exposures(run, current, injected_keys, entries.extent)
     pass_fields = _pass_fields(run, current, validation)
@@ -761,6 +766,7 @@ def _accept(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, inj
             **({"redo": dict(redo)} if redo is not None else {}),
             **({"spk_unchecked": True} if spk_unchecked else {}),
             **({"flawed": dict(flawed)} if flawed is not None else {}),
+            **({"unsearched": unsearched} if unsearched else {}),
             **({"inline_proofread": str(proofread.get("status") or "")} if proofread is not None else {}),
             **pass_fields,
         },
@@ -773,6 +779,34 @@ def _accept(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, *, inj
         next_advice=answer.next_advice,
         next_transfer=answer.next_transfer,
     )
+
+
+def _unsearched(run: CorrectionRun, current: SubtitleWindow) -> str:
+    """Which searches ``current`` is accepted without under `--accept-flawed` (`web_search.settle_searches`): its own,
+    or those of the preparation its background comes from; "" for neither."""
+
+    product = run.request_turn_cache.get(current.chunk_id.split("-", 1)[0]) or RequestTurnProduct()
+    behind = set((run.context_pack or ContextPack()).unsearched_source_ids)
+    body = {segment.id for segment in current.segments[len(current.overlap_segments):]}
+    scope = UNSEARCHED_WINDOW if product.search_failure else UNSEARCHED_PREPARATION if behind & body else ""
+    if scope:
+        run.record_unsearched(current, scope, product.search_failure)
+    return scope
+
+
+def _settle_session_searches(run: CorrectionRun, current: SubtitleWindow, product: RequestTurnProduct,
+                             result: LLMCallResult, *, repair: bool) -> RequestTurnProduct:
+    """``product`` with what became of the searches the window's own agent session made. A ``repair`` round
+    keeps what failed in the rounds it goes on from; a fresh session (a retry, the other half of a split window)
+    searched anew."""
+
+    searches = unserved_searches(result.raw_response)
+    if not searches:
+        return product
+    failure = settle_searches(searches, where=f"窗口 {current.chunk_id} ", accept_flawed=run.accept_flawed)
+    product = dataclass_replace(product, search_failure=failure or (product.search_failure if repair else ""))
+    run.request_turn_cache[current.chunk_id.split("-", 1)[0]] = product
+    return product
 
 
 def _accept_unfixed_speakers(run: CorrectionRun, current: SubtitleWindow, answer: _Answer, style_held: bool, *,
@@ -1418,6 +1452,7 @@ def run_window_attempts(
                 task_id=run.task_id,
                 payload=response_payload,
             )
+        request_product = _settle_session_searches(run, current, request_product, result, repair=sent_repair)
         passed = validation.ok and not output_limited
         draw = Draw(thinking_of(result), _pass2(run, current, validation) if passed else None, read.patched)
         answer = _Answer(result, validation, response_variant, style_choice, next_advice, next_transfer,

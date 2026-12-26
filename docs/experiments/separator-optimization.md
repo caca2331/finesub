@@ -12,7 +12,8 @@
   **绝对时间不可跨机比较**——E0–E13 的每个数字都偏慢，做新旧对照必须在新机上重取对照臂。
   单卡、空闲桌面环境。
 - 软件：当前分支锁定的项目代码；运行结果同时记录 Torch/CUDA 版本。**E0–E10 取自
-  `torch 2.9.0+cu128`；生产钉版已改为 `2.11.0`，关键行由 E11 在 `2.11.0+cu128` 上重取。生产现在用它的 cu130 构建，
+  `torch 2.9.0+cu128`；生产钉版现在是 `2.14.1+cu130`。关键行由 E11 在 `2.11.0+cu128` 上重取，
+  2.14.1 只复测了一份 270 秒素材（E11「2.14.1 上的复测」）。2.11.0 的 cu130 构建
   分离输出与 cu128 差 77 dB SNR，与同一构建里 JIT 对 AOTI 的差同级，速度持平（下游 VAD 分段没比）。**
 - **判据**：主判据是**下游 VAD 分段与 eager 的一致性**；SI-SDR 只作量级粗筛。理由见 E11
   末尾——它衡量的是与 eager 的一致性而非质量，且是全局能量比，会稀释局部失效。
@@ -38,13 +39,13 @@ python -m tools.separator_benchmark INPUT OUTPUT --mode fp32 --result RESULT.jso
 python -m tools.separator_benchmark INPUT OUTPUT --mode amp --reference FP32.flac --result RESULT.json
 ```
 
-实验开关（`--axis-sdpa`、`--inference-mode`、`--defer-per-file-cache-clear`、
+实验开关（`--inference-mode`、`--defer-per-file-cache-clear`、
 `--no-amp-warmup`、`--torch-compile`、`--aoti-transformer-dir`、`--model-sample-rate`、
 `--time-forwards`）只存在于独立基准工具；
 被否决的 hook 不进入生产模块。生产的 AOTI package 由第一次运行自建到
 `cache/separator-accel/<key>/aoti/`；`python -m tools.separator_aoti OUTPUT_DIR` 只用于把
 **变体**建到指定目录做对照，默认即最终配置（运行期常量折叠 + `--attention-backend axis`
-+ `--targets all`；`emulate_precision_casts` 在 2.11 上必须关闭，见 E11）。
++ `--targets all`；`emulate_precision_casts` 在 2.11 与 2.14.1 上都关闭，见 E11）。
 工具默认复现最终生产配置；重放 E0–E3 的 FP32 预热条件时需加 `--no-amp-warmup`。
 JIT 侧的 `--compile-scope all` 对齐 AOTI 的默认 target 集合，用于同 scope 比较（E10）。
 编译实验可加 `--probe-compile-timing`，额外做一次同进程 warmup forward，并从可比 wall time
@@ -66,6 +67,30 @@ SDPA 的 HIP 内核错误。当前版本尚未在实卡上复验。
 这是执行形态的 A 类改动，不改权重、输入或分块；显式注意力可能更慢且需要更多显存，不能据此推断吞吐或产物
 逐位一致。生效条件是 **Windows + ROCm 版 torch + 本次设备为 `cuda`**；CPU、NVIDIA、Intel XPU 和 Linux 保持原路径。
 回归测试验证实例范围、加载顺序、平台条件与普通注意力的数值行为，不替代完整模型的质量与显存验收。
+
+## Mac 的 GPU（2026-12-23）
+
+STFT 与 iSTFT 之间的网络用 MLX 手写（`separator/metal.py`，fp16），读的是同一个检查点；变换、分块、重采样与别的平台同一份代码。
+M5 Pro 上只算网络，每小时音频的分钟数：CPU 73、MLX fp16 3.7、MLX fp32 6.1、torch MPS fp32 32、torch MPS autocast 22；整个阶段约 4，MLX 峰值 1.5 GiB。
+关掉 M5 特有的神经加速器（M3 / M4 没有它）粗测是 10.6。
+
+分块与同档的 N 卡相同（按档位的 worker 数切，`standard` 是两个），只是一次跑一块。按一个 worker 切，每小时音频少花 3%–8% 的时间，但人声轨与字幕离 N 卡远一截。
+下表里人声轨比的是整段 / 逐秒中位的信噪比（参照信号的能量比差值的能量），字幕是同在 Mac 上识别、对 N 卡人声轨出的那份每 100 字改几个字：
+
+| 素材 | 人声轨对 Mac CPU（fp32，同样的分块） | 人声轨对 N 卡：按一个 worker 切 → 按档位切 | 字幕：按一个 worker 切 → 按档位切 |
+| --- | ---: | ---: | ---: |
+| `manosaba-b`，20 分钟日语 | – | 36.6 / 43.2 → 68.7 / 68.4 dB | 2.3 → 0.6 |
+| `t1-BV1cqLR6hEp3`，9 分钟日语 | 66.9 / 68.9 dB | 31.7 / 36.8 → 60.6 / 67.4 dB | 11.9 → 3.8 |
+| `iG9CE55wbtY`，20 分钟英语 | 70.1 / 70.4 dB | 17.8 / 21.2 → 38.6 / 69.0 dB | 1.0 → 0.6 |
+
+所以分块带来的差异是抖动，与 N 卡上换个档位重跑同类（[GPU 档位「分块」](../gpu-profiles.md#分块等长且块数是-worker-数的整数倍2026-07-30)）。块边界改变三件事：按块峰值归一化的增益（`t1` 上差 1.4%）、模型每次看到的 8 秒窗落在哪、素材不是 44.1 kHz 时每块重采样的取整（错开不到一个采样点）。
+`iG9CE55wbtY` 剩下的差集中在少数几个 8 秒窗：误差最大的 8 个窗里，同样的输入上 torch CPU（fp32）离 N 卡一样远，与 Mac 则是 61–72 dB。
+⚠ `manosaba-b` 的读数把源音频补到了 N 卡那边解出的长度：两边的 ffmpeg 对最后一个 AAC 包解出的长度差 320 个采样点，而它恰好长 1200 秒，不补就一边切 2 块、一边切 4 块。时长不踩在 600 秒的整数倍上的素材没有这个问题。
+
+- 频带的归一化单独用 fp32、几乎不加 epsilon（`metal._band`）：安静片段或升采样来的空频带小到 1e-7，照别的层那样算会被压低，`iG9CE55wbtY` 对 CPU 就从 70 dB 掉到 36。只拿响亮的噪声对照看不出来。
+- fp32 在 M5 上反而比 fp16 远：那块加速器做 fp32 矩阵乘只有 62 dB，所以用 fp16。
+- 只开一个 worker：一个块已经占满 GPU，网络里有锁，一次只跑一个前向。
+- 换检查点、换 `mlx` 版本或改它的算式之后，重跑 `explore/` 里的对照，要用真实素材，噪声不够。
 
 ## 档位探测：`cl.exe` 不等于工具链
 
@@ -516,7 +541,7 @@ mask 拼接和层间 rearrange。
 
 ### 编译路径的最终配置（2026-08-03，torch 2.9.0）
 
-⚠️ 本节是 **2.9.0** 上的配置与数字。生产已钉 2.11.0，那里
+⚠️ 本节是 **2.9.0** 上的配置与数字。从 2.11.0 起
 `emulate_precision_casts` **必须关闭**，方向与本节相反；现行配置与数字见 E11。
 
 默认构建 = 运行期常量折叠 + `emulate_precision_casts` + `--attention-backend axis` +
@@ -585,7 +610,7 @@ worker，被 profile 封到 2）。ASR 为 `python -m finesub.speech.recognition
 段 306.7s → 213.8s（−30.3%）。调优先级应据此排——这是本文此前缺的那个数字。
 
 JIT 这次用与 AOTI 默认构建**相同的 target 集合**（`--compile-scope all`：24 个 Transformer
-加 band_split、mask_estimator，共 26 个模块）外加 `--axis-sdpa`，以排除「E5 只是编译范围不够」
+加 band_split、mask_estimator，共 26 个模块）外加按轴选 SDPA 后端（E3），以排除「E5 只是编译范围不够」
 这个解释。它不成立，差距的归因是：
 
 ```
@@ -664,6 +689,21 @@ JIT 的结构性上限，不是调参能改善的。两者质量都过线（JIT 
 一致性：**270 秒 VAD 81 段起止全等**；2015 秒 675 vs 673，多出的是
 `297.07–297.56s`（0.48 秒，峰值 −43.3dBFS、RMS −53.8dBFS）——极弱片段跨过 VAD 判定线，
 与 E6 记录的那次（405ms、约 −53dBFS）同一指纹。
+
+#### 2.14.1 上的复测（2026-12-24，torch 2.14.1+cu130，RTX 5070 Ti）
+
+`BV1kYLR6AEXv` 270 秒素材，entry 档、1 worker，质量对 2.14.1 自己的 eager 比：
+
+| 变体 | SI-SDR | VAD（eager 67 段） |
+| --- | ---: | --- |
+| **`--no-emulate-precision-casts`**（默认） | **74.88dB** | 67 段，一段差 0.010s |
+| `--emulate-precision-casts` | 72.47dB | 67 段，起止全等 |
+
+- **这个开关维持关闭**：开着 SI-SDR 低 2.4dB，换来的只是一处不到一个 VAD 帧（20ms）的边界。只测了这一份素材。
+- 默认配置的一致性与 2.11.0 相当（同素材 AOTI 对 eager 74.77dB）。
+- 耗时：eager 17.65s → 17.80s，JIT 热缓存 40.99s → 42.21s，JIT 冷缓存 143.66s → 165.31s（各一次）；AOTI 是开着游戏时顺带测的，
+  23.42 / 22.28s → 21.66 / 22.04s，只说明没有明显变慢。素材这么短，编译档的固定开销占大头，都不比 eager 快。
+- 完整链路的字幕差异见 README_DEV「torch 版本范围」。
 
 #### 三档效率重测与一处测量缺陷（2026-08-25，torch 2.11.0+cu128）
 

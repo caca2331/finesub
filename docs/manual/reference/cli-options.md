@@ -23,6 +23,7 @@
 | `[asr] moss_pro_paid` / `gemini_transcribe_paid`（`config.toml`） | 开 / 关 | 云端转写免费额度用完后是否付费接着转：MOSS Pro 从池里最后一把 Key 的余额扣，Gemini 改用 `GEMINI_PAID` 的 Key；不想扣费把前者设为 `false`，想让 Gemini 付费接着转把后者设为 `true`，规则见 [云端转写限速、402 与缓存规则](asr-and-diarization.md#云端转写限速402-与缓存规则) |
 | `--song-rescue` | `auto` | 一体转写遇 10 秒以上空档时启用唱歌检测（2.4 MB）尝试补回漏掉的歌；不需要补歌写 `off`（`[asr] song_rescue`） |
 | `--asr-fallback` | 无 | 仅用于 `moss-pro` / `qwen-asr` 且传了 `--language` 时：重试后仍写成别的语言的那一段，改由 `mai2` / `scribe` / `gemini-transcribe` 转写（`[asr] fallback`），见 [重试用尽之后](rerun-and-batch.md#重试用尽之后) |
+| `finesub --version` | 无 | 只打印装着的版本号，不处理素材（安装版） |
 | `--accept-flawed` / `--no-accept-flawed` | 关 | 重试用尽仍有一小段不能用时，带着它继续而不是停下（`[run] accept_flawed`）；停下的任务也可以加上它重跑。管哪些失败见 [重试用尽之后](rerun-and-batch.md#重试用尽之后) |
 | `--model` | `large-v3-turbo` | 换用其他 Whisper 模型（支持别名、HF 仓库 ID 或本地目录），见 [模型一览与选型](../guide/models.md) |
 | `--asr-decode-batch` | `auto` | 使用 `large-v3` 级大模型时填 `8` 可提速约 1.4–1.6 倍；默认模型不用改 |
@@ -52,7 +53,7 @@
 | `--llm-difficulty` | `intermediate` | `intermediate` 日常主力；`quality` 多人/陪看/高质量（更费额度）；`efficiency` 便宜档 |
 | `--llm-media` | `audio` | `audio` 听音频纠错；`video` 再给画面；纯文本模型须传 `text` |
 | `--llm-video` | 无 | 给 `--llm-media video` 另配画面用的视频文件（输入只是音频、或画面在另一份录像里时）；模型听的仍是被转写的那份音频。批处理里只能写在 manifest 行内 |
-| `--llm-retrieval` | `local` | 联网检索方式：`local`（Exa/Tavily）/ `native`（模型自带搜索）/ `none` |
+| `--llm-retrieval` | `local` | 联网检索方式：`local`（FineSub 自己搜，见 [联网搜索的顺序](../guide/env.md#联网搜索不填-key-也能用)）/ `native`（模型自带搜索）/ `none` |
 | `--llm-proofread` | `auto` | 成品后整篇校对；`quality` 翻译任务默认开，其余关（含中文只纠错）；`on` / `off` 显式开关 |
 | `--llm-proofread-inline` | `auto` | 每窗交卷前同对话自查（只改文字，失败保原稿不报错，每窗多 1–2 次调用）。`auto` 仅开在 `intermediate` 翻译；`on` 仅用于单 pass 的 `quality` / `intermediate`（含一步纠错兼认人），**三个 pass、中文只纠错与 `efficiency` 不做**；与 `--llm-proofread` 互不影响，可同开 |
 | `--llm-continuity` | `serial` | 改为 `parallel` 并配 `--llm-parallel-windows`（并发上限默认取当前预设的 `parallel_windows`，否则为 `1`）并发跑窗口提速，代价是放弃窗间上下文衔接 |

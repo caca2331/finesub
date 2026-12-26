@@ -70,7 +70,8 @@ from ...routing.config import (
 )
 from ...session_checkpoint import session_input_hash
 from ...token_books import call_trace, error_fields
-from ...web_search import SearchRequest, render_search_results, search_results_metadata
+from ...web_search import (
+    SearchRequest, render_search_results, search_results_metadata, search_failed, settle_searches)
 from .attempts import correction_role_for_profile, window_task_kwargs
 from .commit import window_prompt_version
 from .context import CorrectionRun, RequestTurnProduct
@@ -495,34 +496,10 @@ def run_window_request_turn(
             style_choice=style_choice,
             style_fill_block=style_fill_block,
         )
-    search_text = ""
-    if queries and run.search_client is not None:
-        results = run.search_client.search_many(
-            [SearchRequest(query=q, guided_query=g) for q, g in parsed["pairs"]],
-            max_queries=run.max_search_queries_per_window,
-        )
-        rendered = render_search_results(
-            results,
-            max_total_tokens=injection_block_token_limit(run.max_search_queries_per_window),
-            count_tokens=run.token_counter.count_text,
-        )
-        search_text = rendered.text
-        if run.task_artifact_dir:
-            append_task_artifact(
-                run.task_artifact_dir,
-                kind="correction_search_results",
-                task_id=run.task_id,
-                payload={
-                    "chunk_id": window.chunk_id,
-                    "task_flow": "batched",
-                    "queries": queries,
-                    "executed": search_results_metadata(results),
-                    "rendered_tokens": rendered.tokens,
-                    "render_report": rendered.report(),
-                },
-            )
+    search_text, search_failure = _search_fill(run, window, parsed["pairs"])
     return RequestTurnProduct(
         search_results=search_text,
+        search_failure=search_failure,
         window_notes=window_notes,
         requested_entry_keys=tuple(resolved_keys),
         keep_entry_keys=tuple(parsed["keep"]),
@@ -533,6 +510,39 @@ def run_window_request_turn(
         style_choice=style_choice,
         style_fill_block=style_fill_block,
     )
+
+
+def _search_fill(run: CorrectionRun, window: SubtitleWindow, pairs: List[tuple[str, str]]) -> tuple[str, str]:
+    """The window's queries (``pairs``: query, guided query) run and rendered for its fill turn; and why one of them
+    could not be asked, accepted under `--accept-flawed` (`web_search.settle_searches`), else ""."""
+
+    if not pairs or run.search_client is None:
+        return "", ""
+    results = run.search_client.search_many(
+        [SearchRequest(query=q, guided_query=g) for q, g in pairs],
+        max_queries=run.max_search_queries_per_window,
+    )
+    rendered = render_search_results(
+        results,
+        max_total_tokens=injection_block_token_limit(run.max_search_queries_per_window),
+        count_tokens=run.token_counter.count_text,
+    )
+    if run.task_artifact_dir:
+        append_task_artifact(
+            run.task_artifact_dir,
+            kind="correction_search_results",
+            task_id=run.task_id,
+            payload={
+                "chunk_id": window.chunk_id,
+                "task_flow": "batched",
+                "queries": [query for query, _ in pairs],
+                "executed": search_results_metadata(results),
+                "rendered_tokens": rendered.tokens,
+                "render_report": rendered.report(),
+            },
+        )
+    return rendered.text, settle_searches([result.unserved for result in results], where=f"窗口 {window.chunk_id} ",
+                                          accept_flawed=run.accept_flawed)
 
 
 def _unpicked_style(run: CorrectionRun, window: SubtitleWindow, why: str) -> str:
@@ -661,6 +671,7 @@ def _record_turn(
         and not parse_error
         and not output_limited
         and getattr(result, "resumable", True)
+        and not search_failed(result.raw_response)
     ):
         run.session_checkpoint_store.commit(
             session=REQUEST_SESSION,

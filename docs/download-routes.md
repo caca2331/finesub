@@ -64,7 +64,7 @@ huggingface。
 | 来源 | 体量 |
 | --- | --- |
 | `files.pythonhosted.org` 的全部 wheel | 约 257 MB |
-| `download-r2.pytorch.org` 的 torch / torchaudio / torchvision cu130 | 约 1.93 GB |
+| `download-r2.pytorch.org` 的 torch / torchaudio / torchvision cu130 | 约 2.00 GB |
 | 自建 GitHub Release 上的 patched CT2 | 数十 MB |
 
 普通 PyPI wheel 只占依赖下载的一成多，**torch 三件套的镜像可行性是这一节的前置判定**。
@@ -311,8 +311,8 @@ audio-separator 自己从 GitHub 下 checkpoint，既不受 `HF_ENDPOINT` 控制
 
 ## 6. 会动的上游：ffmpeg 与 `digest_from`
 
-`runtime-manifest.json` 的五个资产默认按 `url` + `size` + `sha256` 钉死。✱ **ffmpeg 是唯一的
-例外**，带 `release` + `name_pattern` + `digest_from: "github-release-api"`，既不钉文件名也不钉
+`runtime-manifest.json` 的五个资产默认按 `url` + `size` + `sha256` 钉死。✱ 例外两个：**yt-dlp** 自动跟 PyPI 最新版
+（见本节末尾「yt-dlp：总是用最新的」）；**ffmpeg** 带 `release` + `name_pattern` + `digest_from: "github-release-api"`，既不钉文件名也不钉
 `size`/`sha256`。
 
 原因和 `download_checks.json` 同类：上游会动，而且动两层。BtbN/FFmpeg-Builds 的 `autobuild-<日期>` tag
@@ -331,7 +331,7 @@ audio-separator 自己从 GitHub 下 checkpoint，既不受 `HF_ENDPOINT` 控制
 不同的 ffmpeg 构建，且都不是我们测过的那个。这笔交易只对「接口面极小且稳定」的工具成立：
 管线给 ffmpeg 的命令行只有 `-i` / `-ss` / `-t` 和 `ffprobe -show_entries`，加上**三个编码器名**
 （下一节）。✱ 凡是我们依赖其细节行为的
-一律继续钉死，`test_runtime_manifest_pins_every_asset_it_can` 把「例外只有 ffmpeg」钉成红线
+一律继续钉死，`test_runtime_manifest_pins_every_asset_it_can` 把「例外只有 ffmpeg 与 yt-dlp」钉成红线
 ——再加一个名字进去，得先让那条测试变红。
 
 **小版本自动跟，大版本手动换**：`name_pattern` 只放开小版本（`ffmpeg-n9\.\d+-latest-win64-gpl-9\.\d+\.zip`），
@@ -354,6 +354,16 @@ BtbN 的 zip 把一切包在一个以构建命名的目录里（`ffmpeg-n9.1-lat
 
 失败面比钉死的多一处：`api.github.com` 得能连上（未认证按 IP 每小时 60 次；一次装机花一次，
 只有共用出口才可能撞到，撞到时报的是「稍后重试」而不是下载损坏）。
+
+**yt-dlp：总是用最新的**（`pypi_latest.py`，清单里的 `follows_pypi`；owner 2026-12-25：没有锁版本的必要）。视频网站一改，旧版
+就下载不动（HTTP 403），等 FineSub 发版来不及。
+
+- **什么时候问**：只有给了链接的任务，下载之前；每天最多问一次 PyPI，答案（版本、地址、大小、sha256）记在
+  `runtime/yt-dlp/latest.json`，下载照样按摘要校验。
+- **问不到或更新失败**：用已经装着的那份继续跑，打一行 `Warning:`；一份都没有就装清单里钉的那个版本，它是离线保底，也是下限。
+  要更高 Python 的版本、撤回的版本不取。
+- **旧版本留一份**：yt-dlp 边跑边导入自己的模块，Windows 又允许删掉没锁住的 `.py`，删光会弄坏另一个还在下载的任务。
+- 源码安装不归这里管，用户自己 `uv pip install -U yt-dlp`。
 
 ### 6.1 为什么钉的是 gpl 变体
 

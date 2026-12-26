@@ -326,7 +326,7 @@ def test_mlx_source_dependencies_are_exact_and_only_apply_to_apple_silicon() -> 
 def test_the_amd_windows_extra_differs_from_asr_only_in_the_torch_line() -> None:
     """On Windows, `[asr-win-rocm]` is `[asr]` with AMD's torch line, nothing else.
 
-    It exists because AMD publishes no 2.11 for Windows, so `[asr]` would pull
+    It exists because AMD's Windows line stops at 2.9.1, so `[asr]` would pull
     the CUDA-less PyPI torch over the user's ROCm one. That is the only reason,
     so any other difference is drift -- a dependency added to `[asr]` and
     forgotten here, which installs cleanly and fails somewhere far away.
@@ -363,9 +363,9 @@ def test_the_intel_windows_extra_differs_from_asr_only_in_the_torch_line() -> No
     """On Windows, `[asr-win-xpu]` is `[asr]` with Intel's XPU torch line, nothing else.
 
     Same reason as `[asr-win-rocm]`: the XPU wheels are not on PyPI, so `[asr]`
-    would replace them with the CUDA-less 2.11.0 without a word. The XPU index
-    carries the same 2.11.0 trio with a `+xpu` local tag, so the only allowed
-    differences are that tag and the removed `triton-windows` pin -- XPU's
+    would replace them with the CUDA-less build without a word. It stays at
+    2.11.0, the version run on a real Intel card, so the only allowed
+    differences are the torch trio and the removed `triton-windows` pin -- XPU's
     triton is a different package (`triton-xpu`, which the XPU torch wheels pull
     in), so the `triton-windows` pin does not resolve on that line. Anything
     else is a dependency added to `[asr]` and forgotten here.

@@ -52,6 +52,7 @@ _PIPELINE_FILES: tuple[str, ...] = (
     "bootstrap/test_model_ensure.py",
     "bootstrap/test_model_fetch.py",
     "bootstrap/test_paths.py",
+    "bootstrap/test_pypi_latest.py",
     "bootstrap/test_resource_manager.py",
     "bootstrap/test_shell.py",
     "bootstrap/test_runtime_environment.py",
@@ -110,6 +111,7 @@ _PIPELINE_FILES: tuple[str, ...] = (
     "test_separator_accel.py",
     "test_separator_device_pinning.py",
     "test_separator_demix.py",
+    "test_separator_metal.py",
     "test_separator_progress.py",
     "test_stall_watchdog.py",
     "test_state_store.py",
@@ -128,6 +130,7 @@ _ASR_FILES: tuple[str, ...] = (
     "test_speech_joint_cuts.py",
     "test_speech_joint_stage.py",
     "test_speech_joint_moss_local.py",
+    "test_speech_joint_moss_metal.py",
     "test_speech_joint_diar_aligner.py",
     "test_speech_joint_voice_marks.py",
     "test_speech_joint_repair.py",
@@ -444,9 +447,13 @@ def _no_installed_cards(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(device, "installed_gpu_vendors", frozenset)
     monkeypatch.setattr(device, "_WARNED_UNUSED_CARD", False)
     # Nor which platform it is: the macOS CI runner is Apple Silicon, where
-    # `cpu_by_design()` silences every fallback the mocked tests expect.
+    # `gpu_device()` would answer "mps" to every test that mocks "no CUDA".
     # Tests of Apple behaviour set this to True themselves.
     monkeypatch.setattr(device, "is_apple_silicon", lambda: False)
+    # Nor whether it has a card: building a task stops on a machine without one
+    # (`pipeline._refuse_local_asr_that_cannot_run`). Tests of that check put
+    # the real function back.
+    monkeypatch.setattr(device, "slow_steps_refusal", lambda gpu_tier, device: None)
 
 
 #: The date every rendered prompt states (`prompt_compose.search_date_note`).

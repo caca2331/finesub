@@ -117,6 +117,31 @@ class LockUnavailable(RuntimeError):
     """Raised by `holding_lock` when `timeout` elapses without the lock."""
 
 
+class LockFileError(OSError):
+    """The lock file, or the directory it goes in, cannot be created: the data directory is in a state no wait fixes.
+
+    An `OSError`, so callers that carry on without a lock still do; the command line prints it instead of a traceback.
+    """
+
+
+def _open_lock(lock_path: Path):
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        return open(lock_path, "a+b")
+    except FileExistsError as exc:
+        # `exist_ok` covers a directory that is there: what is there is a file, or a link or junction whose target
+        # is gone or not visible to this process.
+        raise LockFileError(
+            f"{exc.filename or lock_path.parent} 已经存在，但不是一个能用的文件夹：它可能是同名文件，"
+            "或者是目标已经不在（或当前程序看不到）的链接。确认里面没有要留的东西后，把它移走或删掉再运行。"
+        ) from exc
+    except OSError as exc:
+        raise LockFileError(
+            f"无法在 {lock_path.parent} 里建立锁文件（{exc.strerror or exc}）。"
+            "请检查这个位置能不能写入、所在的磁盘是否还在、有没有满。"
+        ) from exc
+
+
 def _acquire(handle) -> bool:
     try:
         if os.name == "nt":
@@ -255,8 +280,7 @@ def holding_lock(
     decide whether work may proceed.
     """
 
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(lock_path, "a+b")
+    handle = _open_lock(lock_path)
     deadline = None if timeout is None else time.monotonic() + timeout
     try:
         announced = False

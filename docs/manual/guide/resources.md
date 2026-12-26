@@ -7,14 +7,14 @@
 | 平台 + 硬件 | 安装方式 | 支持等级 | 说明 |
 | --- | --- | --- | --- |
 | Windows x64 + NVIDIA | 安装版（`uv`）或源码 | **官方支持** | RTX 20 系及更新（GTX 1650/1660 等部分卡也支持），**驱动须 ≥ 580**（CUDA 13.0），无需另装 CUDA |
-| Windows x64 + CPU | 安装版（`uv`）或源码 | **官方支持** | 无显卡或老卡全程走 CPU，结果准确但人声分离很慢；建议搭配[云端转写后端](asr-backends.md) |
+| Windows x64 + CPU | 安装版（`uv`）或源码 | **官方支持** | 无显卡或老卡建议用[云端转写后端](asr-backends.md)；本地分离与识别要加 `--device cpu` 才在 CPU 上跑，结果准确但约慢 10 倍 |
 | WSL2 + NVIDIA | 源码安装 | **官方支持** | 复用宿主机 NVIDIA 驱动 |
 | 原生 Linux + NVIDIA | 源码安装 | 实验支持 | 支持完整 GPU 链路，欢迎反馈实测结果 |
 | Windows / Linux + AMD | 源码安装 | 实验支持 | 支持 RX 7000 / 9000 系与 **Strix 系列 APU**（Linux 另含 RX 6800 / 6900）；ROCm 沿用 `--device cuda` |
 | Windows + Intel Arc | 源码安装 | 实验支持 | 支持 **Arc A / B 系独显与带 Arc 核显的 Core Ultra**（Iris Xe / UHD 等老核显不支持），用 `--device xpu`；仅人声分离等部分阶段上卡 |
-| macOS（Apple Silicon）+ MLX / CPU | 源码安装 | 实验支持 | 本地识别默认走实验性 MLX 后端（显式 `--device cpu` 走补丁版 CTranslate2 CPU），其余阶段在 CPU 上，人声分离较慢；也可搭配[云端转写后端](asr-backends.md) |
+| macOS（Apple Silicon）+ MLX | 源码安装 | 实验支持 | 本地识别默认走实验性 MLX 后端（显式 `--device cpu` 走补丁版 CTranslate2 CPU），`--asr moss-local` 与 `moss-diarization-aligner` 用 Mac 的 GPU（内存 ≥ 16 GB），不做人声分离；人声分离、说话人分离、强制对齐与 Qwen 校验也都用它（M5 Pro 上分离约 4 分钟每小时音频）；也可搭配[云端转写后端](asr-backends.md) |
 
-> GTX 10 系及更早老卡会自动回退 CPU（不想看警告加 `--device cpu`）。AMD / Intel 多卡环境变量与双栈判定细节见 [搬盘、平台与显卡细节](../reference/agent-and-runtime.md#搬盘平台与显卡细节)。
+> 没有显卡、驱动太旧，或显卡太老（GTX 10 系及更早）时，要跑人声分离或本地识别的任务会在开工前停下并说明原因，不会自动改用 CPU：换云端转写，或加 `--device cpu`。只有识别用不了显卡时（Intel 卡，或 CTranslate2 装错了版本）照跑，开工前提示识别在 CPU 上、约为音频时长的 1–2 倍。Mac 上没装 MLX 或系统用不了 Metal 时同样停下。AMD / Intel 多卡环境变量与双栈判定细节见 [搬盘、平台与显卡细节](../reference/agent-and-runtime.md#搬盘平台与显卡细节)。
 
 ### 显卡档位（`--gpu-tier`）
 
@@ -22,7 +22,7 @@
 
 | 档位 | 需要空闲显存 | 内存 | 分离并发段数 | `auto` 对应显卡 |
 | --- | ---: | ---: | ---: | --- |
-| `cpu` | 不用显卡 | 8 GB | 1 | 无可用显卡 |
+| `cpu` | 不用显卡 | 8 GB | 1 | 无可用显卡（分离与本地识别会停下，写明 `--gpu-tier cpu` 或 `--device cpu` 才跑） |
 | `entry` | 3 GB | 8 GB | 1 | < 8 GB 显存（基础 GPU 加速） |
 | `standard` | 6.5 GB | 8 GB | 2 | 8–11 GB 显存（Intel 平台 `auto` 封顶此档；显式 `--gpu-tier` 不受此限） |
 | `standard_large_vram` | 10 GB | 8 GB | 2 | 12–23 GB 显存（给大模型二次校验留足显存） |

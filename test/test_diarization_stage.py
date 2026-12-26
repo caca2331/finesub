@@ -433,6 +433,15 @@ def test_diarization_follows_a_usable_card(monkeypatch, warnings_said):
     assert "diarization-on-cpu" not in warnings_said
 
 
+def test_diarization_follows_a_macs_gpu(monkeypatch, warnings_said):
+    from finesub.speech.runtime import device as device_module
+    from finesub.stages import _diarization_device
+
+    monkeypatch.setattr(device_module, "resolve_device", lambda requested, **_: "mps")
+    assert _diarization_device(None, "entry") == "mps"
+    assert "diarization-on-cpu" not in warnings_said
+
+
 def test_diarization_does_not_follow_an_intel_card(monkeypatch, warnings_said):
     """Diarization has no XPU backend, so the honest answer is the CPU.
 

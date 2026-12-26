@@ -8,12 +8,12 @@ production entrypoint.
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import math
 import statistics
 import threading
 import time
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -21,15 +21,13 @@ import numpy as np
 import soundfile as sf
 import torch
 
-from finesub.speech.preprocessing.separator import accel
 from finesub.speech.preprocessing.separator import separation as vocal_separation
 from finesub.speech.preprocessing.separator import separator_aoti
 
 # The variants below differ from production only in what they turn on, so the
-# shared pieces -- package rewriting, constant injection, the per-axis SDPA
-# choice -- are imported rather than re-implemented. A private copy here would
-# be free to drift from what production actually runs, which is the one thing a
-# benchmark must not do.
+# shared pieces -- package rewriting, constant injection -- are imported rather
+# than re-implemented. A private copy here would be free to drift from what
+# production actually runs, which is the one thing a benchmark must not do.
 
 
 class _TimedModel(torch.nn.Module):
@@ -91,11 +89,11 @@ def _configure_experimental_features(args: argparse.Namespace) -> dict[str, Any]
         "separator_build_count": 0,
     }
 
-    def build(output_dir: str, output_format: str, batch_size: int):
+    def build(output_dir: str, output_format: str, batch_size: int, *, device: str | None):
         # Construction plus load_model: the fixed per-file cost that does not
         # scale with input length, reported apart from the run.
         build_started = time.perf_counter()
-        separator = original_build(output_dir, output_format, batch_size)
+        separator = original_build(output_dir, output_format, batch_size, device=device)
         timing_state["separator_build_sec"] += time.perf_counter() - build_started
         timing_state["separator_build_count"] += 1
         model_instance = separator.model_instance
@@ -109,8 +107,6 @@ def _configure_experimental_features(args: argparse.Namespace) -> dict[str, Any]
             model_instance.sample_rate = rate
         if args.defer_per_file_cache_clear:
             model_instance.clear_gpu_cache = lambda: None
-        if args.axis_sdpa:
-            accel._install_axis_attention(model_instance.model_run)
         if args.aoti_transformer_dir is not None:
             manifest_path = args.aoti_transformer_dir / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -127,19 +123,15 @@ def _configure_experimental_features(args: argparse.Namespace) -> dict[str, Any]
                 name: (args.aoti_transformer_dir / package["file"]).read_bytes()
                 for name, package in packages.items()
             }
-            aoti_temp_dir = tempfile.TemporaryDirectory(prefix="separator_aoti_")
+            aoti_temp_dir = separator_aoti._extraction_dir()
             timing_state["_aoti_temp_dir"] = aoti_temp_dir
             model_run = model_instance.model_run
 
             def install(name: str, target: torch.nn.Module, suffix: str) -> None:
-                # The 2.9 loader extracts to a fixed directory keyed on the
-                # archive's top-level prefix, so each runner needs its own.
-                runner_package = Path(aoti_temp_dir.name) / f"{name}_{suffix}.pt2"
-                separator_aoti._write_package_with_prefix(
-                    package_bytes[name],
-                    runner_package,
+                compiled = separator_aoti._load_unpacked(
+                    io.BytesIO(package_bytes[name]),
+                    Path(aoti_temp_dir.name) / f"{name}_{suffix}",
                 )
-                compiled = torch._inductor.aoti_load_package(runner_package)
                 compiled.load_constants(
                     separator_aoti._constant_map(compiled, target),
                     check_full_update=False,
@@ -416,11 +408,6 @@ def _parse_args() -> argparse.Namespace:
         default=False,
     )
     parser.add_argument(
-        "--axis-sdpa",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-    )
-    parser.add_argument(
         "--amp-warmup",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -479,8 +466,6 @@ def main() -> int:
         raise ValueError("--torch-compile and --aoti-transformer-dir are exclusive")
     if args.aoti_transformer_dir is not None and args.mode != "amp":
         raise ValueError("The regional AOTI packages require --mode amp")
-    if args.aoti_transformer_dir is not None and args.axis_sdpa:
-        raise ValueError("AOTI packages already contain their attention implementation")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.result.parent.mkdir(parents=True, exist_ok=True)
     timing_state = _configure_experimental_features(args)
@@ -527,7 +512,6 @@ def main() -> int:
         "features": {
             "defer_per_file_cache_clear": args.defer_per_file_cache_clear,
             "inference_mode": args.inference_mode,
-            "axis_sdpa": args.axis_sdpa,
             "amp_warmup": args.amp_warmup,
             "torch_compile": args.torch_compile,
             "aoti_transformer_dir": (

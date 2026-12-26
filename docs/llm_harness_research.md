@@ -5,44 +5,108 @@
 
 ## 本地检索代理
 
-gemini-3.x 免费层级不开放 `google_search` grounding（实测立即 429），所以纠错/调查模型不直接启用联网工具；检索由 `finesub/llm/web_search.py` 在本地执行，含 **search**（网页搜索）与 **extract**（单 URL 深度整页提取）两类。Gemma4 fallback 使用 `gemma-4-31b-it` + 通用 Search grounding 免费配额（约 1500 RPD），区别于 Gemini 3 免费层级专用 grounding 0 RPD：
+gemini-3.x 免费层级不开放 `google_search` grounding（实测立即 429），所以纠错/调查模型不直接启用联网工具；检索由 `finesub/llm/web_search.py` 在本地执行，含 **search**（网页搜索）与 **extract**（单 URL 深度整页提取）两类。Gemma4 用 `gemma-4-26b-a4b-it` + 通用 Search grounding 免费配额（约 1500 RPD），区别于 Gemini 3 免费层级专用 grounding 0 RPD：
 
-- search 顺序：Exa（`type:"deep"`，`contents.highlights.query` + summary，`x-api-key`）→ Gemma4 grounded（`GEMINI_FREE`，默认 `<|think|>` + 中等深度；若接地 metadata 为空，会用同一请求去掉可见 thinking token 自动重试一次）→ Tavily（`auto_parameters` + `include_answer=advanced` + `max_results=10`，Bearer）。**没有免 key 的本地兜底**：全部失败则返回错误结果。
-- extract 顺序：Exa `/contents`（summary + highlights）→ Gemma4 grounded（prompt 中先把 URL 百分号转义还原为标准字符）→ Tavily `/extract`（`chunks_per_source=5`）。同样无本地兜底（全部失败则返回错误结果）。
+- search 顺序：Exa → Parallel → Nimble → Tavily → Gemma4 grounded（`GEMINI_FREE`）。排序依据见下面「各家与 Exa 的接近程度」。
+- **前四家各有两个入口，先免 key、再用 key**（`web_search._Door`；owner 2026-12-25）：免 key 入口当作排在最前的一把特殊 key，它被拒或出错就问同一家的 key，都不行才换下一家，key 的额度因此留到需要时才花。默认都开，`[providers] <名字> = false` 把一家的两个入口一起关掉。
+  | 服务 | 免 key | 有 key |
+  | --- | --- | --- |
+  | Exa | MCP `web_search_advanced_exa`（`type: auto`，引导语作 `objective` 与 `highlightsQuery`，不要 summary），约 1 s | `/search`（`type: deep`，highlights + summary），约 22 s |
+  | Parallel | MCP `web_search`（引导语作 `objective`） | `/v1/search`（同样的 `objective`，`mode` 用默认的 `advanced`） |
+  | Nimble | `/v2/search`，不带 `Authorization` | 同一接口，Bearer |
+  | Tavily | `/search`，`X-Tavily-Access-Mode: keyless` | 同一接口，Bearer；都用 `auto_parameters` + `include_answer=advanced` |
+  - Parallel 与 Nimble 带 key 的写法只照官方文档写成，没有 key，没真机跑过。
+  - 免 key 入口出错只重发一次，超时（20 s，`KEYLESS_TIMEOUT_SECONDS`）不重发：后面还有别的入口。
+- 任何入口零条结果（读网页则是空正文）都按失败处理，继续问下一个：端点可能不打招呼就改格式，空的「成功」会被读成「网上查不到」。
+- extract 顺序：Exa（免 key 用 MCP `web_fetch_exa`，引导语作 `query`；有 key 用 `/contents`，summary + highlights）→ Tavily `/extract`（`chunks_per_source=5`，同样先免 key）→ Gemma4 grounded（prompt 中先把 URL 百分号转义还原为标准字符；没找到该页就答 `PAGE_NOT_FOUND`；它这么答、或来源里没有目标网站的域名，都按失败处理）。Parallel 与 Nimble 只接了搜索，不做整页提取。
+- **Gemma4 一次只搜一条**：prompt 直接给出搜索词，要它搜一次、按来源逐行列要点、照原文的语言写，关掉思考（`thinkingLevel: minimal`），不做多轮搜索与总结。26B 上 2026-12-25 比过的写法（真实的生产查询；当天 Google 过载，八成以上请求回 503，每种只收到几份到十几份回答）：
+  - **五条一批**：不思考时 4 批都只搜了其中 1–2 条；旧提示词（思考、带总结与 JSON）五条都搜，一批 75–103 s，超过这里的时限。
+  - **逐句摘录**：盲评与逐行列要点分不出高下（11 条），篇幅更长，约四分之一的回答超过 20 s。
+  - **不提「照原文语言」**：会把日文内容改写成英文。加上之后读回答，歌词、配音名单都是原文；4 条查询的盲评看不出分数变化。
+  - **「搜完就停」不可行**：Google 只返回来源链接和「答案的哪一句出自哪条来源」，不返回网页文字，模型不写就没有内容。
+  - 模型换成 26B，是因为 31B 开不开思考都慢：有回应的 15 次里 13 次在 50–152 s，且多半是空回答。
+  - 它常丢掉那次搜索（空回答，或没有来源的正文），多半很快就返回，按可重试处理。
+- 没有本地兜底：全部失败则返回错误结果，任务怎么处理见[有搜索没搜成时](#有搜索没搜成时)。
   search 曾有一层免 key 的 DuckDuckGo HTML 抓取兜底，**0.5.0 移除**：页面一改它就静默解析出空结果，
   而「零条结果的成功」读起来正是「网上查不到这个」——那是检索最不能编造的一个答案。
   本地 search/extract 之后可接开源本地检索 MCP。
-- key pool：`.env` 的 `GEMINI_FREE` / `GEMINI_PAID` / `EXA_KEYS` /
+- key pool：`.env` 的 `GEMINI_FREE` / `GEMINI_PAID` / `EXA_KEYS` / `PARALLEL_KEYS` / `NIMBLE_KEYS` /
   `TAVILY_KEYS` 只保存 `{name:key,...}`；根目录 `config.toml` 的 `[pools]` 按名字
   筛选和重排，[`config.example.toml`](../config.example.toml) 为模板。空/缺失 pool
-  默认取 Gemini Free 前 2 把、Exa/Tavily 前 3 把，Gemini Paid 默认全取且无推荐
-  上限；显式 pool 超过推荐数只告警、不截断。`[providers]` 可关闭 Exa、Gemma4
-  grounded 或 Tavily；Gemma4 复用选定的 Gemini Free pool。未配置 key
+  默认取 Gemini Free 前 2 把、四家搜索服务各前 3 把，Gemini Paid 默认全取且无推荐
+  上限；显式 pool 超过推荐数只告警、不截断。`[providers]` 可逐家关闭；Gemma4 复用选定的 Gemini Free pool。没有可用入口
   或被关闭的 provider 静默跳过（不产生 fallback 事件）。
-- key 不可用判定：Exa 遇 401/402/403/429、Gemma4 遇 401/403/429、Tavily 遇 401/403/429/432/433 视为该 key 不可用，在 runtime state 文件中按 provider 锁定 24h 并选 pool 内下一 key 重试；源码 checkout 默认 `<root>/.state`，可用 `FINESUB_STATE_FILE` 指向另一个文件，wheel 无 checkout 时使用用户 state 目录下的文件。某 provider 全 key 锁定/失败即回退下一 provider。其余 provider 错误先分类（`web_search._worth_retrying`，即共用的 `api_http.is_retryable_http_error` 加流中途断开）：没收到响应、408/409/425/429/5xx 在同一把 key 上按 `max_retries` 退避重试，超时只重试一次（`TIMEOUT_RETRIES`，见下面超时那条）；确定性的错误（400 之类的其余 4xx、回答里没有可用内容）不重试，直接回退下一 provider——此前任何异常都在同一把 key 上重试 8 次，一个确定性 400 白等约一分钟（2026-11-07）。Gemma4 如果没有返回 usable `groundingMetadata.groundingChunks`，也视为 provider 失败并继续 fallback。全部失败则该 query/URL 记为"搜索失败/提取失败"，流程继续，不中断任务。
-- **引导语（guided query）**：search query 与 extract URL 均可带一句话引导语——对 search 映射到 Exa 的 `highlights.query` 与 Gemma4 的 `search_goal`（Tavily search 无对应即忽略），对 extract 映射到 Exa `highlights.query` / Gemma4 `extract_goal` / Tavily extract `query`；只影响网页重点提取方向，不改变搜索关键词。
+- **被拒绝时怎么办**（`web_search._KeyUnusableError`）：
+  - 401 / 402 / Tavily 的 432、433：Key 无效或余额用完，重发结果一样，立即锁定这把 key、换下一把，都锁了换下一家。
+  - 403：不锁 key，重试一次，仍不行这条查询换下一把或下一家。它说不清是谁的问题：Exa 对触犯内容政策的查询也回 403，Gemini 有有效 key 偶发 403、随后又成功的用户报告，代理也会自己回 403。
+  - 429：按 `max_retries` 退避重试后再锁；Gemma4 总是先到时间上限（见下面「Gemma4 的时间更短」），所以不锁：那可能只是按分钟的限额；当天额度真用完时，代价是每条查询白等约 7.5 秒。
+  - 免 key 入口被拒（任何一种状态）：对方用 `Retry-After` 说几秒内就好的，等一下再问，最多两次（`KEYLESS_WAIT_SECONDS`、`KEYLESS_WAITS`）；其余按它说的时长搁置，没说就 1 小时。Exa 几条同时发就回 429 + `Retry-After: 1`，也会在 200 里以工具报错说 rate limit；Nimble 是每日额度，UTC 零点恢复；Tavily 连发十来条就限流（都是 2026-12-25 实测）。Exa 文档说免 key 不接受代理或 IPv6 过来的连接，回 403，所以这里的 403 也搁置。
+  - key 的锁定时长一律 1 小时（`DEFAULT_KEY_LOCK_SECONDS`），记在 runtime state 文件里（源码 checkout 默认 `<root>/.state`，可用 `FINESUB_STATE_FILE` 指向另一个文件，wheel 无 checkout 时使用用户 state 目录下的文件）。余额会在充值或每月 1 日恢复，按日的限额也会过去；到点再问一次只是一个很快的请求，锁一天则让最好的一家缺席一天。
+- **其余错误**先分类（`web_search._worth_retrying`，即共用的 `api_http.is_retryable_http_error` 加 Gemma4 丢掉搜索的那种）：没收到响应、408/409/425/429/5xx 在同一把 key 上按 `max_retries` 退避重试，超时只重试一次（`TIMEOUT_RETRIES`，见下面超时那条）；确定性的错误（400 之类的其余 4xx、回答里没有可用内容）不重试，直接回退下一 provider。全部失败则该 query/URL 记为"搜索失败/提取失败"，流程继续，不中断任务。
+- **引导语（guided query）**：search query 与 extract URL 均可带一句话引导语——对 search 映射到 Exa 的 `highlights.query`、Parallel 的 `objective` 与 Gemma4 prompt 里要列的要点（Nimble 与 Tavily search 无对应即忽略），对 extract 映射到 Exa `highlights.query` / Gemma4 prompt / Tavily extract `query`；只影响网页重点提取方向，不改变搜索关键词。
 - `search_many`/`extract_many` 按 `(query|url, 引导语)` 去重、按上限截断（准备任务 `min(16, 8 + sqrt(raw字幕片段数)//10)` 条 / 每纠错窗口 8 条；extract 只由 harness 对 `--extra-info` 里用户给的 URL 发起，模型不再指定提取目标，见下），并做 1.5s 限速（Exa 的 10 qps 限制远宽于此）。Gemma4 grounded 的调用与模型调用记在同一个进程级限流器里、按 key 分桶（每把免费 key 各有自己的 RPM/TPM）；agent 工具会话的 MCP server 在整个进程里复用同一个检索客户端，所以一次 `web_search` 单子里的几条查询、`batch` 连发的几次调用也守 1.5s 间隔与 Gemma4 的窗口——此前每次工具调用都新建客户端，两样都从零算（2026-11-07）。
-- Gemma4 search 单次 pass 最多接收 8 条 query；若 pending query 更多，会按 8 条一批自动分批调用。Gemma4 grounded 是流式生成调用，单独使用 600s 的整次时限，静默到时限的一半时在同一把 key 上加发一个备份请求（与其他生成调用同一套，`docs/llm_harness_behavior/transport-and-timeouts.md`「流式调用与两段超时」）；多次真实测试中，触达最大输出时耗时可到约 900s（改流式之前的非流式读数）。Exa/Tavily 共用 `DEFAULT_SEARCH_TIMEOUT_SECONDS = 60s`（2026-09-16 由 30s 上调，未进 `config.toml`）：30s 落在 provider 自身的耗时分布之内而非之外——一次调查密集的任务里 15 条 Exa 查询有 6 条读超时，且全部在重试时以 24.5–30.0s 成功，即天花板切掉的是正要返回的健康调用，每次代价是等两遍。代价在另一头：provider **卡死不响应**时每次都要等满一个超时。所以超时只在同一把 key 上重试一次（`TIMEOUT_RETRIES = 1`，2026-11-07）：上面那次实测里每个超时都在第一次重试就成功，再超时一次多半是卡死而不是慢。一条查询换到下一个 provider 前的最坏等待因此是两个超时：Exa/Tavily 约 120s（2×60s）；Gemma4 每个 HTTP 请求各限 600s，但一次还可能加发备份请求（备份先等限流、再从头计自己的时限，原请求超时后仍等它结束），所以一轮最长约 900s、两轮约 1800s，另加限流与退避的等待；此前超时走通用重试（`max_retries = 7`），最坏约 544s（8×60s）。MCP 检索不另设总时长上限：健康的 Gemma4 调用本身就远长于 45s 这类上限，CLI 的工具超时也没实测过。
-- Gemma4 search 单 query 注入量级（2026-07-10 真实 8-query smoke）：按 `render_search_results([result])` 计，观测范围约 283–1079 tokens，中位数约 1062 tokens。Google grounding 的 redirect URL 较长，title+URL token 往往占主要部分；预算估算可先按 300–1200 tokens/query 记，source-heavy 查询留到 1500 tokens/query 更稳。
+- **时限**：每个请求 `DEFAULT_SEARCH_TIMEOUT_SECONDS = 60s`，各家共用（未进 `config.toml`）。30s 落在 Exa 自身的耗时分布之内：2026-09-16 一次调查密集的任务里 15 条 Exa 查询有 6 条读超时，且全部在重试时以 24.5–30.0s 成功，天花板切掉的是正要返回的健康调用。代价在另一头：provider **卡死不响应**时每次都要等满一个超时，所以超时只在同一把 key 上重试一次（`TIMEOUT_RETRIES = 1`），一家的 key 最多等两个超时，约 120s；它的免 key 入口排在前面，时限 20s、超时不重试，所以一条查询换到下一家前最多约 140s。
+- **Gemma4 的时间更短**：单个请求 20s（`GEMMA4_TIMEOUT_SECONDS`）；一条查询从第一次请求起 35s 后不再重试，上一条刚失败过就只给 15s，直到有一条成功（`GEMMA4_RETRY_SECONDS`、`GEMMA4_FAILING_RETRY_SECONDS`）。Google 过载时大半请求回 503，而 agent 的一次工具调用里各条查询依次问、总共只有几分钟（agy 是 3 分钟），每条都走完整个退避会超时，还一直占住单线程的 MCP server。前面几家没有这种上限：Exa 深度搜索一条约 22s（2026-12-25，32 条的中位数），一次五条约两分钟。
 - 结果按 query 分组渲染（provider、标题、URL、摘要，含长度截断）后注入 `<search_results>` 块；query section 用 `--- query: ... ---`，深度提取 URL section 用 `--- 深度提取 url: ... ---`，避免 Markdown `###` 标题与正文错位。图片及其 URL 在清洗阶段丢弃。
 - **模型不指定提取目标**（2026-09-09 起）。搜索 loop 删除后，`extract` 只剩 harness 对 `--extra-info` 里用户给的 URL
   做的预提取（≤8 个，`retrieval=local`，准备任务首条消息前）；准备任务与纠错窗的请求通道里模型能发的只有 search query（可带引导语）与词条请求。
   旧 loop 的「extract 只能选已展示过的 URL」白名单（`normalize_url_key` 与 `rejected_extract_urls`）随之删除——它守的通道
-  已不存在。search query 从不设此限：它只发往 Exa/Gemma4/Tavily，注入攻击者没有接收端。
+  已不存在。search query 从不设此限：它只发往检索各家，注入攻击者没有接收端。
 
-### 已验证的 API 响应结构（Exa/Tavily 2026-07-04，Gemma4 2026-07-10 实测）
+### 各家与 Exa 的接近程度
 
-四个接口均用真实 key 打通（HTTP 200），响应字段与 `web_search.py` 的解析一致；清洗后只保留文本，`image`/`images` 一律丢弃。
+下表的 Exa 指有 key 的深度搜索，其余各家是免 key（Parallel、Nimble）或有 key（Tavily）时的结果。2026-12-25 用 40 条真实的生产查询（准备任务与纠错窗发出过的）问了各家，每家每条一次，其中 32 条 Exa 也有结果、可比：
+
+| 服务 | 它给的结果里 Exa 也给了的 | 同一网站也算 | Exa 说到的事实它也说到（0–10） | 单独看有多大用处（0–10） | 耗时中位数 |
+| --- | --- | --- | --- | --- | --- |
+| Parallel | 31% | 52% | 8.2 | 8.6 | 0.6 s |
+| Nimble | 24% | 42% | 8.3 | 8.9 | 1.1 s |
+| Tavily | 13% | 30% | 7.6 | 7.2 | 5.3 s |
+
+Gemma4 只比了 13 条（当天 Google 过载，85 次请求只答成 13 次，其余多是 503）：同样这 13 条上，Exa 的事实它说到 5.3、Tavily 6.4、Nimble 7.0，它的来源网站倒有 55% Exa 也给了；答成的中位数 7.4 s。说得最少、又最不稳定，所以排最后。
+
+前两列的相邻差距，按查询重抽样的 95% 区间都不含 0；后两列由 `gemini-3.5-flash-lite` 盲评（不告诉它是哪家），Parallel 与 Nimble 分不出高下。Exa 自己隔一段时间再问一遍，给出的网页也只有约三分之一相同。
+
+**免 key 的 Exa**（默认第一个被问的）另比过 15 条，盲评办法相同，参照是有 key 的深度搜索：
+
+| 结果 | 参照说到的事实它也说到 | 单独看有多大用处 |
+| --- | --- | --- |
+| Exa 免 key（正式代码的写法） | 8.0 | 8.3 |
+| Exa 深度搜索，更早一次的记录 | 7.0 | 7.0 |
+| Parallel 免 key | 6.5 | 7.1 |
+
+没看出先用它会损失质量。证据不厚：只有 15 条，每家只给裁判看了前约 2100 token（生产每条最多注入 4000，深度搜索的内容更长），深度搜索那一臂取得更早，「参照说到的事实」因此偏向同一天取的免 key 结果。平均分比 Parallel 高，但差距主要靠少数几条，不当作定论。与上表的分数不能互比（查询与同场候选不同）。
+
+没接 **Brave**：没有免费档（每月 5 美元额度但要绑卡），条款不允许把搜索结果存下来或做成数据库，而检索结果要写进任务产物、结论要进知识库。重开条件：条款改了，或有允许存储的套餐。
+
+### 已验证的 API 响应结构（Exa/Tavily 有 key 的 2026-07-04，其余 2026-12-25 实测；Parallel、Nimble 只测过免 key）
+
+各接口均已打通（HTTP 200），响应字段与 `web_search.py` 的解析一致；清洗后只保留文本，`image`/`images` 一律丢弃。
 
 | 接口 | 顶层键 | `results[0]` 字段 | 解析取用 |
 | --- | --- | --- | --- |
 | Exa `/search`（`type:"deep"`） | `requestId, resolvedSearchType, results, searchTime, costDollars` | `id, title, url, highlights[], summary, image` | `title` / `url` / `summary`+`highlights`（`_exa_snippet`） |
 | Exa `/contents`（extract） | `requestId, results, statuses, costDollars, searchTime` | `id, title, url, author, highlights[], summary, image` | `title` / `summary`+`highlights` |
+| Exa MCP `web_search_advanced_exa` | `result.content[].text`（一段 JSON，同 `/search`） | `id, title, url, publishedDate, author, highlights[], image` | 同 `/search`，没有 `summary` |
+| Exa MCP `web_fetch_exa` | `result.content[].text`（纯文本） | `# 标题`、`URL:` 等几行、空一行、正文 | 标题与正文 |
 | Tavily `/search`（`include_answer=advanced`） | `query, follow_up_questions, answer, images, results, auto_parameters, response_time, request_id` | `title, url, content, score, raw_content` | `title` / `url` / `content`，顶层 `answer` | 
-| Gemma4 grounded `generateContent` | `candidates, usageMetadata` | `groundingMetadata.groundingChunks[]`, `groundingMetadata.groundingSupports[]`, content JSON block | `groundingChunks.web.title/uri` 作来源；`groundingSupports.segment.text` + `groundingChunkIndices` 作支持片段；content JSON 仅用于按 query/URL 分组和摘要 |
+| Gemma4 grounded `generateContent` | `candidates, usageMetadata` | `groundingMetadata.groundingChunks[]`, 正文 | `groundingChunks.web.title/uri` 作来源（title 是域名，uri 是 Google 的跳转链接）；正文整段作 `answer` |
+| Parallel `tools/call web_search` | `result.content[].text`（一段 JSON） | `title, url, publish_date, excerpts[]` | `title` / `url` / `excerpts` |
+| Nimble `/v2/search` | `results` | `title, url, description` | `title` / `url` / `description` |
 | Tavily `/extract`（`chunks_per_source=5`） | `results, failed_results, response_time, request_id` | `url, title, raw_content, images` | `raw_content`（回退 `content`）；`failed_results` 用于报错 |
 
 要点：`type:"deep"` 被 Exa 接受（返回 `resolvedSearchType`）；`include_answer=advanced` 实测返回非空 `answer`；guided query 经 `highlights.query` 生效（Exa summary/highlights 会围绕引导语聚焦）。Gemma4 返回必须含 grounding chunks，否则不把未接地模型正文注入。Exa 接口返回 `costDollars`，属计费/额度调用。
+
+### 有搜索没搜成时
+
+一个准备任务（分块时是一块）或一个纠错窗的查询只要有一条没搜成，任务就停下（`web_search.settle_searches` 抛 `SearchUnservedError`）；`--accept-flawed` 开着时缺着这几条的结果继续，且不写知识库（owner 2026-12-25）。一条就停，是因为一条查询要几家都答不上才算没搜成，后面的多半也搜不成。
+
+- **没搜成与没搜到分开**（`QuerySearchResult.unserved`）：断网、限流、额度用尽、key 被拒是没搜成；只要有一家正常回答了「没有结果」（回答里有结果列表、列表是空的，后备原因记 `no_results`），这条查询就算搜过。回答的格式认不出时算没搜成，理由同上面「零条结果按失败处理」；Gemma 4 没给来源时也算，分不出是真没有还是丢了那次搜索。写进 prompt 的标记也不同：「（没有搜到结果）」与「（搜索失败：…）」。
+- **两种执行形态都管**：batched 在回填之后判；本机 Agent 经 harness 的 `web_search` 搜的，读会话事件里的 `unserved`（`web_search.unserved_searches`），会话结束后判；同一条查询在会话里重搜成了就不算。放行时，修复轮沿用它接着的前几轮的标记，另起的会话（换会话重试、拆半的另一半）重新算。模型自带的搜索（`native`）失败时 harness 看不到，不管。
+- **停下之后**：batched 的请求回复已进 checkpoint，重跑只重新搜索、不重问；Agent 会话的回答不进 checkpoint（`search_failed`），重跑整个重做。
+- **放行之后的记录**：准备任务的背景标 `flawed`（原因 `search_failed`），对应的行记进 `ContextPack.unsearched_source_ids`；窗口记录带 `unsearched`（`window` 是自己的搜索，`preparation` 是背景的），另写 `correction_window_unsearched`。前者与 `scope: window` 的窗列进任务报告「Accepted With Flaws」。不计入 `FlawedBatchError`：搜索不通说明不了模型有问题。
+- **不写知识库**：这样的窗不留任务反馈，知识更新按记录把它的行整窗剔除（`knowledge.materials.load_unsearched_windows`），以后同一窗有了搜索正常的回答就恢复，续跑沿用放行过的窗时会重写一次记录；一个窗都不剩时跳过更新（`skipped: no_windows`）。
+- **分块准备时**：没搜成的那一块只剔除它自己的窗口，知识更新也不读它的通用背景（`ContextPack.searched`）；它定的名字仍在全片名字表里，别的块的窗口与知识更新读得到。
 
 ## 准备任务（一条对话，按轴收放请求通道）
 

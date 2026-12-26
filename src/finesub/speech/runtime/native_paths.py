@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import locale
 import sys
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -63,7 +64,7 @@ def use_utf8_crt_locale() -> str | None:
 
 
 def load_torchscript(path: Path, *, map_location: Any) -> Any:
-    """`torch.jit.load` without handing the path to libtorch.
+    """`torch.jit.load` without handing the path to libtorch, nor torch 2.14's deprecation notice to the user.
 
     The only place in `src/` allowed to call `torch.jit.load`; a structural
     test holds that.
@@ -71,5 +72,6 @@ def load_torchscript(path: Path, *, map_location: Any) -> Any:
 
     import torch
 
-    with open(path, "rb") as handle:
+    with open(path, "rb") as handle, warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=r"`torch\.jit\.load` is deprecated", category=FutureWarning)
         return torch.jit.load(handle, map_location=map_location)

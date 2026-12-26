@@ -1125,6 +1125,16 @@ class TestTailRefereePlacement:
         assert vad_asr_stage.tail_verify_device("cpu") == "cpu"
         assert vad_asr_stage.tail_verify_device("") == "cpu"
 
+    def test_beside_whisper_on_mlx_it_runs_on_the_macs_gpu(self, monkeypatch) -> None:
+        """float32 there as on the CPU, so the objection above does not arise; not loaded under the decode."""
+        monkeypatch.setattr(device_module, "gpu_device", lambda: "mps")
+        assert vad_asr_stage.tail_verify_device("mlx") == "mps"
+        assert vad_asr_stage.referee_warm_device(
+            qwen_verify="auto", device="mlx", resource_profile=get_resource_profile("standard"),
+            model_name="mlx-community/whisper-large-v3-turbo") is None
+        monkeypatch.setattr(device_module, "gpu_device", lambda: "")
+        assert vad_asr_stage.tail_verify_device("mlx") == "cpu"
+
 
 class _RefereeThatWillNotLoad:
     """The shape of a lazy referee whose weights fail on first use."""

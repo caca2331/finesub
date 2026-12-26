@@ -304,12 +304,9 @@ def _fill_rows(before: list[dict], rows: list[dict], filling: dict[int, dict], l
 def _free_gpu() -> None:
     """Let the closed referee's memory go before Whisper loads."""
     gc.collect()
-    from ..runtime.device import cuda_usable
+    from ..runtime.device import empty_device_cache, gpu_device
 
-    if cuda_usable():
-        import torch
-
-        torch.cuda.empty_cache()
+    empty_device_cache(gpu_device())
 
 
 def _missing(payload: Mapping[str, object], audio_path: Path | None) -> str | None:
@@ -500,7 +497,7 @@ def recall_repair(*, audio_path: Path | None, squeeze: str, gap: str, qwen_verif
         if not todo:
             return done()
         device, referee_device = devices()
-        if whisper_backend == "mlx-refine" and not str(referee_device).startswith("cuda"):
+        if whisper_backend == "mlx-refine" and referee_device == "cpu":
             current_reporter().warning("recall-repair-on-cpu", "stable 补救的 Qwen 在 CPU 上跑，Whisper 使用 MLX",
                                        impact="只影响 stable 这一步的耗时")
         elif whisper_backend == "fw-refine" and (not str(device).startswith("cuda") or not str(referee_device).startswith("cuda")):

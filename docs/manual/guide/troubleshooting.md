@@ -12,7 +12,7 @@
 | --- | --- |
 | 报缺少 CTranslate2，或版本只显示 `4.8.1`（无 `+finesub`） | 安装版跑 `finesub setup --repair`；源码安装见 [安装补丁版 CTranslate2](source-install.md#安装补丁版-ctranslate2) |
 | 源码安装后显卡没启用，`torch.__version__` 不带 `+cu130` 等后缀 | 装成了 CPU 版 torch，按 [从源码安装](source-install.md) 从对应索引重装 torch 三件套 |
-| 传 URL 报找不到 `yt-dlp` 或下载报 403 / 412 | 安装版跑 `uv tool upgrade finesub` 升级内置 yt-dlp；源码安装跑 `uv pip install -U yt-dlp`。仍被限流就先手动把视频下到本地再喂文件（把标题写进 `--extra-info`） |
+| 传 URL 报找不到 `yt-dlp` 或下载报 403 / 412 | 安装版会自动换上最新的 yt-dlp（每天最多查一次），隔天再试；源码安装跑 `uv pip install -U yt-dlp`。仍被限流就先手动把视频下到本地再喂文件（把标题写进 `--extra-info`） |
 | 下载模型或运行环境很慢 / 卡住 | 检查网络代理，或按 [下载镜像与手动覆盖](../reference/agent-and-runtime.md#下载镜像与手动覆盖) 调整镜像 |
 | 报模型文件找不到，但文件明明在（路径含中文） | **只搬大文件目录不够**，运行环境仍在中文路径下；按 [首次安装选盘](resources.md#首次安装选盘与避开中文用户名路径) 把 `FINESUB_HOME` 设到纯英文路径（如 `D:\FineSub`）并重装运行环境 |
 | 提示运行环境「与锁不一致」/ 反复重建 / 手装包消失 | 重建会移除直接装进 `runtime` 的包，文件反复消失多半被杀毒软件隔离；见 [运行环境核对、重建与新版本提醒](../reference/agent-and-runtime.md#运行环境核对重建与新版本提醒) |
@@ -21,7 +21,7 @@
 
 | 现象 | 怎么办 |
 | --- | --- |
-| 提示检测到显卡但无法使用 / `falling back to CPU` | N 卡确认驱动 **≥ 580**；AMD / Intel 走 [从源码安装](source-install.md)；也检查是否被 `CUDA_VISIBLE_DEVICES` / `ZE_AFFINITY_MASK` 藏了卡；GTX 10 系及更早老卡自动走 CPU 属正常，加 `--device cpu` 免看警告 |
+| 开工前停下，提示 `need a GPU, but it cannot be used`；或提示检测到显卡但无法使用 | N 卡确认驱动 **≥ 580**；AMD / Intel 走 [从源码安装](source-install.md)；也检查是否被 `CUDA_VISIBLE_DEVICES` / `ZE_AFFINITY_MASK` 藏了卡；GTX 10 系及更早的老卡用不了：换[云端转写](asr-backends.md)，或加 `--device cpu` 用 CPU 跑（约慢 10 倍） |
 | 提示 `unverified-accelerator`（实验支持组合） | 仅提示该阶段跑在未验收的平台/显卡上，不改变行为；结果异常时加 `--device cpu` 对照，见 [平台与显卡支持](resources.md#平台与显卡支持) |
 | 提示空闲显存不足 / 运行中 CUDA OOM 中止 | 关掉占显存的程序、手动用 `--gpu-tier entry` 降一档，或加 `--device cpu`，见 [显卡档位](resources.md#显卡档位--gpu-tier) |
 | AMD 双卡机误用核显（提示 `amd-device-choice`） | 按提示设环境变量 `HIP_VISIBLE_DEVICES=<独显编号>` 后重跑 |
@@ -48,6 +48,7 @@
 | 提示没有可用的 API Key | 检查 `.env` 路径与文件名（别存成 `.env.txt`），跑 `finesub keys` 核对，见 [环境变量与 API Key](env.md) |
 | 启动时打了几条路由告警 | 检查模型组候选过滤、Key 与代理状态，见 [一次调用是怎么选出模型的](../reference/routing-and-custom-models.md#一次调用是怎么选出模型的) |
 | 连不上 Google / 429 额度耗尽 | 大陆网络在 `config.toml` 配 `[api] proxy`；免费额度用尽可等次日续跑、换 `--llm-difficulty efficiency`、或改用 [本机 AI 订阅](agent.md) |
+| 报「联网搜索有 … 条没搜成」后停下 | 网络恢复或额度重置后原命令再跑；不想等就加 `--accept-flawed` 继续，见 [有搜索没搜成时](env.md#有搜索没搜成时) |
 | 充值/换号后 Key 仍被跳过 | 跑 `finesub quota` 查看冷却项，用 `finesub quota thaw --all` 提前解冻 |
 | 某窗口反复失败导致任务停止 | 重试与对半拆窗（最多拆一次）都用尽后才会停止；可换更强模型或调大 `--llm-output-scale` 切小窗口，见 [命令行选项全表](../reference/cli-options.md#llm-侧常用选项)；不想为这一窗停下，加 `--accept-flawed` 重跑，见 [重试用尽之后](../reference/rerun-and-batch.md#重试用尽之后) |
 | 本机 Agent 无法启动、报 hook 错误或残留现场文件 | 跑 `finesub agent-ping` 探测、`finesub agent-clean` 清理现场，详见 [各工具补充边界、探测与现场清理](../reference/agent-and-runtime.md#各工具补充边界探测与现场清理) |

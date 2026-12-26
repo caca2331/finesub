@@ -126,7 +126,7 @@ finesub 试跑.mp4 --language ja --extra-info "主播某某，游戏实况切片
 
 | 阶段 | 要求 |
 | --- | --- |
-| **本地人声分离 + 语音识别** | 推荐 NVIDIA RTX 20 系及以上显卡（显存 ≥ 4 GB，推荐 ≥ 8 GB，驱动 ≥ 580）、内存 ≥ 8 GB；无显卡可自动回退 CPU 或改用云端转写 |
+| **本地人声分离 + 语音识别** | 推荐 NVIDIA RTX 20 系及以上显卡（显存 ≥ 4 GB，推荐 ≥ 8 GB，驱动 ≥ 580）、内存 ≥ 8 GB；没有能用的显卡时开工前会停下：改用云端转写，或加 `--device cpu` 用 CPU 跑（约慢 10 倍） |
 | **LLM 纠错翻译** | 无需显卡，内存 ≥ 4 GB；安装版自带 FFmpeg，源码安装需自行安装含 `libx264` 的 FFmpeg |
 
 WSL2 + NVIDIA 为官方支持；原生 Linux、AMD / Intel 显卡与 macOS 为实验支持（走源码安装）。完整型号表、搬盘与卸载见 [硬件、磁盘与维护](docs/manual/guide/resources.md)。

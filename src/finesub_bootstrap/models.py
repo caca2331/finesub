@@ -131,6 +131,8 @@ class ResourceSpec(StrictModel):
     # build's name would be part of every `required_files` path, so a resolvable
     # asset could not change builds without the manifest changing too.
     strip_top_directory: bool = False
+    #: A PyPI project whose newest wheel replaces `version` and `asset` (`pypi_latest`); empty: the manifest's it is.
+    follows_pypi: str = ""
 
     @field_validator("id", "version", "directory")
     @classmethod

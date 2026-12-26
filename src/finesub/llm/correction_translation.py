@@ -2181,8 +2181,9 @@ def parse_args() -> argparse.Namespace:
         help=(
             "Go on past what the retries could not put right instead of stopping: a window that still fails "
             "validation, or that the content filter blocks, keeps its rows that pass and shows the source text for "
-            "the rest; a preparation task that fails leaves no background notes (default: off; config [run] "
-            "accept_flawed). A run most of whose windows fail stops anyway."
+            "the rest; a preparation task that fails leaves no background notes; one, or a window, with a web search "
+            "that failed goes on without it and stays out of the knowledge base (default: off; config "
+            "[run] accept_flawed). A run most of whose windows fail stops anyway."
         ),
     )
     parser.add_argument(
@@ -2384,6 +2385,7 @@ def _outcome_lines(outcome: CorrectionOutcome, request: CorrectionRequest) -> li
     if outcome.knowledge_update is not None:
         update = outcome.knowledge_update
         lines.append(
+            f"Knowledge update skipped: {update['skipped']}" if update.get("skipped") else
             f"Knowledge update ({update['mode']}): {len(update['chunks'])} chunk(s);"
             f" ledger: {update['ledger_path']}"
         )

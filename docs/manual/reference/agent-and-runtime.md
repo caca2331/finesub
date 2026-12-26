@@ -75,7 +75,8 @@ Remove-Item Env:FINESUB_DOWNLOAD_REGION     # 恢复自动探测
   - `integrity_check`：`auto`（默认：新装或升级后，直到成功跑完一次转写前每次都查，转写失败后也查一次）/ `on`（每次转写前）/ `off`（不自动查）。
   - `auto_repair`：`true`（默认：对不上锁时自动按锁重建）/ `false`（只提示不自动重建，不影响首次安装）。
 - **外置包与杀毒白名单**：重建会移除直接装进 `runtime` 的包——额外 Python 包请装到外部目录并用 `FINESUB_EXTRA_PYTHONPATH`（`;` 分隔）指过去；文件反复缺失多半被杀毒软件隔离，把 `<FINESUB_HOME>\runtime` 与 `<FINESUB_HOME>\cache` 加入白名单。
-- **关闭新版本提醒**：安装版每天至多在后台查一次 PyPI 正式版，绝不自动升级。关闭方法：`config.toml` 写 `[cli]` + `update_check = false`，或设环境变量 `FINESUB_NO_UPDATE_CHECK=1`。
+- **yt-dlp 自动更新**：给链接的任务会先看 PyPI 上有没有新版 yt-dlp（每天最多一次），有就换上；查不到或下载失败就用已装的。
+- **关闭新版本提醒**：安装版每天至多在后台查一次 FineSub 的 PyPI 正式版，绝不自动升级 FineSub。关闭方法：`config.toml` 写 `[cli]` + `update_check = false`，或设环境变量 `FINESUB_NO_UPDATE_CHECK=1`。
 
 ### 搬盘、平台与显卡细节
 
@@ -85,14 +86,15 @@ Remove-Item Env:FINESUB_DOWNLOAD_REGION     # 恢复自动探测
   - 搬盘前须无运行中任务或安装；中断后重跑 `finesub relocate` 可接续；同一台机子两套安装可对同一目录各跑 `relocate` 共用模型；自建目录联接（`mklink /J`）原样保留不复制；手工挪走大文件后双击新目录里的 `register-location.cmd` 补登记。
 - **AMD 显卡**：RX 6700 XT 等近似目标可设 `HSA_OVERRIDE_GFX_VERSION`；多卡用 `HIP_VISIBLE_DEVICES=<编号>` 选独显；结果异常先加 `--device cpu` 对照。
 - **Intel Arc 显卡**：设备名 `--device xpu`（写 `--device cuda` 也会自动落上去）；仅人声分离、Silero 辅助与语言重解上卡，**语音识别（`cpu-fallback`）、`--qwen-verify` 尾段校验、说话人分离（`diarization-on-cpu`）与强制对齐留 CPU 属正常**；多卡用 `ZE_AFFINITY_MASK`。
-- **双栈判定与支持等级告警**：人声分离与第二模型校验用 PyTorch，语音识别用 CTranslate2，两边各自决定是否上卡，可能部分阶段回退 CPU；跑在「实验支持」组合上会打 `unverified-accelerator` 告警（不改行为，CPU 路径不打）。
+- **双栈判定与支持等级告警**：人声分离与第二模型校验用 PyTorch，语音识别用 CTranslate2，两边各自决定是否上卡，可能部分阶段在 CPU 上跑；PyTorch 用不了显卡时，要跑分离或本地识别的任务在开工前停下（写明 `--device cpu` 或 `--gpu-tier cpu` 才用 CPU），只有 CTranslate2 用不了时照跑并提示；跑在「实验支持」组合上会打 `unverified-accelerator` 告警（不改行为，CPU 路径不打）。
 - **源码数据目录隔离**：源码运行默认使用仓库自己的 `.env`、`config.toml` 和 `knowledge/`，不碰 `%LOCALAPPDATA%\FineSub`（设 `FINESUB_CHECKOUT_DATA=0` 切回共用目录）。
 
 ## Key 池规则、环境变量与额度冻结
 
 - **`.env` 路径与保护细节**：可用 `FINESUB_ENV_FILE` 指定 `.env` 路径；系统环境变量同名变量优先覆盖 `.env`。Windows 自动 DPAPI 加密（勿删首行 `FINESUB_KEYRING`；`finesub doctor` 的 `env-keys` 报告 `protected` / `plaintext` / `unreadable` 数量；保护失败会退回明文并打 `Warning:`）；Linux / macOS 仅基础混淆。
 - **`[providers]` 与 `[pools]` 规则**：
-  - `[pools]` 省略或写空列表 `[]` 均按默认规则启用：Gemini Free 取前 2 把，Exa / Tavily / MOSS Pro / ElevenLabs / Qwen 取前 3 把，**Gemini Paid 默认全部启用**且无推荐上限。
+  - `[pools]` 省略或写空列表 `[]` 均按默认规则启用：Gemini Free 取前 2 把，Exa / Parallel / Nimble / Tavily / MOSS Pro / ElevenLabs / Qwen 取前 3 把，**Gemini Paid 默认全部启用**且无推荐上限。
+  - `[providers]` 各项不写就是开。`exa`、`parallel`、`nimble`、`tavily` 没填 Key 也会用它们的免 Key 额度，写 `false` 把两种方式一起关掉。
   - **停用整家服务**：写 `[]` **不会停用**，必须把 `[providers]` 对应项设为 `false`（`gemma4_grounded` 复用 `GEMINI_FREE`，也可单独关；只配 `GEMINI_PAID` 或 `execution_policy = "agent-only"` 时不启用 Gemma 4 检索）。
   - 引用 `.env` 不存在的名字直接报配置错误；显式多配超过推荐数量**不截断**，仅打一次告警防风控。
 - **Gemini 计数与镜像**：
@@ -103,6 +105,6 @@ Remove-Item Env:FINESUB_DOWNLOAD_REGION     # 恢复自动探测
   - Gemini 纠错模型连续 3 次撞日上限、`gemini-transcribe` 撞 1 次日上限（免费档 300 次/项目/日，付费 Key 按它所在项目的档位）→ 该 Key 在该模型上冻结至太平洋时间零点（其他模型照用）。
   - MOSS Pro 遇 HTTP 402 → 冻结至北京时间零点（本机另记当日时长估免费余量）。
   - 本机 Agent 连续失败且探测失败 → 冻结 2 小时（任一次成功即解除）。
-  - 联网搜索（Exa / Tavily / Gemma 4）Key 被拒 → 冻结 24 小时。
+  - 联网搜索的 Key 无效、余额用完或撞限额 → 冻结 1 小时；免 Key 的额度用完 → 按对方说的时长（没说就 1 小时）搁置，改用这家的 Key 或下一家；Gemma 4 撞限额、用 Key 时任何一家的 HTTP 403 不冻结，这条查询换下一把 Key 或下一家。
   - ElevenLabs（Scribe）余额不足 5 分钟 → 冻结至刷新时间（查不到时 24 小时）。
   - 解冻命令：`finesub quota thaw <完整名|前缀|--all>`（前缀支持 `elevenlabs`、`moss-pro`、`GEMINI_FREE`、`agent`、`search`）。解冻对其他运行中的 FineSub 立即生效，只清搁置标记，**不清 MOSS Pro 当天已记用量**，也不增加上游真实额度。

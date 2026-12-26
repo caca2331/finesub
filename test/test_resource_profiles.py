@@ -406,6 +406,18 @@ def test_resource_limit_violations_cover_gpu_and_ram_caps() -> None:
     assert "peak_mem exceeds" in violations[1]
 
 
+def test_on_a_mac_the_process_may_fill_both_halves(monkeypatch) -> None:
+    """Its memory is one: what the process holds includes what it put on the GPU."""
+    from finesub.speech.runtime import device
+
+    monkeypatch.setattr(device, "is_apple_silicon", lambda: True)
+    profile = get_resource_profile("standard")
+    both = profile.ram_limit_bytes + profile.gpu_limit_bytes
+    assert resource_limit_violations(peak_gpu_bytes=None, peak_ram_bytes=both, profile=profile) == []
+    [violation] = resource_limit_violations(peak_gpu_bytes=None, peak_ram_bytes=both + 1, profile=profile)
+    assert "peak_mem exceeds" in violation
+
+
 def test_a_violation_says_it_in_units_a_person_reads() -> None:
     """The warning quoted raw byte counts, which say nothing actionable.
 

@@ -733,6 +733,8 @@ artifact 里的 `retrieval_urls`（这一轮检索实际用到的来源）由 ha
 
 中文素材只纠错的任务读库、不跑知识更新的提案（[只纠错的任务读到什么](#只纠错的任务读到什么)）：`--knowledge update` 下它的知识更新阶段只跑开头的[中文定名的核查](#任务里的核查)，能搜的准备任务与窗口只交 `name_checks` 一项反馈；单独跑的知识更新与参考字幕收录遇到记录为只纠错的任务，也只跑核查、不出提案（`skipped: correct_only`）。中文任务该往库里存什么（新建条目、登记中文同音误听）还没设计（[`ledgers/llm_followups.md`](ledgers/llm_followups.md) 只纠错一行）。
 
+**不进更新的窗口**：有联网搜索没搜成、按 `--accept-flawed` 放行的窗，它的行与反馈都不进更新，见 [`llm_harness_research.md`「有搜索没搜成时」](llm_harness_research.md#有搜索没搜成时)。
+
 ### 精修字幕怎么读
 
 **精修字幕是最高优先级证据，但不是金标。** 它是另一个人在另一套约束下做出的成品，
@@ -1027,7 +1029,7 @@ python -m finesub.workflows.reference_ingest --task "out/refined-ep12.srt|https:
 任务自己搜过的名字，搜到的当线索），与 `knowledge verify`（[谁被送去核](#谁被送去核)的那些行，没有线索）；两处是同一种会话、同一份 prompt。
 
 **会话**：`GENERAL_CAPABLE` 角色、research 任务组。路由（`name_check.name_check_route`，先问、不花额度）：有能带原生搜索的候选就
-用原生搜索，会话自己搜、自己读页面，每批至多 30 行；没有、但本地搜索有可用的提供方（Exa、Gemma、Tavily，与 `--llm-retrieval local`
+用原生搜索，会话自己搜、自己读页面，每批至多 30 行；没有、但本地搜索有可用的提供方（Exa、Parallel、Nimble、Tavily、Gemma，与 `--llm-retrieval local`
 同一套选法）就走下面的「本地路径」，每批至多 8 行；两样都没有就跳过，stderr 打一行 `Note:`（`kb-name-check-unavailable`）。
 送进去的是若干术语行（原文、定名、描述、所属条目）；同一条目里定名含着
 被核定名的行一并送，到没到该核的时候都送、「人定」的不送（被核的定名不到 3 个字不带，每个最多 10 行；每行标的是名字被它含着的

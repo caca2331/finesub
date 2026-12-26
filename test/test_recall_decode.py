@@ -584,6 +584,8 @@ def test_on_apple_silicon_either_cpu_request_alone_hears_on_ct2(kw, monkeypatch,
     stages._recall_repair(paths, squeeze="auto", gap="off", profile=0, row_fill="off", qwen_verify="auto",
                           device=None, gpu_tier="auto")
     assert seen["backend"]() == "mlx-refine"  # the control: no CPU request on Apple is MLX
+    monkeypatch.setattr(runtime_device, "gpu_device", lambda: "mps")
+    assert seen["devices"]() == ("cpu", "mps")  # what CTranslate2 would get, and the referee's
 
 
 def test_in_any_language_the_ladder_and_the_row_fill_run(monkeypatch, tmp_path) -> None:

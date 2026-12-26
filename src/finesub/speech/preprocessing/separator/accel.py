@@ -269,6 +269,21 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"[:500]
 
 
+def _headline(exc: BaseException, paths: AccelPaths) -> str:
+    """The first line for the user; a compiler error goes on for pages, which are kept beside the probe."""
+
+    first, _, rest = _describe(exc).partition("\n")
+    if not rest:
+        return first
+    log = paths.root / "aoti-error.log"
+    try:
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8", errors="backslashreplace")
+    except OSError:
+        return first
+    return f"{first}; full output in {log}"
+
+
 @dataclass
 class AccelerationResult:
     """What `apply_acceleration` was asked for, what stuck, and why not.
@@ -523,7 +538,7 @@ def apply_acceleration(
                 # directory that clears it sooner.
                 current_reporter().warning(
                     "separator-compile-unavailable",
-                    f"separator compilation unavailable ({exc}); continuing "
+                    f"separator compilation unavailable ({_headline(exc, paths)}); continuing "
                     "without it.",
                     impact="分离会慢一些",
                     action=f"想再试一次就删掉 {paths.root}",
@@ -541,7 +556,7 @@ def apply_acceleration(
             write_probe(paths, "aoti", "unavailable", "load: " + _describe(exc))
             current_reporter().warning(
                 "separator-package-unusable",
-                f"separator package unusable ({exc}); discarded, continuing "
+                f"separator package unusable ({_headline(exc, paths)}); discarded, continuing "
                 "without it.",
                 impact="分离会慢一些",
                 action=f"想再试一次就删掉 {paths.root}",

@@ -1655,13 +1655,13 @@ def test_pyproject_pins_the_stack_the_pipeline_needs() -> None:
     assert "scripts" not in data["project"]
     assert data["project"]["requires-python"] == ">=3.12"
     asr_deps = data["project"]["optional-dependencies"]["asr"]
-    # Exact, and they move together: torchaudio stops at 2.11, triton declares
+    # Exact, and they move together: torchvision and triton follow torch, triton declares
     # no torch constraint, and the patched CT2 needs cuBLAS from torch's CUDA major.
-    assert "torch==2.11.0" in asr_deps
+    assert "torch==2.14.1" in asr_deps
     assert "torchaudio==2.11.0" in asr_deps
-    assert "torchvision==0.26.0" in asr_deps
+    assert "torchvision==0.29.1" in asr_deps
     assert (
-        "triton-windows==3.6.0.post26 ; platform_system == 'Windows'" in asr_deps
+        "triton-windows==3.8.0.post29 ; platform_system == 'Windows'" in asr_deps
     )
     discovery = data["tool"]["setuptools"]["packages"]["find"]
     assert "py-modules" not in data["tool"]["setuptools"]

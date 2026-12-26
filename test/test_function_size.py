@@ -89,7 +89,7 @@ _ALLOWED: dict[str, int] = {
     # the ladder (content-filter model switch, owner 2026-11-19).
     # 694 not 682 since 2026-12-22: under `--accept-flawed` the four places that stop the task for one window go through
     # `out_of_tries`, and the failed answers it picks from are kept; what it does is `_accept_flawed`.
-    "finesub/llm/stages/correction/attempts.py:run_window_attempts": 694,
+    "finesub/llm/stages/correction/attempts.py:run_window_attempts": 695,  # 695 not 694 since 2026-12-25: what became of an agent session's searches
     # 624 not 619 since 2026-11-19: the chunk's avoided-model set, handed to its calls, ladder and proposal
     # repair, and the blocked model on the block error (content-filter model switch, owner 2026-11-19).
     # 600 not 599 since 2026-11-28, merging side tracks: the update's inputs say when a chunk's windows read side
@@ -256,10 +256,9 @@ _ALLOWED: dict[str, int] = {
     # 307 not 305 since 2026-12-22: `long_merge_over`, the parameter and its line of the docstring.
     "finesub/llm/output_protocol.py:validate_translated_csv_text": 307,
     # 375 not 377 since 2026-11-07: each block trims by the padding it read, so the merge no longer takes the pad.
-    # 377 not 375 since 2026-11-13: the separator's real placement is read back off the wrapper after the build
-    # (Intel GPU support, PR #16), and a run that lands on the CPU asks the block plan for one worker -- two lines
-    # for a decision the plan used to be made without.
-    "finesub/speech/preprocessing/separator/separation.py:run_vocal_separation": 377,
+    # 365 not 377 since 2026-12-23: a separator that did not land where it was planned stops the task
+    # (`_check_separation_placement`), so nothing is corrected after the build.
+    "finesub/speech/preprocessing/separator/separation.py:run_vocal_separation": 365,
     # 365 not 385 since 2026-09-10: the soft/hard API timeout would have pushed
     # this past 385, so the per-attempt transport dispatch moved out to
     # `_generate_once` (now `_generate_hedged`) and the loop shrank instead. (The 2026-09-03 note here

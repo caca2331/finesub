@@ -1187,7 +1187,7 @@ def _joint_block(record: Mapping[str, Any]) -> dict[str, Any]:
     _put(out, "rows", _code(record.get("rows")))
     rows_model = record.get("rows_model")
     _put(out, "rows_model", fold_name(rows_model) if isinstance(rows_model, str) and rows_model else None)
-    for key in ("via", "timing", "song_rescue"):
+    for key in ("via", "timing", "song_rescue", "device"):
         _put(out, key, _code(str(record.get(key) or "").lower() or None))
     for key in ("segments", "aligned", "overlap_cues", "row_splits", "root_relabels", "aab_relabels"):
         _put(out, key, _int(record.get(key)))

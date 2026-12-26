@@ -29,6 +29,8 @@ gemini_paid = true
 exa = true
 gemma4_grounded = true
 tavily = true
+parallel = true
+nimble = true
 
 [pools]
 gemini_free = ["main", "spare"]
@@ -50,21 +52,42 @@ GEMINI_PAID={}
 - **额度按 Google Cloud 项目算，不按 Key 算**：同一个项目里建多把 Key 不会增加免费额度，需要多份额度请在不同项目里建 Key。免费额度每天太平洋时间零点刷新（北京时间夏令时 15:00、冬令时 16:00）。
 - **大概够跑多久**：单项目免费额度一天约够纠 **3–4 小时**素材（默认 `intermediate` 档；`quality` 档约 2 小时，不含知识更新；用完当天自动停下，第二天原样重跑接着做）。
 
-### Exa（推荐的免费联网搜索）
+### 联网搜索：不填 Key 也能用
 
-在 [Exa Dashboard](https://dashboard.exa.ai/api-keys) 注册即可，免费档不用绑卡：每月 1 日余额重置为 10 美元（用不完不累积），在控制台做完新手引导再送一次 10 美元。FineSub 用 Exa 的深度搜索并附摘要，每次约 0.02 美元，10 美元约够 450 次（按 2026-12 的官方价格）。余额用完后 Exa 拒绝请求、不会扣费，FineSub 自动换下一把 Key 或下一家搜索服务：
+本地联网检索（`--llm-retrieval local`，默认）依次问 **Exa → Parallel → Nimble → Tavily → Gemma 4（复用 `GEMINI_FREE`）**，前一家给不出结果才问下一家。前四家不注册也能用，默认都开着：每家先用它的免 Key 额度，用完或被限流了再用你填的 Key，都不行才换下一家。读整页网页（例如 `--extra-info` 里给的网址）只问 Exa、Tavily 和 Gemma 4，也是先免 Key。
 
-```text
-EXA_KEYS={"exa1":"exa-..."}
-```
+- **发出去的是什么**：搜索词和一句搜索目的，可能带字幕里的人名、作品名；从你自己的 IP 直接发给这几家公司，不经过 FineSub 的服务器。
+- **不想用某一家**：在 `config.toml` 的 `[providers]` 里把它设为 `false`，免 Key 与有 Key 两种方式一起关掉：
 
-### Tavily（搜索备用回退）
+  ```toml
+  [providers]
+  parallel = false
+  nimble = false
+  ```
 
-本地联网检索（`--llm-retrieval local`，默认）按 **Exa → Gemma 4 联网检索（复用 `GEMINI_FREE`）→ Tavily** 依次回退，未配则跳过：
+- **免 Key 的额度**：都有上限，几家都没有公布具体数字，随时可能变。
 
-```text
-TAVILY_KEYS={"t1":"tvly-..."}
-```
+#### 有搜索没搜成时
+
+断网、几家的额度都用完时，查资料会搜不成。准备任务或某个纠错窗口只要有一条没搜成，任务就停下（后面的多半也搜不成），已经做完的部分留着。停下之后可以：
+
+- **重试**：网络恢复、额度重置或[填了自己的 Key](#搜索服务的-key可选) 之后，原命令再跑一次，从停下的地方重新搜。
+- **继续**：加 `--accept-flawed` 再跑，会再试一次，还是不行就缺着结果往下走，后面的也不再停。专名可能不准，所以缺了结果的部分不会写进知识库，见 [重试用尽之后](../reference/rerun-and-batch.md#重试用尽之后)。
+
+搜了但没搜到东西不算失败，照常继续。
+
+### 搜索服务的 Key（可选）
+
+任务多、免 Key 额度不够时再填，填一家就行，首选 Exa：
+
+| 服务 | 免费额度（2026-12 查的官方说明） | 写进 `.env` |
+| --- | --- | --- |
+| [Exa](https://dashboard.exa.ai/api-keys) | 每月 1 日余额重置为 10 美元，约够 450 次 | `EXA_KEYS={"exa1":"..."}` |
+| [Parallel](https://platform.parallel.ai) | 每月约 5000 次，要绑卡 | `PARALLEL_KEYS={"p1":"..."}` |
+| [Nimble](https://www.nimbleway.com) | 每月 5000 次，不用绑卡 | `NIMBLE_KEYS={"n1":"..."}` |
+| [Tavily](https://app.tavily.com) | 每月 1000 点，不用绑卡；FineSub 的一次搜索用不止 1 点 | `TAVILY_KEYS={"t1":"tvly-..."}` |
+
+有 Key 时 Exa 用更慢、更细的深度搜索并附摘要（一条约 20 秒，免 Key 约 1 秒）。余额用完后 FineSub 自动换下一把 Key 或下一家。
 
 ### 云端转写服务 Key
 
@@ -86,5 +109,5 @@ finesub quota thaw --all                    # 全部放回
 ## 最小可用组合
 
 - **只跑本机 ASR → raw SRT**：无需任何 API Key（源码单独跑 LLM dry-run 且本地 `tokcount` 在位时也可不配 Key）。
-- **只用免费额度出中文字幕**：只配 `GEMINI_FREE`（1 把 Key 即可同时用于纠错和 Gemma 4 联网搜索），建议顺手补上免费的 `EXA_KEYS` 提升专名准确率。只配 `GEMINI_PAID` 时无法用 Gemma 4 搜索，需配 `EXA_KEYS` 或 `TAVILY_KEYS` 才会有本地检索。
+- **只用免费额度出中文字幕**：只配 `GEMINI_FREE` 即可，联网搜索[不填 Key 也能用](#联网搜索不填-key-也能用)。任务多时再补一把 `EXA_KEYS`。
 - **已有 Antigravity 订阅**：`.env` 可以完全不建，只在 `config.toml` 写 `[llm]` + `preset = "agy"`。

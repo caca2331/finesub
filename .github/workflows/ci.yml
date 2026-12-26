@@ -65,7 +65,7 @@ jobs:
           # tzdata is declared by [harness] now. torch is the version [asr] and
           # [cloud] pin, in its CPU build (test_packaging checks the pin).
           pip install numpy soundfile
-          pip install "torch==2.11.0" "torchaudio==2.11.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch==2.14.1" "torchaudio==2.11.0" --index-url https://download.pytorch.org/whl/cpu
 
       - name: Compile check
         run: python -m compileall -q src test
@@ -110,7 +110,7 @@ jobs:
           python -m pip install -U pip setuptools
           # CPU torch first: [cloud] pins the same version, which this build
           # then satisfies, instead of PyPI's Linux build with several GB of CUDA.
-          pip install "torch==2.11.0" "torchaudio==2.11.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install "torch==2.14.1" "torchaudio==2.11.0" --index-url https://download.pytorch.org/whl/cpu
           pip install -e ".[harness,dev,cloud,kb-phonetic]"
           # From [asr] at its exact pins (test_packaging checks they match):
           # the reading libraries and the decoder. Then the two packages the

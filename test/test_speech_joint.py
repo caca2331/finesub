@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 
 from finesub.api_keys import ApiKeyEntry
+from finesub.reporting import NullReporter
 from finesub.speech import joint
 from finesub.speech.joint import gemini_transcribe, mai2, mosspro, stage, wrongscript
 from finesub.speech.joint.cache import CacheMiss, CallCache
@@ -364,6 +365,23 @@ def test_moss_paid_reads_the_config_file(ledger_path, tmp_path, monkeypatch):
     assert caller.paid is False
     with pytest.raises(QuotaExhausted):
         caller(tmp_path / "x.mp3", seconds=60)
+
+
+def test_moss_refusal_body_goes_to_the_log_with_its_key_label(ledger_path, tmp_path, monkeypatch):
+    said = []
+
+    class Log(NullReporter):
+        def debug(self, message, fields=None):
+            said.append((message, dict(fields or {})))
+
+    monkeypatch.setattr(mosspro, "current_reporter", Log)
+    monkeypatch.setattr(mosspro, "_client", lambda: FakeClient([FakeResponse(402, text='{"code": "insufficient_credits",\n "left": 40}')]))
+    caller = mosspro.Caller(ledger=KeyLedger("m", "m", BEIJING, state_path=ledger_path), entries=entries("a"), paid=False)
+    audio = tmp_path / "x.mp3"
+    audio.write_bytes(b"x")
+    with pytest.raises(QuotaExhausted):
+        caller(audio, seconds=60)
+    assert said == [("moss-pro refused", {"key": "a", "status": 402, "body": '{"code": "insufficient_credits", "left": 40}'})]
 
 
 def test_moss_refusal_says_when_to_rerun(ledger_path, tmp_path):

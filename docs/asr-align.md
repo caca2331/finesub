@@ -40,7 +40,7 @@ python -m finesub.speech.recognition.cli.align out/input/vad.json \
 | --- | --- | --- |
 | `--audio` | 必填 | 与 VAD JSON 同时间轴的音频 |
 | `--model` | `large-v3-turbo` | Whisper 模型。只有默认模型登记在 `model-manifest.json`（镜像与校验）；其他别名、仓库 ID 或目录由 faster-whisper 自己下载，`large-v3` 无实测优势（只作对照），见 [`manual/guide/models.md`](manual/guide/models.md) |
-| `--device` | CUDA 优先 | 无 CUDA 时告警并回退 CPU |
+| `--device` | CUDA 优先 | 同 [`vad-asr.md`](vad-asr.md) 的 `--device`：没有能用的卡就停下，写明 `cpu` 才在 CPU 上跑 |
 | `--language` | 自动检测 | 显式指定可避免语言误判 |
 | `--gap` | `0.3` 秒 | 组尾合成静音时长（inter-interval 静音为自适应，不受此参数控制）；其前保留至多 `0.7` 秒原始 gap 音频 |
 | `--block-seconds` | `600` | 流式音频 block；`0` 表示关闭分块 |
@@ -216,7 +216,7 @@ ASR 阶段改由 CTranslate2 决定自己的设备之后，那个合并不再成
 | --- | --- | --- | --- |
 | 1 | **意图**：用户显式 `--device cpu` 了吗 | `requested_device` | cpu。「把卡让出去」不是「只让 Whisper 让」 |
 | 2 | **策略**：档位允许用 GPU 吗 | `ResourceProfile.gpu` | cpu |
-| 3 | **能力**：**裁判自己的后端**能用这张卡吗 | `device.cuda_usable()`（torch） | cpu |
+| 3 | **能力**：**裁判自己的后端**能用这张卡吗 | `device.gpu_device()`（torch） | cpu |
 | 4 | **纸面余量**：pool 真的在卡上吗？占多少 | 下面这张表 | cpu |
 | 5 | **卡上余量**：此刻真的还剩这么多吗 | `device.free_vram_gib()`（驱动） | cpu，并回调 `live_vram_veto` 让调用方说后果 |
 
@@ -268,6 +268,8 @@ worker 数、进而决定分块边界——拿它选档会让同一份素材在�
 发言权，于是一次 CT2 侧的回退会把裁判一起拖下卡。那个理由**完全是速度**，前提是「放哪只改
 它花多久」。前提不成立（见上），而尾部证据也**不是惰性的**：`stabilization` 读它来决定噪声腿
 的删除要不要撤销，也就是一行字幕留不留。唯一的动机没了，改动跟着撤。
+
+Mac 不受这条限制：那里 Whisper 走 MLX，裁判在它的 GPU 上与在 CPU 上一样是 float32（20 段 10 秒的文字全同），所以放 GPU。它不在解码期间预热：不省时间，峰值多 1.5 GiB。
 
 ⚠ **要重新提这件事，先做「待标定」里那份 CPU-float32 对 GPU-bf16 的对照**，不要再引用那句
 CPU 内部的比较。

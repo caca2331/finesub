@@ -17,10 +17,10 @@ half-supported second implementation to keep alive.
 from __future__ import annotations
 
 import contextlib
+import io
 import json
 import logging
 import os
-import secrets
 import shutil
 import subprocess
 import tempfile
@@ -200,6 +200,33 @@ def _activate_msvc() -> str:
     return compiler
 
 
+@contextlib.contextmanager
+def _gcc_attributes_ignored() -> Any:
+    """Let MSVC compile the wrapper Inductor generates while this is open.
+
+    From torch 2.12 on (still so in 2.16) every kernel launcher is written as
+    ``static __attribute__((noinline)) void``, which cl.exe does not parse. The
+    attribute is only a hint, so a header forced into each compile (``/FI``)
+    defines it away. cl.exe finds the header through ``INCLUDE``, which spares
+    ``CL`` a path with spaces in it.
+    """
+
+    header = "finesub_gcc_attributes.h"
+    saved = {name: os.environ.get(name) for name in ("CL", "INCLUDE")}
+    with tempfile.TemporaryDirectory(prefix="finesub_msvc_", ignore_cleanup_errors=True) as folder:
+        (Path(folder) / header).write_text("#define __attribute__(x)\n", encoding="ascii")
+        os.environ["CL"] = f"{saved['CL'] or ''} /FI{header}".strip()
+        os.environ["INCLUDE"] = os.pathsep.join(filter(None, (folder, saved["INCLUDE"])))
+        try:
+            yield
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+
+
 def _populate_rotary_cache(module: torch.nn.Module, seq_len: int) -> None:
     rotary = module.layers[0][0].rotary_embed
     positions = rotary.get_seq_pos(
@@ -368,7 +395,9 @@ def _relative_error(expected: torch.Tensor, actual: torch.Tensor) -> float:
 
 def _archive_contains_weights(path: Path) -> bool:
     with zipfile.ZipFile(path) as archive:
-        return any(name.startswith("data/weights/") for name in archive.namelist())
+        # Below the archive's own top-level name: "time/data/weights/weight_0".
+        return any("/data/weights/" in f"/{name}" for name in archive.namelist())
+
 
 @contextlib.contextmanager
 def _build_target(model_instance: Any) -> Any:
@@ -426,7 +455,11 @@ def build_packages(
     }
 
     packages: dict[str, Any] = {}
-    with _build_target(model_instance) as target_instance:
+    with (
+        _gcc_attributes_ignored(),
+        _extraction_dir() as scratch,
+        _build_target(model_instance) as target_instance,
+    ):
         model = target_instance.model_run
         examples = (
             _capture_module_inputs(target_instance, model) if targets == "all" else {}
@@ -462,7 +495,7 @@ def build_packages(
                 compile_sec = time.perf_counter() - compile_started
 
                 load_started = time.perf_counter()
-                compiled = torch._inductor.aoti_load_package(package_path)
+                compiled = _load_unpacked(package_path, Path(scratch) / axis)
                 _inject_constants(compiled, module)
                 torch.cuda.synchronize()
                 load_and_inject_sec = time.perf_counter() - load_started
@@ -547,7 +580,7 @@ def build_packages(
                     compile_sec = time.perf_counter() - compile_started
 
                     load_started = time.perf_counter()
-                    compiled = torch._inductor.aoti_load_package(package_path)
+                    compiled = _load_unpacked(package_path, Path(scratch) / name)
                     _inject_constants(compiled, module)
                     torch.cuda.synchronize()
                     load_and_inject_sec = time.perf_counter() - load_started
@@ -640,26 +673,18 @@ def load_packages(model_instance: Any, package_dir: Path) -> int:
         name: (package_dir / entry["file"]).read_bytes()
         for name, entry in packages.items()
     }
-    # The loader extracts to a directory keyed on the archive's top-level
-    # prefix, so reusing one package across blocks needs a distinct prefix
-    # each, and on Windows a distinct one per process and per load too: see
-    # `_extraction_name`.
-    scratch = tempfile.TemporaryDirectory(prefix="separator_aoti_")
-    load_token = secrets.token_hex(4)
+    # A package reused across blocks is unpacked once per block: the same file
+    # loaded twice is one library, and its runners would share their state.
+    scratch = _extraction_dir()
     model_run = model_instance.model_run
     installed = 0
     # Every module whose forward has been replaced, in order. The original is
     # the class method the instance attribute shadows, so the undo is a `del`.
     replaced: list[torch.nn.Module] = []
 
-    package_log = logging.getLogger("torch._inductor.package.package")
-    previous_level = package_log.level
-
     def install(name: str, target: torch.nn.Module, suffix: str) -> None:
         nonlocal installed
-        runner = Path(scratch.name) / f"{_extraction_name(name, suffix, load_token)}.pt2"
-        _write_package_with_prefix(payloads[name], runner)
-        compiled = torch._inductor.aoti_load_package(runner)
+        compiled = _load_unpacked(io.BytesIO(payloads[name]), Path(scratch.name) / f"{name}_{suffix}")
         compiled.load_constants(
             _constant_map(compiled, target),
             check_full_update=False,
@@ -669,7 +694,6 @@ def load_packages(model_instance: Any, package_dir: Path) -> int:
         target.forward = compiled
         installed += 1
 
-    package_log.setLevel(logging.ERROR)
     try:
         for name, entry in packages.items():
             if entry.get("kind", "transformer") == "transformer":
@@ -685,28 +709,48 @@ def load_packages(model_instance: Any, package_dir: Path) -> int:
             del target.forward
         scratch.cleanup()
         raise
-    finally:
-        package_log.setLevel(previous_level)
 
-    # The extracted runners have to outlive this call.
-    model_instance._separator_aoti_scratch = scratch
+    # The unpacked files have to outlive this call: GPU kernels are read from
+    # them later. On `model_run`, which holds the runners and which every
+    # worker's shallow copy of the instance shares.
+    model_run._separator_aoti_scratch = scratch
     return installed
 
 
-# On Windows torch's package loader extracts into the system temp directory
-# itself, under the archive's top-level name -- not into a fresh directory as on
-# Linux -- and never removes it. With a fixed name a second process overwrote
-# files the first still had mapped ("device kernel image is invalid") or failed
-# to (error 32, file in use), and the load failure was then recorded as this
-# machine being unable to use AOTI. The process id in the name keeps processes
-# apart, and a per-load token keeps a process that rebuilds its separator from
-# overwriting the runners it still has loaded; `_sweep_stale_extractions`
-# removes what exited processes left.
+# Packages are unpacked here rather than by torch's loader, which handles a
+# directory as it is and a .pt2 badly on Windows: up to 2.11 it unpacked into
+# the temp directory under a fixed name, so two processes overwrote each other's
+# files; 2.14 deletes its copy while the library in it is still loaded,
+# which fails, prints a line per package and leaves about 54 MB a run. Ours goes
+# with the model it belongs to; the process id is in the name so that
+# `_sweep_stale_extractions` can remove what an exited process still left.
 _EXTRACTION_PREFIX = "finesub_aoti_"
 
 
-def _extraction_name(name: str, suffix: str, load_token: str) -> str:
-    return f"{_EXTRACTION_PREFIX}{os.getpid()}_{load_token}_{name}_{suffix}"
+def _extraction_dir() -> tempfile.TemporaryDirectory:
+    return tempfile.TemporaryDirectory(
+        prefix=f"{_EXTRACTION_PREFIX}{os.getpid()}_", ignore_cleanup_errors=True
+    )
+
+
+def _load_unpacked(package: Any, folder: Path) -> Any:
+    """Unpack ``package`` (a path or a file object) into ``folder`` and load it from there."""
+
+    with zipfile.ZipFile(package) as archive:
+        archive.extractall(folder)
+    # torch expects a .pt2 and says so twice before it takes the directory.
+    logs = [
+        logging.getLogger(name)
+        for name in ("torch._inductor.package.package", "torch.export.pt2_archive._package")
+    ]
+    levels = [log.level for log in logs]
+    for log in logs:
+        log.setLevel(logging.ERROR)
+    try:
+        return torch._inductor.aoti_load_package(folder)
+    finally:
+        for log, level in zip(logs, levels):
+            log.setLevel(level)
 
 
 def _sweep_stale_extractions(
@@ -723,10 +767,7 @@ def _sweep_stale_extractions(
     if root is None:
         if os.name != "nt":
             return
-        try:
-            root = _windows_temp_dir()
-        except Exception:
-            return
+        root = Path(tempfile.gettempdir())
     alive = alive or _process_alive
     try:
         entries = list(root.glob(f"{_EXTRACTION_PREFIX}*"))
@@ -744,18 +785,6 @@ def _sweep_stale_extractions(
         except OSError:
             # Best-effort: whatever stays is retried at the next load.
             pass
-
-
-def _windows_temp_dir() -> Path:
-    # What the loader uses (std::filesystem::temp_directory_path, i.e.
-    # GetTempPathW): TMP first, unlike Python's tempfile, which reads TEMP first.
-    import ctypes
-
-    buffer = ctypes.create_unicode_buffer(32768)
-    length = ctypes.windll.kernel32.GetTempPathW(len(buffer), buffer)
-    if not length:
-        raise OSError("GetTempPathW failed")
-    return Path(buffer.value)
 
 
 def _process_alive(pid: int) -> bool:
@@ -780,26 +809,6 @@ def _process_alive(pid: int) -> bool:
         return code.value == still_active
     finally:
         kernel32.CloseHandle(handle)
-
-
-def _write_package_with_prefix(package_bytes: bytes, destination: Path) -> None:
-    import io
-
-    with zipfile.ZipFile(io.BytesIO(package_bytes)) as source:
-        names = source.namelist()
-        if not names:
-            raise RuntimeError("Empty AOTI package")
-        original = names[0].split("/", 1)[0]
-        with zipfile.ZipFile(destination, "w") as target:
-            for info in source.infolist():
-                prefix, separator, relative = info.filename.partition("/")
-                if not separator or prefix != original:
-                    raise RuntimeError(f"Unexpected AOTI archive member: {info.filename}")
-                target.writestr(
-                    f"{destination.stem}/{relative}",
-                    source.read(info),
-                    compress_type=info.compress_type,
-                )
 
 
 def _device_arch() -> str:

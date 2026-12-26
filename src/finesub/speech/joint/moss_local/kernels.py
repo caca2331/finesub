@@ -1,4 +1,4 @@
-"""Fused Triton kernels for `decoder.Decoder`'s decode step.
+"""Fused Triton kernels for `cuda.Decoder`'s decode step.
 
 Why: at 24-40 k K/V positions most of a step went to the attention's weighted sum over V -- an output of 8 heads x
 2 queries x 128 reduced along a 40 k-long axis, which cuBLAS cannot spread over the card -- and about 1.7 ms of every
@@ -107,7 +107,7 @@ class DecodeAttention:
 
     def __call__(self, q: torch.Tensor, cache, i: int, pos: torch.Tensor, bucket: int,
                  scale: float) -> torch.Tensor:
-        """q: `[KVH * G, D]` bf16, contiguous; attends to layer i of `cache` (`decoder.KVCache`) at positions
+        """q: `[KVH * G, D]` bf16, contiguous; attends to layer i of `cache` (`cuda.KVCache`) at positions
         <= pos[0]."""
         k, v, ks, vs = cache.layer(i)
         chunk = -(-bucket // self.splits // BLOCK) * BLOCK

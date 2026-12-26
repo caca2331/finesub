@@ -26,7 +26,7 @@
 按需自动下载（默认只跑 `raw-srt` 或 `intermediate` 档时不会下载；**`quality` 档跑到 LLM 阶段会自动开启说话人分离并首次下载**）：
 
 - **说话人分离（`--diarize`）**：默认下载 NVIDIA Nemotron-3 + WeSpeaker（约 450 MB，可商用），详见 [说话人分离](diarization.md)。
-- **本地一体转写（`--asr moss-local`）**：下载开源 `MOSS-Transcribe-Diarize`（约 1.7 GB，Apache-2.0，需 RTX 30 系以上 8 GB 显卡），详见 [转写后端选择](asr-backends.md)。
+- **本地一体转写（`--asr moss-local`）**：下载开源 `MOSS-Transcribe-Diarize`（约 1.7 GB，Apache-2.0，需 RTX 30 系以上 8 GB 显卡，或 16 GB 内存的 Apple Silicon Mac），详见 [转写后端选择](asr-backends.md)。
 
 ## 4. 各家 LLM 纠错翻译体验
 

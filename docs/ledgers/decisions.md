@@ -220,6 +220,15 @@ Silero 只作能量 VAD 之后的辅助（energy AND silero 的后置组合，`-
 
 撤回的是「改成三角权重」这条提议，现行的权重不变。`separator/demix.py` 本来就是 Hamming 窗加 counter 归一的重叠相加，模块说明写明两样都照原样复现：简化任何一个都会移动音频而没有可测收益（600 s 的重叠相加与除法一共 0.24 s）。分离器其余被否的优化（FP8、手写 GEMM、真 batch、换 checkpoint、TensorRT、16 kHz 分离）在 [`../experiments/separator-optimization.md`](../experiments/separator-optimization.md) 的 E12、E14、E16。
 
+### Silero 停在 6.2.1，不换 6.3（2026-12-24）
+
+- **定了什么**：`silero-vad` 锁在 6.2.1（owner 2026-12-24）。6.3 是新权重、同一结构，接法不用改，两版都与模型自己的逐帧调用一致。
+- **理由**：默认的 Whisper 链路上 6.3 漏的话更多。7 份素材（日语视频 2、英语视频 1、CALLHOME 日语电话 4）先分离人声、再跑生产的 VAD，数 MAI2 转写里中点不在任何区间内的字（英语按词）：6.2.1 漏 684、6.3 漏 820，共 26247；多出来的几乎都在一份电话（70 → 195），多是「うん」一类短应答，也有正文。多收进来的无话时间 6.3 只少 4%（221 → 213 秒）。
+  不分离、直接听混音时（11 份），除下一条那份电话与一份日语视频（0.93 → 0.94）外，6.3 听到的说话时间（概率 ≥ 0.5 的占比）都持平或更少，三份电话从 0.97–0.99 降到 0.66–0.91；不看阈值的区分度（AUC）也只在这两份上更高，重调阈值换不回来。
+- **6.3 更好的一处**：另一份电话的混音上 6.2.1 卡在「没人说话」，只听到 5% 的说话时间，6.3 听到 69%。这是 6.2.1 偶发的毛病，见 [`speech-followups.md`「搁置的小项」](speech-followups.md#搁置的小项)。
+- **范围**：参考是机器转写，不是人工标注；没有接着跑识别、比成品字幕。
+- **重开条件**：Silero 出了比 6.3 更新的权重，或 6.2.1 卡住的情形在用户素材上出现。先重跑同一组对照，占优再按质量对比的规矩验成品字幕。
+
 ### 不往 CT2 加 CUDA graph capture（2026-08）
 
 CT2（CTranslate2，faster-whisper 的推理库）的 KV cache 每步增长，要先做 shape-stable 重写（上千行 C++）；而它要解决的那个瓶颈，组批（`--asr-decode-batch`）已经在解决。
@@ -274,6 +283,26 @@ P16 想在 Whisper 逐段语言判定之外加一个文本侧的语言识别，�
 - **理由**：不发就没人用，也就无从知道它坏在哪（owner 2026-09-17）。
 - **退场条件**：下一次升级上游 CTranslate2 时，HIP 变体 rebase 或编译失败、且这段时间里没有任何一条 ROCm 识别的反馈，就删掉这两个变体而不是修：`build-ct2.yml` 的 matrix 两行、`linux-rocm.sh` / `windows-rocm.sh`、`common.sh` 的 `CT2_HIP_GFX_TARGETS`、`device.py` 的同名常量、`cuda_libs._ct2_is_hip_build` 及其测试。
 - **范围**：只管识别用的 wheel。`device.py` 的厂商识别、分离器与裁判的 AMD 分支、`support_levels` 都不依赖它：A 卡上分离与第二模型照样上卡，只有识别回 CPU。
+
+### 没有能用的显卡时，人声分离与本地识别不自动改用 CPU（2026-12-23）
+
+- **定了什么**（owner 2026-12-23）：
+  - 要跑这两步、torch 又没有能用的显卡时，任务在开工前停下，说明原因并给两条路：云端转写，或写明 `--device cpu` / `--gpu-tier cpu`。Mac 同样套用（Metal 用不了或没装 MLX）。
+  - 显卡能用、只有 CTranslate2 用不了它（Intel 卡、装错 wheel）时照跑，开工前告警写明识别在 CPU 上、约为音频时长的 1–2 倍。
+  - 其余步骤照旧自动落到 CPU：Silero、唱歌检测、分句模型、声纹、强制对齐、漏字与坍缩补救、说话人分离。
+  - 以前靠自动回退在 CPU 上跑到一半的任务不特殊处理，续跑走同一道检查。
+  - A 卡、I 卡停在现状，不移植新模型。
+- **理由**：这两步在 CPU 上慢到用户多半以为卡死（分离每小时音频约 73 分钟，M5 Pro）。「1–2 倍」来自两次实测：N 卡机器的 CPU 上 11.1 分钟素材识别 725.8 s，Arc 130T 笔记本上 68 s 素材 119.8 s（素材短，偏高）。
+- **代价**：没有显卡的用户，默认命令从「很慢但能出结果」变成报错，所以报错里的命令要能直接照抄。
+- **重开条件**：这两步在 CPU 上快到不会被当成卡死。
+
+### Mac 的 GPU：慢步骤都上卡，用 MLX 手写最重的两个网络（2026-12-23／24）
+
+- **定了什么**：能用 Mac 的 GPU 加速、在 CPU 上又要跑几分钟的步骤全部上卡（owner 2026-12-23）。本地 MOSS 与人声分离用 MLX 手写，其余用 torch 的 MPS。分离按同档 N 卡的 worker 数切块、仍一次跑一块，多花 3%–8% 的分离时间（owner 2026-12-24）。
+- **理由**：MOSS 的解码每步是 28 层小算子，从 Python 逐个启动就占掉大头，MLX 整步一起提交；分离网络在 torch MPS 上每小时音频 22–32 分钟，MLX 3.7。分块相同之后，两台机器的字幕差异只剩舍入量级（[分离器优化「Mac 的 GPU」](../experiments/separator-optimization.md#mac-的-gpu2026-12-23)）。
+- **不验证的**（owner 2026-12-24）：分离出的人声不找人听；M3 / M4 Pro 的速度、16 与 18 GB 内存的 Mac。读数都来自一台 48 GB 的 M5 Pro。
+- **代价**：换 MOSS 版本时 CUDA、CUDA 整块、MLX 三处前向要一起改；换分离的检查点要连 MLX 那份一起改。Mac 上的问题要有 Mac 才能复现，CI 的 macOS runner 没有 Metal，只测接线。
+- **重开条件**：CTranslate2 的实验性 Apple GPU 后端能带上我们的补丁，就可以取代 MLX Whisper，见 [`speech-followups.md`](speech-followups.md)。
 
 ### whisper-ja 与 `large-v3` 不再专门照顾（2026-12-13）
 
@@ -334,7 +363,7 @@ P16 想在 Whisper 逐段语言判定之外加一个文本侧的语言识别，�
 - **定了什么**：不拆（owner 2026-11-29），只把 Nemotron 概率重采样到 20 ms 网格的 `resample` 从 `marks.py` 挪进 `nemotron3_backend.py`，声学侧从此不再 import 字幕侧（`test_import_boundaries.py` 钉着）。
 - **理由**：
   - 稀缺性不够：Nemotron-3 已由 transformers 5.18.0 原生支持，「不装 NeMo」不再独有；DiariZen 的权重非商用；Sortformer 已有 ONNX 与 MLX 的跑法。剩下独有的是 Nemotron-3 + vbx 的长录音身份配方，而它的泛化没验收、远场会议检出是短板（[`../diarization-findings.md`](../diarization-findings.md)「2.6 默认：Nemotron-3 + vbx」）。
-  - 当成通用库还要先过几道与 finesub 无关的门槛：代码是 GPL-3.0；声纹前端依赖 torchaudio（把使用者钉在 torch 2.11）；声纹是按设备 trace 的 TorchScript；`ts_runtime` 改进程级开关、线程不安全；AHC 的主存随声纹数二次增长；后端注册与拼装都在 `stage.py`，没有对外门面。
+  - 当成通用库还要先过几道与 finesub 无关的门槛：代码是 GPL-3.0；声纹前端依赖 torchaudio（停在 2.11.0，不再更新）；声纹是按设备 trace 的 TorchScript；`ts_runtime` 改进程级开关、线程不安全；AHC 的主存随声纹数二次增长；后端注册与拼装都在 `stage.py`，没有对外门面。
 - **重开条件**：有外部用户要单独调用它，或 vbx 配方在没用过的素材（含远场会议）上验收过。重开时先定代码许可（到时先核对各提交的权利来源），再解 torchaudio 与设备绑定的声纹两道门槛。
 
 ### 只出 `-raw.srt` 的运行不默认开声学说话人分离（暂缓，2026-10-15）

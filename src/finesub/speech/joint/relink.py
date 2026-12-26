@@ -22,6 +22,7 @@ Transcribe 1 merges its windows' labels from its own cosine (`gemini_transcribe.
 from __future__ import annotations
 
 import re
+import sys
 import threading
 from typing import TYPE_CHECKING, Callable, Mapping, Sequence
 
@@ -103,7 +104,7 @@ class Voiceprints:
 
 
 def _wespeaker(device: str) -> Embed:
-    """On CUDA, as the default diarization embeds: TorchScript fusion and TF32 off (`ts_runtime`)."""
+    """On a GPU, as the default diarization embeds: TorchScript fusion and TF32 off (`ts_runtime`)."""
     import contextlib
 
     import numpy as np
@@ -112,9 +113,8 @@ def _wespeaker(device: str) -> Embed:
     from ..diarization.backend import artifact_candidates
     from ..diarization.vbx_cluster import load_plda
     from ..diarization.speaker_fbank import compute_fbank
-    from ..diarization.ts_runtime import jit_fusion_disabled, tf32_disabled
+    from ..diarization.ts_runtime import fbank_device, jit_fusion_disabled, load_on, tf32_disabled
     from ..diarization.nemotron3_backend import HOSTED_EMBEDDING, PLDA_FILES, embedding_file
-    from ..runtime.native_paths import load_torchscript
 
     name = embedding_file(device)
     files = (name, *PLDA_FILES)
@@ -125,14 +125,14 @@ def _wespeaker(device: str) -> Embed:
         directory = hf_weights.prepare_directory(HOSTED_EMBEDDING)
         if directory is None:
             raise RuntimeError("could not fetch the speaker embedding model")
-    model = load_torchscript(directory / name, map_location=device).eval()
+    model, front = load_on(directory / name, device), fbank_device(device)
     xvec_tf, plda_tf, _ = load_plda(directory / "plda")
     cuda = device.startswith("cuda")
 
     def embed(piece: np.ndarray, mask: np.ndarray) -> np.ndarray:
         with (torch.inference_mode(), jit_fusion_disabled() if cuda else contextlib.nullcontext(),
               tf32_disabled() if cuda else contextlib.nullcontext()):
-            fbank = compute_fbank(torch.from_numpy(piece).to(device).reshape(1, 1, -1))
+            fbank = compute_fbank(torch.from_numpy(piece).to(front).reshape(1, 1, -1)).to(device)
             raw = model(fbank, torch.from_numpy(mask).to(device).reshape(1, -1)).cpu().numpy().astype(np.float64)
         x = plda_tf(xvec_tf(raw), lda_dim=PLDA_DIM)[0]
         return x / np.linalg.norm(x)
@@ -143,8 +143,8 @@ def _wespeaker(device: str) -> Embed:
 #: The process's one copy: batch items on the network lane share it.
 VOICEPRINTS = Voiceprints()
 #: Local MOSS's: it embeds holding the GPU lock, between passes, while the card is otherwise idle (a cloud backend
-#: runs beside other GPU work, so it stays on the CPU).
-VOICEPRINTS_CUDA = Voiceprints("cuda")
+#: runs beside other GPU work, so it stays on the CPU). On a Mac its GPU's.
+VOICEPRINTS_CUDA = Voiceprints("mps" if sys.platform == "darwin" else "cuda")
 
 
 class Prints:

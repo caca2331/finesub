@@ -1,7 +1,7 @@
 """The one place an LLM-layer HTTP client is built.
 
 Everything this package talks to over the network -- Gemini REST, the
-OpenAI-compat / Anthropic transports, Exa / Gemma4 / Tavily, and the free
+OpenAI-compat / Anthropic transports, the search providers, and the free
 `countTokens` endpoint -- goes out through :func:`llm_http_client`, which takes
 its route from `finesub.api_http` (the `[api] proxy` setting, shared with the
 cloud ASR backends).

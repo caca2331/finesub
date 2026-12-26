@@ -37,15 +37,14 @@ from ....reporting import (
     terminal_reporter,
 )
 from ...runtime.device import (
-    cpu_by_design,
-    cuda_unusable_reason,
     cuda_usable,
     device_type,
     empty_device_cache,
     is_gpu_device,
+    mps_usable,
     is_rocm,
+    stop_slow_steps_without_a_card,
     synchronize,
-    xpu_unusable_reason,
     xpu_usable,
 )
 from ...runtime.gpu_stage_gate import GPU_STAGE_GATE, GpuStageLease
@@ -260,6 +259,8 @@ def _accel_paths() -> Any:
 
 
 _EAGER_ACCEL = accel.AccelerationResult(requested="eager", effective="eager")
+#: A Mac's one tier: the network rewritten in MLX (`metal.py`), no torch compile beside it.
+_MLX_ACCEL = accel.AccelerationResult(requested="mlx", effective="mlx")
 
 
 def _record_applied_accel(metadata_sink: Any, lease: "_SharedSeparatorLease") -> None:
@@ -408,7 +409,8 @@ def _build_separator(
         # inventory are not.
         log_level=logging.WARNING if libraries_quieted() else logging.INFO,
     )
-    if not is_gpu_device(device):
+    on_mac = device_type(device) == "mps"
+    if on_mac or not is_gpu_device(device):
         # audio-separator picks its device inside __init__ off a bare
         # torch.cuda.is_available(), which is True for a card whose kernels this
         # torch build does not ship -- it would then load the weights onto a GPU
@@ -421,6 +423,10 @@ def _build_separator(
         # caller folds the tier's POLICY (`ResourceProfile.gpu`) into the
         # capability, so `--gpu-tier cpu` actually reaches the weights. Asking
         # the capability here would make that tier a label with no effect.
+        #
+        # A Mac's GPU starts here too: left alone the library would put the
+        # torch network on MPS (32 min per hour of audio against MLX's 4), and
+        # its weights are only read off this one into MLX's below.
         if hasattr(separator, "torch_device_cpu"):
             separator.torch_device = separator.torch_device_cpu
             separator.onnx_execution_provider = ["CPUExecutionProvider"]
@@ -478,9 +484,17 @@ def _build_separator(
     # `_acquire_separator`. The two pinned branches above do turn it off, because
     # fp32 is what a CPU/XPU run promises. See the XPU note there for why the
     # Intel path keeps fp32 for now.
-    # Before the first forward, whatever tier runs later: upstream's attention
-    # sets process-wide SDPA flags from the worker threads.
-    accel.install_axis_attention(separator.model_instance.model_run)
+    if on_mac:
+        from . import metal  # MLX exists only there
+
+        network = separator.model_instance.model_run
+        separator.model_instance.model_run = metal.Network(network)
+        _release_network(network)
+        separator.torch_device = torch.device("mps")  # what `_pinned_separator_device` reads back
+    else:
+        # Before the first forward, whatever tier runs later: upstream's attention
+        # sets process-wide SDPA flags from the worker threads.
+        accel.install_axis_attention(separator.model_instance.model_run)
     if hasattr(separator, "mdx_batch_size"):
         separator.mdx_batch_size = batch_size
     elif hasattr(separator, "mdxc_batch_size"):
@@ -513,8 +527,9 @@ def _warm_up_shared_roformer(model_instance: Any, *, use_amp: bool) -> None:
 
     model = model_instance.model_run
     device = next(model.parameters()).device
-    # Both accelerated families warm the same way; the CPU path has no caches to
-    # initialize and is never handed here anyway.
+    # Both torch families warm the same way; the CPU path has no caches to
+    # initialize and is never handed here anyway. The MLX network's face is on
+    # the CPU, and its first block compiles it in a fraction of a second.
     if device.type not in ("cuda", "xpu"):
         return
 
@@ -617,23 +632,30 @@ def _evict_separator_weights(master: Any | None) -> None:
     model_instance = getattr(master, "model_instance", None)
     for attribute in ("model_run", "model"):
         module = getattr(model_instance, attribute, None)
-        if module is None or not hasattr(module, "parameters"):
-            continue
-        try:
-            with torch.no_grad():
-                empty = torch.empty(0)
-                for parameter in module.parameters(recurse=True):
-                    parameter.data = empty
-                    parameter.grad = None
-                for name, buffer in list(module.named_buffers(recurse=True)):
-                    owner = module
-                    *path, leaf = name.split(".")
-                    for step in path:
-                        owner = getattr(owner, step)
-                    if buffer is not None:
-                        setattr(owner, leaf, empty)
-        except Exception:  # noqa: BLE001 - teardown never fails the stage
-            pass
+        if module is not None and hasattr(module, "parameters"):
+            _release_network(module)
+
+
+def _release_network(module: Any) -> None:
+    """Empty one network's storages (`_evict_separator_weights` says why). Never raises."""
+
+    try:
+        if hasattr(module, "release"):  # `metal.Network`: MLX's arrays, not parameters
+            module.release()
+        with torch.no_grad():
+            empty = torch.empty(0)
+            for parameter in module.parameters(recurse=True):
+                parameter.data = empty
+                parameter.grad = None
+            for name, buffer in list(module.named_buffers(recurse=True)):
+                owner = module
+                *path, leaf = name.split(".")
+                for step in path:
+                    owner = getattr(owner, step)
+                if buffer is not None:
+                    setattr(owner, leaf, empty)
+    except Exception:  # noqa: BLE001 - teardown never fails the stage
+        pass
 
 
 class _SharedSeparatorPool:
@@ -683,12 +705,15 @@ class _SharedSeparatorPool:
                     # compiled modules go on once, here, and every clone gets
                     # them. Warm-up first: it initialises the rotary cache the
                     # packages expect to be populated.
-                    paths = _accel_paths()
-                    applied = accel.apply_acceleration(
-                        self._master.model_instance,
-                        accel_backend,
-                        paths,
-                    )
+                    if accel_backend == "mlx":  # the network is already MLX's, compiled as a whole
+                        paths, applied = None, _MLX_ACCEL
+                    else:
+                        paths = _accel_paths()
+                        applied = accel.apply_acceleration(
+                            self._master.model_instance,
+                            accel_backend,
+                            paths,
+                        )
                     if applied.effective == "jit":
                         # torch.compile is lazy: the compile itself, and so
                         # the failure seen in the field (a Triton kernel whose
@@ -1243,86 +1268,40 @@ def _settle_separation_device(
             # Silent, as `resolve_device` is: "cuda" is the default-accelerator
             # token, and this machine's default is Intel.
             family = "xpu"
+        elif mps_usable():
+            family = "mps"
     elif requested_family == "xpu":
         if xpu_usable():
             family = "xpu"
-    use_gpu = bool(family) and bool(resource_profile.gpu)
-    if not use_gpu:
-        # A FALLBACK only: an explicit `--device cpu` and a `cpu` tier are
-        # choices, and warning "the GPU is unavailable" about a choice would
-        # send the user to check a driver that is fine.
-        if requested_family in ("cuda", "xpu") and resource_profile.gpu and not (
-            requested_family == "cuda" and cpu_by_design()
-        ):
-            _warn_separation_falls_back(device)
+    if not family or not resource_profile.gpu:
+        # A choice (`--device cpu`, the `cpu` tier): `slow_steps_refusal`
+        # stopped everything else before this.
         return None, "cpu"
     # The placement is the family that answered yes, not `gpu_device()`: on a
     # machine with both kinds usable, `--device xpu` must not be recorded as a
     # CUDA run. The announcement waits until the wrapper is built
-    # (`_record_separation_placement`), because a failed pin can still leave
+    # (`_check_separation_placement`), because a failed pin can still leave
     # the weights on the CPU.
     return family, family
 
 
-def _warn_separation_falls_back(device: str | None) -> None:
-    """Say why a requested/default GPU did not happen, naming the family asked for.
-
-    An Intel-only machine answering a `--device cuda` request is not a missing
-    driver, and a missing Intel GPU is not one either. Asked on the fallback
-    branch only, so `gpu_device()` stays the single seam for *whether* a GPU is
-    in play -- a second branching predicate is what let a monkeypatched test
-    pass on a GPU box and fail on CI.
-    """
-
-    family = device_type(device)
-    if family == "xpu":
-        # "XPU" is the API's name for the family, not the user's: this machine's
-        # card is an Intel GPU and that is what the message has to say, or the
-        # search it sends them on finds nothing.
-        subject = "the Intel GPU was requested for vocal separation"
-        reason = xpu_unusable_reason()
-    else:
-        subject = "CUDA is the default vocal separation device"
-        reason = cuda_unusable_reason()
-    current_reporter().warning(
-        "cpu-fallback",
-        f"{subject} but {reason or 'it is unavailable'}; falling back to CPU.",
-        impact="速度会显著下降",
-    )
-
-
-def _record_separation_placement(
-    planned: str,
-    lease: _SharedSeparatorLease,
-    *,
-    metadata_sink: dict[str, Any] | None,
-    use_amp: bool,
-) -> str:
-    """Announce where the separator really landed, and correct the records.
+def _check_separation_placement(planned: str, lease: _SharedSeparatorLease) -> None:
+    """Stop if the separator did not land where it was planned; announce the card it is on.
 
     The XPU pin steers a third party's internals; a version bump that renames
-    them leaves the wrapper on the CPU. Recording the plan there would make the
-    artefact, the support-level notice and the worker count all lie about a run
-    that never touched the card, so the wrapper is read back and its answer is
-    used everywhere after. Returns the token every later helper must be handed.
+    them leaves the wrapper on the CPU, so it is read back. Going on there would
+    be the slow run nobody asked for, recorded as one on the card.
     """
 
-    actual = lease.placement
-    if actual != planned:
+    if lease.placement != planned:
         family = "the Intel GPU" if device_type(planned) == "xpu" else "the GPU"
-        current_reporter().warning(
-            "cpu-fallback",
-            f"vocal separation could not be steered to {family}; "
-            "running on the CPU.",
-            impact="速度会显著下降",
+        raise RuntimeError(
+            f"vocal separation could not be steered to {family}, and it does not go on on the CPU by itself; "
+            "add --device cpu (or --gpu-tier cpu) to run it there, about 10 times slower, or transcribe in the cloud "
+            "(docs/manual/guide/asr-backends.md)"
         )
-    if actual != "cpu":
-        note_accelerated_stage("vocal separation", actual)
-    amp_enabled = bool(use_amp and actual == "cuda")
-    if metadata_sink is not None:
-        metadata_sink["device"] = actual
-        metadata_sink["amp"] = amp_enabled
-    return actual
+    if planned != "cpu":
+        note_accelerated_stage("vocal separation", planned)
 
 
 def run_vocal_separation(
@@ -1346,6 +1325,7 @@ def run_vocal_separation(
     metadata_sink: dict[str, Any] | None = None,
     run_metadata_path: str | Path | None = None,
 ) -> Path:
+    stop_slow_steps_without_a_card(gpu_tier, device)
     sample_rate = resolve_separator_sample_rate(separator_sample_rate)
     resource_profile = get_resource_profile(gpu_tier, device=device)
     selected_batch_size = (
@@ -1430,7 +1410,7 @@ def run_vocal_separation(
         if src_sr <= 0 or total_frames <= 0:
             raise SystemExit(f"Unable to read audio info for {input_path}")
         duration_sec = total_frames / float(src_sr)
-        accel_backend = _select_accel_backend(duration_sec)
+        accel_backend = "mlx" if placement == "mps" else _select_accel_backend(duration_sec)
         gpu_stage_lease = GPU_STAGE_GATE.acquire(
             "separator",
             enabled=device_for_usage is not None,
@@ -1468,12 +1448,7 @@ def run_vocal_separation(
                     sample_rate=sample_rate,
                 )
                 separator = separator_lease.separator
-                placement = _record_separation_placement(
-                    placement,
-                    separator_lease,
-                    metadata_sink=metadata_sink,
-                    use_amp=use_amp,
-                )
+                _check_separation_placement(placement, separator_lease)
                 _record_applied_accel(metadata_sink, separator_lease)
 
                 waveform, read_sr = load_audio_slice(str(input_path), 0, total_frames)
@@ -1530,26 +1505,18 @@ def run_vocal_separation(
                 sample_rate=sample_rate,
             )
             separator = separator_lease.separator
-            # Blocks are planned *after* the build, not before: the wrapper can
-            # come back on the CPU (failed XPU pin), and that changes the worker
-            # count the plan is asked for.
-            placement = _record_separation_placement(
-                placement,
-                separator_lease,
-                metadata_sink=metadata_sink,
-                use_amp=use_amp,
-            )
-            if placement == "cpu":
-                # A second worker would build a second CPU model: no speed, twice
-                # the resident weights.
-                separator_instances = 1
+            _check_separation_placement(placement, separator_lease)
             blocks = plan_separation_blocks(
                 total_frames,
                 src_sr,
-                workers=separator_instances,
+                workers=1 if placement == "cpu" else separator_instances,
                 max_core_seconds=block_seconds,
                 pad_samples=pad_samples,
             )
+            if placement in ("cpu", "mps"):
+                # No speed in a second worker: a second model on the CPU, one forward at a time in
+                # MLX. A Mac's blocks stay those of its tier's workers, so its vocal is a card's.
+                separator_instances = 1
             _record_applied_accel(metadata_sink, separator_lease)
 
             if separator_instances > 1 and len(blocks) > 1:
@@ -1708,9 +1675,8 @@ def main() -> int:
     args = parse_args()
     reporter = terminal_reporter()
     try:
-        # Without a bound renderer this command's own CPU-fallback warning
-        # reaches a reporter that shows nothing -- and a run silently on CPU
-        # is the thing that warning exists to prevent.
+        # Without a bound renderer this command's own warnings reach a
+        # reporter that shows nothing.
         options = {
             "output_path": args.output,
             "block_seconds": args.block_seconds,

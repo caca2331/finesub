@@ -35,7 +35,7 @@ from ..runtime.resources import (
 from ..runtime.cuda_libs import missing_asr_backend_message
 from ..runtime.resource_usage import start_stage_memory_sampling
 from ..runtime.gpu_stage_gate import GPU_STAGE_GATE, GpuStageLease
-from ..runtime.device import is_gpu_device, resolve_asr_device
+from ..runtime.device import is_gpu_device, resolve_asr_device, stop_slow_steps_without_a_card
 from ..runtime.support_levels import note_accelerated_stage
 from ..runtime import hf_weights, phase_timing
 from ..runtime import stall_watchdog
@@ -467,8 +467,16 @@ def tail_verify_device(device: str) -> str:
     「待标定」: CPU-float32 against GPU-bf16 on the same material, scoring
     decision agreement and the resulting subtitle diff -- not another appeal
     to the CPU-only measurement.
+
+    On a Mac Whisper runs on MLX (``"mlx"``) and the referee goes to the GPU
+    beside it: it is float32 there as on the CPU (`bf16_supported`), so the
+    objection above does not arise.
     """
 
+    if device == "mlx":
+        from ..runtime.device import gpu_device
+
+        return gpu_device() or "cpu"
     return device if str(device).strip().lower().startswith("cuda") else "cpu"
 
 
@@ -1121,6 +1129,10 @@ def referee_warm_device(
 
     if qwen_verify == "off":
         return None
+    if device == "mlx":
+        # Measured on an M5 Pro: the stage takes the same 32 s either way (the
+        # load slows the decode beside it), and holds 1.5 GiB more at its peak.
+        return None
     from . import lang_redecode
 
     def veto(free: float, needed: float) -> None:
@@ -1321,12 +1333,12 @@ def run_vad_asr(
     # Before anything else: an out-of-range knob must not surface after the
     # GPU work is already done.
     split_params = resolve_split_params(split_length_scale)
+    stop_slow_steps_without_a_card(gpu_tier, device)
     from . import asr_backend
     backend = asr_backend.resolve_backend(device, gpu_tier=gpu_tier)
     effective_model = asr_backend.resolve_model_name(model_name, backend)
-    # One tier resolution for the whole stage: it is what `--device` reaches
-    # (a CPU run must not be told its card is idle), and two resolutions can
-    # answer differently mid-run.
+    # One tier resolution for the whole stage: it is what `--device` reaches (a CPU
+    # run must not be told its card is idle), and two could answer differently.
     resource_profile = get_resource_profile(gpu_tier, device=device)
     decode_batch = resolve_asr_decode_batch(
         asr_decode_batch, profile=resource_profile
@@ -1502,7 +1514,7 @@ def run_vad_asr(
 
         gpu_stage_lease = GPU_STAGE_GATE.acquire(
             "wt",
-            enabled=str(device).strip().lower().startswith("cuda"),
+            enabled=device == "mlx" or str(device).strip().lower().startswith("cuda"),
         )
 
         # Stream the alignment audio from disk in blocks instead of holding the

@@ -1,24 +1,28 @@
-"""Local web search + extract agent: Exa primary, then Gemma4, then Tavily.
+"""Local web search + extract agent: Exa first, then the providers of `SEARCH_PROVIDER_ORDER`.
 
 Gemini 3 free-tier google_search grounding is unavailable, so correction and
 research calls do not enable native search directly. The harness runs retrieval
 locally and injects rendered results into prompts. Two kinds of retrieval are
 supported:
 
-* **search** — keyword/neural web search (Exa → Gemma4 → Tavily).
-* **extract** — deep single-URL page-content extraction (Exa → Gemma4 → Tavily).
+* **search** — keyword/neural web search (Exa → Parallel → Nimble → Tavily → Gemma4).
+* **extract** — deep single-URL page-content extraction (Exa → Tavily → Gemma4).
 
-Neither has a keyless local fallback: once every configured pool fails, the
-request returns an error result rather than a degraded one. A scraped-HTML
+Neither has a local fallback: once every provider fails, the request returns
+an error result rather than a degraded one, and it says whether a provider answered
+that it has nothing or none could be asked (`QuerySearchResult.unserved`): where a
+preparation task or a window has such a query, the run stops unless
+it accepts that (`settle_searches`). A scraped-HTML
 fallback used to sit at the end of the search chain and was removed in 0.5.0 --
 it answered a provider outage with silently empty results, which reads exactly
 like "the web has nothing on this" and is the one answer retrieval must never
 invent.
 
-Each API provider (Exa keys in ``EXA_KEYS``, Gemma4 keys in ``GEMINI_FREE``,
-Tavily keys in ``TAVILY_KEYS``) is driven through a persistent bounded key pool;
-keys that hit auth/quota errors are locked for a cooldown. A provider with no
-configured keys is skipped silently. Both searches and extracts accept an
+Exa, Parallel, Nimble and Tavily answer without a key too, up to a free allowance.
+That door is asked first and the user's keys (``EXA_KEYS``,
+``PARALLEL_KEYS``, ``NIMBLE_KEYS``, ``TAVILY_KEYS``) after it, so keys last; then
+the next provider. Gemma4 needs a ``GEMINI_FREE`` key. A key, or a keyless door,
+that is refused is left alone for a while (`ApiKeyPool`). Both searches and extracts accept an
 optional one-sentence *guided query* that biases what the provider
 highlights/extracts from a page without changing the search keywords (Exa
 ``highlights.query`` / Gemma4 prompt goals / Tavily extract ``query``).
@@ -34,12 +38,12 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Callable, List, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Collection, List, Mapping, Optional, Sequence
 from urllib.parse import unquote, urljoin, urlsplit
+import uuid
 
 import httpx
 
-from finesub import settings
 from finesub.api_http import (
     HOST_BREAKER,
     Gate,
@@ -54,35 +58,28 @@ from finesub import key_freeze
 from finesub import state as state_store
 from finesub.reporting import current_reporter, redact_credentials
 from finesub.paths import resolve_state_file
-from .http import (
-    HedgedRequest,
-    StreamCancelled,
-    StreamInterrupted,
-    StreamProgress,
-    hedge_on_silence,
-    keep_partial_text,
-    llm_http_client,
-    stream_within_deadline,
-)
+from .http import llm_http_client
 from finesub import api_keys
 from .output_tags import GUIDED_QUERY_SEPARATOR, neutralize_closing_tags
-from .streaming import GeminiAssembler
 
 if TYPE_CHECKING:
     from .injection_budget import RenderedBlock
 
 
+#: How long a refused key is left alone. Every refusal is worth asking about again before long -- credits are topped up
+#: or reset on the 1st, a daily limit passes -- and asking costs one quick request, where a day's freeze cost the best
+#: provider for the rest of the day.
+DEFAULT_KEY_LOCK_SECONDS = 60 * 60
+
 TAVILY_KEYS_ENV = "TAVILY_KEYS"
 TAVILY_SEARCH_URL = "https://api.tavily.com/search"
 TAVILY_EXTRACT_URL = "https://api.tavily.com/extract"
 DEFAULT_TAVILY_POOL_SIZE = 3
-DEFAULT_TAVILY_LOCK_SECONDS = 24 * 60 * 60
 
 EXA_KEYS_ENV = "EXA_KEYS"
 EXA_SEARCH_URL = "https://api.exa.ai/search"
 EXA_CONTENTS_URL = "https://api.exa.ai/contents"
 DEFAULT_EXA_POOL_SIZE = 3
-DEFAULT_EXA_LOCK_SECONDS = 24 * 60 * 60
 # Exa deep-search content freshness / chunk knobs (per the Exa contents API).
 EXA_MAX_AGE_HOURS = 168
 TAVILY_EXTRACT_CHUNKS_PER_SOURCE = 5
@@ -98,23 +95,50 @@ _ERROR_TEXT_MAX_TOKENS = 200
 
 EXA_PROVIDER = "exa"
 TAVILY_PROVIDER = "tavily"
+PARALLEL_PROVIDER = "parallel"
+NIMBLE_PROVIDER = "nimble"
+PARALLEL_KEYS_ENV = "PARALLEL_KEYS"
+NIMBLE_KEYS_ENV = "NIMBLE_KEYS"
+# The keyless doors (tried 2026-12-25). Exa and Parallel offer theirs over MCP only, one `tools/call` a request; Nimble's
+# and Tavily's are their ordinary endpoints. Exa's plain `web_search_exa` answers in prose, the advanced tool in the
+# REST API's JSON, and takes the same highlight goal.
+EXA_MCP_URL = "https://mcp.exa.ai/mcp?tools=web_search_advanced_exa,web_fetch_exa"
+PARALLEL_MCP_URL = "https://mcp.parallel.ai/mcp"
+PARALLEL_SEARCH_URL = "https://api.parallel.ai/v1/search"
+NIMBLE_SEARCH_URL = "https://api.nimbleway.com/v2/search"
+_TAVILY_KEYLESS_HEADERS = {"X-Tavily-Access-Mode": "keyless"}
+#: Stands where a key would, so a keyless door gets the same freeze row and log line as a key.
+KEYLESS_ENTRY_ID = "keyless"
+#: A refusal without a key that says to come back within this many seconds is waited out: Exa answers several requests
+#: at once with "Retry-After: 1".
+KEYLESS_WAIT_SECONDS = 5.0
+KEYLESS_WAITS = 2
+#: Still refused after those waits: the shortest rest, so an allowance used up for longer than its `Retry-After` says
+#: does not cost every query the waits again.
+KEYLESS_REST_SECONDS = 60.0
+#: A keyless door answers in a few seconds or not at all, and its provider's keys come after it: not the 60 s a deep
+#: search may take, and no second try after a timeout.
+KEYLESS_TIMEOUT_SECONDS = 20.0
+#: Characters of a page asked of Exa without a key; what reaches the prompt is cut to `EXTRACT_CONTENT_MAX_TOKENS`.
+EXA_FETCH_MAX_CHARACTERS = 10_000
 GEMMA4_PROVIDER = "gemma4"
-GEMMA4_MODEL = "gemini/gemma-4-31b-it"
-GEMMA4_REST_MODEL = "gemma-4-31b-it"
+GEMMA4_MODEL = "gemini/gemma-4-26b-a4b-it"
 GEMMA4_GENERATE_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models/"
-    f"{GEMMA4_REST_MODEL}:streamGenerateContent?alt=sse"
+    f"{GEMMA4_MODEL.removeprefix('gemini/')}:generateContent"
 )
 DEFAULT_GEMMA4_POOL_SIZE = 2
-DEFAULT_GEMMA4_LOCK_SECONDS = 24 * 60 * 60
-DEFAULT_GEMMA4_TIMEOUT_SECONDS = 600.0
-GEMMA4_MAX_OUTPUT_TOKENS = 32_768
-GEMMA4_THINKING_PREFIX = "<|think|>"
-GEMMA4_SEARCH_BATCH_QUERY_LIMIT = 8
+#: An answer is at most eight lines; the room above that is for a query whose sources say a lot.
+GEMMA4_MAX_OUTPUT_TOKENS = 4096
+#: One request; the answers seen took 3-13 s (2026-12-25).
+GEMMA4_TIMEOUT_SECONDS = 20.0
+#: No retry starts later than this after a query's first request, and sooner once Gemma4 has failed the query before.
+#: In Google's overloaded hours most requests get a 503, and an agent's tool call (agy: three minutes for all its
+#: queries, asked one by one) must not wait out the whole backoff ladder for each.
+GEMMA4_RETRY_SECONDS = 35.0
+GEMMA4_FAILING_RETRY_SECONDS = 15.0
 
-#: HTTP timeout for the keyed search/extract providers (Exa, Tavily). Gemma4
-#: has its own above -- it is a generation call and an order of magnitude
-#: slower.
+#: HTTP timeout for the keyed search/extract providers.
 #:
 #: Was 30s, which sat inside the providers' own spread rather than outside it:
 #: measured 2026-09-16 over one research-heavy task, six of fifteen Exa queries
@@ -135,28 +159,23 @@ SEARCH_CONNECT_TIMEOUT_SECONDS = 10.0
 #: How often one request that timed out is sent again on the same key. Once:
 #: in the 2026-09-16 measurement above every timeout recovered on its first
 #: retry, and a provider that times out twice is more likely hanging than slow
-#: -- each further retry would cost a whole timeout (60s here, 600s for
-#: Gemma4) before the next provider is tried.
+#: -- each further retry would cost a whole timeout (60s for
+#: most) before the next provider is tried.
 TIMEOUT_RETRIES = 1
 
 # Provider order lives in one place so fallback-position experiments are a
 # constant edit instead of a search/extract control-flow rewrite.
-#: The host each provider's requests go to, which is what reachability is kept by.
-_PROVIDER_HOSTS = {
-    EXA_PROVIDER: urlsplit(EXA_SEARCH_URL).hostname,
-    TAVILY_PROVIDER: urlsplit(TAVILY_SEARCH_URL).hostname,
-    GEMMA4_PROVIDER: urlsplit(GEMMA4_GENERATE_URL).hostname,
-}
-
 SEARCH_PROVIDER_ORDER = (
     EXA_PROVIDER,
-    GEMMA4_PROVIDER,
+    PARALLEL_PROVIDER,
+    NIMBLE_PROVIDER,
     TAVILY_PROVIDER,
+    GEMMA4_PROVIDER,
 )
 EXTRACT_PROVIDER_ORDER = (
     EXA_PROVIDER,
-    GEMMA4_PROVIDER,
     TAVILY_PROVIDER,
+    GEMMA4_PROVIDER,
 )
 
 _URL_PATTERN = re.compile(r"""https?://[^\s<>"'\)\]\}，。；]+""", re.IGNORECASE)
@@ -203,12 +222,15 @@ def request_label(text: str, guided: str = "") -> str:
     return f"{text}{GUIDED_QUERY_SEPARATOR}{guided}" if guided else text
 
 
-# Tavily statuses that mean "this key is unusable" (bad key, plan/quota limits).
+# Statuses that are about the key rather than the request; what each one leads to is `_KeyUnusableError`'s.
+# Tavily: bad key, plan/quota limits.
 _TAVILY_KEY_ERROR_STATUSES = {401, 403, 429, 432, 433}
-# Exa statuses that mean "this key is unusable" (auth, payment, rate/quota).
+# Exa: auth, payment, rate/quota.
 _EXA_KEY_ERROR_STATUSES = {401, 402, 403, 429}
-# Gemini auth / quota statuses that make a free-tier key unusable for retrieval.
+# Gemini: auth, quota.
 _GEMMA4_KEY_ERROR_STATUSES = {401, 403, 429}
+# Parallel, Nimble, and every keyless door: auth, payment, rate/allowance.
+_DEFAULT_KEY_ERROR_STATUSES = {401, 402, 403, 429}
 
 
 def _default_state_path() -> Path:
@@ -224,6 +246,10 @@ def _key_id_for_secret(secret: str) -> str:
 class SearchApiKey:
     key_id: str
     key: str
+
+
+#: The `SearchFallbackEvent.reason` of a provider that answered the query with an empty list.
+NO_RESULTS = "no_results"
 
 
 @dataclass(frozen=True)
@@ -265,6 +291,12 @@ class QuerySearchResult:
     @property
     def ok(self) -> bool:
         return not self.error and (bool(self.items) or bool(self.answer))
+
+    @property
+    def unserved(self) -> str:
+        """Why no provider could be asked; "" for a query one of them answered, if only with nothing."""
+
+        return "" if any(event.reason == NO_RESULTS for event in self.fallbacks) else self.error
 
     @property
     def request_label(self) -> str:
@@ -326,6 +358,8 @@ def load_search_api_key_entries(env_name: str) -> List[SearchApiKey]:
 
     pool_by_env = {
         EXA_KEYS_ENV: api_keys.EXA_POOL,
+        PARALLEL_KEYS_ENV: api_keys.PARALLEL_POOL,
+        NIMBLE_KEYS_ENV: api_keys.NIMBLE_POOL,
         TAVILY_KEYS_ENV: api_keys.TAVILY_POOL,
         "GEMINI_FREE": api_keys.GEMINI_FREE_POOL,
     }
@@ -348,7 +382,7 @@ FREEZE_FAMILY = "search"
 class ApiKeyPool:
     """Persistent key pool that prefers the most recently successful key.
 
-    A key refused after its retries is frozen for `lock_seconds` in `key_freeze` (row
+    A key refused after its retries is frozen in `key_freeze`, for `lock_seconds` unless the provider named a time (row
     `search/<provider>/<key id>`), read on every choice, so `finesub quota thaw` in another
     process puts it back at the next choice.
     """
@@ -359,7 +393,7 @@ class ApiKeyPool:
         entries: Sequence[SearchApiKey],
         *,
         state_path: str | Path | None = None,
-        lock_seconds: float = DEFAULT_TAVILY_LOCK_SECONDS,
+        lock_seconds: float = DEFAULT_KEY_LOCK_SECONDS,
         now_func: Callable[[], float] = time.time,
     ) -> None:
         self.provider = provider
@@ -405,11 +439,13 @@ class ApiKeyPool:
         if self._is_locked(entry.key_id, self.now_func()):
             key_freeze.thaw([self._freeze_row(entry.key_id)], state_path=self.state_path)
 
-    def lock(self, entry: SearchApiKey, reason: str) -> None:
+    def lock(self, entry: SearchApiKey, reason: str, *, seconds: float | None = None) -> None:
+        """Leave `entry` alone for `seconds`: what the provider asked for, else the pool's `lock_seconds`."""
+
         now = datetime.fromtimestamp(self.now_func(), timezone.utc)
         key_freeze.freeze(
             self._freeze_row(entry.key_id),
-            now + timedelta(seconds=self.lock_seconds),
+            now + timedelta(seconds=self.lock_seconds if seconds is None else seconds),
             " ".join(reason.split())[:160],
             now=now,
             state_path=self.state_path,
@@ -457,56 +493,30 @@ def _select_pool(
     return list(entries[: max(0, int(pool_size))])
 
 
-def _with_fallbacks(
-    result: QuerySearchResult,
-    fallbacks: Sequence[SearchFallbackEvent],
-) -> QuerySearchResult:
-    if not fallbacks:
-        return result
-    return QuerySearchResult(
-        query=result.query,
-        provider=result.provider,
-        items=result.items,
-        answer=result.answer,
-        error=result.error,
-        fallbacks=tuple(fallbacks),
-        metadata=result.metadata,
-    )
-
-
-def _extract_with_fallbacks(
-    result: QueryExtractResult,
-    fallbacks: Sequence[SearchFallbackEvent],
-) -> QueryExtractResult:
-    if not fallbacks:
-        return result
-    return QueryExtractResult(
-        url=result.url,
-        provider=result.provider,
-        title=result.title,
-        content=result.content,
-        error=result.error,
-        fallbacks=tuple(fallbacks),
-        metadata=result.metadata,
-    )
-
-
 def _as_search_request(item: "str | SearchRequest") -> SearchRequest:
     if isinstance(item, SearchRequest):
         return SearchRequest(query=(item.query or "").strip(), guided_query=item.guided_query)
     return SearchRequest(query=(str(item) or "").strip())
 
 
-def _chunks(items: Sequence[int], size: int) -> list[list[int]]:
-    size = max(1, int(size))
-    return [list(items[start : start + size]) for start in range(0, len(items), size)]
+@dataclass(frozen=True)
+class _Door:
+    """One way to ask a provider: without a key, or with the keys of its pool."""
+
+    provider: str
+    url: str
+    pool: ApiKeyPool
+    ask: Callable[[Any, str], Any]
+    keyless: bool = False
+
+    @property
+    def host(self) -> str:
+        return urlsplit(self.url).hostname or ""
 
 
 class WebSearchClient:
-    """Fallback-chain retrieval: Exa, then Gemma4, then Tavily.
-
-    Extract (deep page content) uses Exa/Gemma4/Tavily but has no local fallback
-    yet, so it degrades to an error result when all providers fail.
+    """Fallback-chain retrieval in `SEARCH_PROVIDER_ORDER` / `EXTRACT_PROVIDER_ORDER`, each provider's keyless door
+    before its keys. With every door shut the request is an error result.
     """
 
     def __init__(
@@ -515,16 +525,18 @@ class WebSearchClient:
         exa_keys: Optional[Sequence[str]] = None,
         exa_pool: Optional[Sequence[str]] = None,
         exa_pool_size: int = DEFAULT_EXA_POOL_SIZE,
-        exa_lock_seconds: float = DEFAULT_EXA_LOCK_SECONDS,
+        exa_lock_seconds: float = DEFAULT_KEY_LOCK_SECONDS,
         gemma_keys: Optional[Sequence[str]] = None,
         gemma_pool_size: int = DEFAULT_GEMMA4_POOL_SIZE,
-        gemma_lock_seconds: float = DEFAULT_GEMMA4_LOCK_SECONDS,
-        gemma_timeout_seconds: float = DEFAULT_GEMMA4_TIMEOUT_SECONDS,
+        gemma_lock_seconds: float = DEFAULT_KEY_LOCK_SECONDS,
         gemma_rate_limiter: Any | None = None,
         tavily_keys: Optional[Sequence[str]] = None,
         tavily_pool: Optional[Sequence[str]] = None,
         tavily_pool_size: int = DEFAULT_TAVILY_POOL_SIZE,
-        tavily_lock_seconds: float = DEFAULT_TAVILY_LOCK_SECONDS,
+        tavily_lock_seconds: float = DEFAULT_KEY_LOCK_SECONDS,
+        parallel_keys: Optional[Sequence[str]] = None,
+        nimble_keys: Optional[Sequence[str]] = None,
+        keyless_providers: Collection[str] = api_keys.KEYLESS_SEARCH_PROVIDERS,
         state_path: str | Path | None = None,
         now_func: Callable[[], float] = time.time,
         max_results: int = DEFAULT_SEARCH_MAX_RESULTS,
@@ -542,6 +554,8 @@ class WebSearchClient:
                 api_keys.GEMMA4_GROUNDED_PROVIDER
             ),
             TAVILY_PROVIDER: api_keys.provider_enabled(api_keys.TAVILY_POOL),
+            PARALLEL_PROVIDER: api_keys.provider_enabled(api_keys.PARALLEL_POOL),
+            NIMBLE_PROVIDER: api_keys.provider_enabled(api_keys.NIMBLE_POOL),
         }
         if provider_flags is not None:
             configured_flags.update(
@@ -604,14 +618,14 @@ class WebSearchClient:
             # The process's one limiter unless a ledger is named: a client per
             # call (the MCP server's tools, each stage's own) would otherwise
             # restart the Gemma4 windows from zero each time -- no throttling,
-            # and a 429 locks the key for a day.
+            # and a 429 costs the query its time.
             gemma_rate_limiter = (
                 ModelRateLimiter(state_path=state_path)
                 if state_path is not None
                 else shared_rate_limiter(enabled=True)
             )
         self.gemma_rate_limiter = gemma_rate_limiter
-        self.gemma_timeout_seconds = float(gemma_timeout_seconds)
+        self._gemma4_failing = False
         if tavily_keys is None:
             self.tavily_entries = (
                 load_search_api_key_entries(TAVILY_KEYS_ENV)
@@ -631,6 +645,65 @@ class WebSearchClient:
             lock_seconds=tavily_lock_seconds,
             now_func=now_func,
         )
+        plain_pools = {
+            name: ApiKeyPool(
+                name,
+                (self._entries_for(keys, env_name) if self.provider_flags[name] else []),
+                state_path=state_path,
+                now_func=now_func,
+            )
+            for name, env_name, keys in (
+                (PARALLEL_PROVIDER, PARALLEL_KEYS_ENV, parallel_keys),
+                (NIMBLE_PROVIDER, NIMBLE_KEYS_ENV, nimble_keys),
+            )
+        }
+        self.keyless_pools = {
+            name: ApiKeyPool(
+                name,
+                [SearchApiKey(key_id=KEYLESS_ENTRY_ID, key="")],
+                state_path=state_path,
+                now_func=now_func,
+            )
+            for name in keyless_providers
+            if self.provider_flags[name]
+        }
+
+        def doors(
+            provider: str, keyless_url: str, keyless_ask: Callable, url: str, ask: Callable, pool: ApiKeyPool
+        ) -> list[_Door]:
+            found = [_Door(provider, url, pool, ask)] if self.provider_flags[provider] and pool.entries else []
+            if provider in self.keyless_pools:
+                found.insert(0, _Door(provider, keyless_url, self.keyless_pools[provider], keyless_ask, keyless=True))
+            return found
+
+        by_provider = {
+            EXA_PROVIDER: doors(
+                EXA_PROVIDER, EXA_MCP_URL, self._exa_search_keyless, EXA_SEARCH_URL, self._exa_search, self.exa_pool),
+            PARALLEL_PROVIDER: doors(
+                PARALLEL_PROVIDER, PARALLEL_MCP_URL, self._parallel_search_keyless,
+                PARALLEL_SEARCH_URL, self._parallel_search, plain_pools[PARALLEL_PROVIDER]),
+            NIMBLE_PROVIDER: doors(
+                NIMBLE_PROVIDER, NIMBLE_SEARCH_URL, self._nimble_search,
+                NIMBLE_SEARCH_URL, self._nimble_search, plain_pools[NIMBLE_PROVIDER]),
+            TAVILY_PROVIDER: doors(
+                TAVILY_PROVIDER, TAVILY_SEARCH_URL, self._tavily_search,
+                TAVILY_SEARCH_URL, self._tavily_search, self.tavily_pool),
+            GEMMA4_PROVIDER: doors(
+                GEMMA4_PROVIDER, "", self._gemma4_search, GEMMA4_GENERATE_URL, self._gemma4_search, self.gemma_pool),
+        }
+        self._search_doors = [door for name in SEARCH_PROVIDER_ORDER for door in by_provider[name]]
+        by_provider = {
+            EXA_PROVIDER: doors(
+                EXA_PROVIDER, EXA_MCP_URL, self._exa_extract_keyless, EXA_CONTENTS_URL, self._exa_extract, self.exa_pool),
+            TAVILY_PROVIDER: doors(
+                TAVILY_PROVIDER, TAVILY_EXTRACT_URL, self._tavily_extract,
+                TAVILY_EXTRACT_URL, self._tavily_extract, self.tavily_pool),
+            GEMMA4_PROVIDER: doors(
+                GEMMA4_PROVIDER, "", self._gemma4_extract, GEMMA4_GENERATE_URL, self._gemma4_extract, self.gemma_pool),
+        }
+        self._extract_doors = [door for name in EXTRACT_PROVIDER_ORDER for door in by_provider[name]]
+        #: Parallel asks for one id through a conversation and uses it for its free-tier limits.
+        self._parallel_session = uuid.uuid4().hex
         self.max_results = max_results
         self.timeout_seconds = timeout_seconds
         self.query_interval_seconds = query_interval_seconds
@@ -643,9 +716,9 @@ class WebSearchClient:
         self._pace_lock = threading.Lock()
 
     def has_provider(self) -> bool:
-        """Whether any provider is enabled and holds a key (it may still be locked or fail when asked)."""
+        """Whether any search provider is enabled and has what it needs (it may still be locked or fail when asked)."""
 
-        return bool(self.exa_entries or self.gemma_entries or self.tavily_entries)
+        return bool(self._search_doors)
 
     @staticmethod
     def _entries_for(
@@ -699,35 +772,31 @@ class WebSearchClient:
             fields["retry"] = attempt
         current_reporter().debug("web search request", fields)
 
-    def _try_pool(
+    def _try_door(
         self,
-        pool: ApiKeyPool,
-        entries: Sequence[SearchApiKey],
-        provider: str,
-        call: Callable[[str], Any],
+        door: _Door,
+        request: "SearchRequest | ExtractRequest",
         *,
         errors: List[str],
         fallbacks: List[SearchFallbackEvent],
-        label: str = "",
     ) -> Any | None:
-        """Run ``call(api_key)`` against a key pool; None means fall through.
+        """Ask ``request`` of one door, key by key; None means on to the next door.
 
-        A provider with no configured keys is skipped silently (no fallback
-        event). Auth/quota errors lock the key and continue to the next; any
+        A refusal of the key locks it (not a 403) and continues to the next; any
         other provider error records the event and stops the pool -- at once
         when re-sending could not help (a 400 for a bad URL or an overlong
         query, an answer with nothing usable in it), after the retries when it
-        could (`_worth_retrying`); a timeout gets `TIMEOUT_RETRIES` of them.
+        could (`_worth_retrying`); a timeout gets `TIMEOUT_RETRIES` of them, and a
+        keyless door never more than one, having others behind it.
 
         Every provider request in the harness passes through here -- search and
-        extract, one-by-one and batched -- so this is where the run log learns
-        that retrieval happened at all. ``label`` is what the request was for
-        (the query, or the URL being read): short by nature, unlike a prompt,
-        and the one detail that makes the line worth reading.
+        extract -- so this is where the run log learns
+        that retrieval happened at all, the query or URL included: short by
+        nature, unlike a prompt, and the one detail that makes the line worth
+        reading.
         """
 
-        if not entries:
-            return None
+        pool, provider, label = door.pool, door.provider, _request_text(request)
         if not pool.available_entries():
             fallbacks.append(
                 SearchFallbackEvent(
@@ -737,7 +806,7 @@ class WebSearchClient:
                 )
             )
             return None
-        host = _PROVIDER_HOSTS[provider]
+        host = door.host
         route = current_route()
         # Granted only when something will be sent: a probe holds its slot until `probing` below ends.
         gate = HOST_BREAKER.gate_optional(host, route)
@@ -749,6 +818,13 @@ class WebSearchClient:
             return None
         # A probe is one request: it asks whether the host is back, nothing more.
         max_retries = 0 if gate is Gate.PROBE else self.max_retries
+        if door.keyless:
+            max_retries = min(max_retries, KEYLESS_WAITS)
+        retry_until = float("inf")
+        if provider == GEMMA4_PROVIDER:
+            retry_until = time.monotonic() + (
+                GEMMA4_FAILING_RETRY_SECONDS if self._gemma4_failing else GEMMA4_RETRY_SECONDS
+            )
         with HOST_BREAKER.probing(host, route, gate):
             sent = False
             for entry in pool.available_entries():
@@ -762,10 +838,14 @@ class WebSearchClient:
                         )
                         return None
                     sent = True
+                    delay = 0.5 * (2**attempt)
+                    last = attempt >= max_retries
                     try:
                         started = time.monotonic()
-                        result = call(entry.key)
+                        result = door.ask(request, entry.key)
                         pool.mark_used(entry)
+                        if provider == GEMMA4_PROVIDER:
+                            self._gemma4_failing = False
                         self._report_request(
                             provider, label, "ok", time.monotonic() - started, attempt
                         )
@@ -774,19 +854,27 @@ class WebSearchClient:
                         self._report_request(
                             provider, label, f"key-unusable: {exc}", None, attempt
                         )
-                        if attempt >= max_retries:
+                        spent = last or attempt >= exc.retries
+                        delay = max(delay, exc.retry_after or 0.0) if exc.retries else delay
+                        if spent or time.monotonic() + delay > retry_until:
+                            if provider == GEMMA4_PROVIDER:
+                                self._gemma4_failing = True
                             errors.append(f"{provider}: {exc}")
-                            pool.lock(entry, str(exc))
+                            # Out of time is not refused for good: a 429 may be over with its minute.
+                            locks = exc.locks and spent
+                            if locks:
+                                rest = exc.retry_after and max(exc.retry_after, KEYLESS_REST_SECONDS)
+                                pool.lock(entry, str(exc), seconds=rest)
                             fallbacks.append(
                                 SearchFallbackEvent(
                                     provider=provider,
-                                    reason="key_locked",
+                                    reason="key_locked" if locks else "key_refused",
                                     detail=str(exc),
                                     key_id=entry.key_id,
                                 )
                             )
                             break  # proceed to next key
-                        self.sleep_func(0.5 * (2**attempt))
+                        self.sleep_func(delay)
                     except Exception as exc:
                         self._report_request(
                             provider, label, f"{type(exc).__name__}: {exc}", None, attempt
@@ -795,21 +883,25 @@ class WebSearchClient:
                         # not through the backoff ladder meant for an overloaded provider.
                         timeouts += _is_timeout(exc) or is_connect_failure(exc)
                         if (
-                            attempt >= max_retries
+                            last
+                            or (door.keyless and attempt >= 1)
+                            or time.monotonic() + delay > retry_until
                             or not _worth_retrying(exc)
-                            or timeouts > TIMEOUT_RETRIES
+                            or timeouts > (0 if door.keyless else TIMEOUT_RETRIES)
                         ):
+                            if provider == GEMMA4_PROVIDER:
+                                self._gemma4_failing = _worth_retrying(exc)
                             errors.append(f"{provider}: {exc}")
                             fallbacks.append(
                                 SearchFallbackEvent(
                                     provider=provider,
-                                    reason="provider_error",
+                                    reason=NO_RESULTS if isinstance(exc, _NothingFound) else "provider_error",
                                     detail=str(exc),
                                     key_id=entry.key_id,
                                 )
                             )
                             return None  # stop pool search (equivalent to break of outer loop)
-                        self.sleep_func(0.5 * (2**attempt))
+                        self.sleep_func(delay)
         return None
 
     def search(self, query: str, guided_query: str = "") -> QuerySearchResult:
@@ -820,7 +912,7 @@ class WebSearchClient:
         return results[0] if results else QuerySearchResult(query=query, error="empty query")
 
     def extract(self, url: str, guided_query: str = "") -> QueryExtractResult:
-        """Deep-extract a single URL's page content (Exa → Gemma4 → Tavily)."""
+        """Deep-extract a single URL's page content (`EXTRACT_PROVIDER_ORDER`)."""
 
         url = (url or "").strip()
         if not url:
@@ -860,23 +952,12 @@ class WebSearchClient:
         fallbacks: list[list[SearchFallbackEvent]] = [[] for _ in selected]
 
         pending = list(range(len(selected)))
-        for provider in SEARCH_PROVIDER_ORDER:
-            if not pending:
-                break
-            if not self.provider_flags.get(provider, True):
-                continue
-            pending = self._search_pending_with_provider(
-                provider,
-                pending,
-                selected,
-                results,
-                errors,
-                fallbacks,
-            )
+        for door in self._search_doors:
+            pending = [idx for idx in pending if not self._ask(door, idx, selected, results, errors, fallbacks)]
         for idx in pending:
             results[idx] = QuerySearchResult(
                 query=selected[idx].query,
-                error="; ".join(errors[idx]) or "no provider available",
+                error="; ".join(errors[idx]) or _nobody_asked(fallbacks[idx]),
                 fallbacks=tuple(fallbacks[idx]),
             )
         # Providers build results without knowing the focus hint; stamp it
@@ -917,19 +998,8 @@ class WebSearchClient:
         fallbacks: list[list[SearchFallbackEvent]] = [[] for _ in selected]
 
         pending = list(range(len(selected)))
-        for provider in EXTRACT_PROVIDER_ORDER:
-            if not pending:
-                break
-            if not self.provider_flags.get(provider, True):
-                continue
-            pending = self._extract_pending_with_provider(
-                provider,
-                pending,
-                selected,
-                results,
-                errors,
-                fallbacks,
-            )
+        for door in self._extract_doors:
+            pending = [idx for idx in pending if not self._ask(door, idx, selected, results, errors, fallbacks)]
         for idx in pending:
             results[idx] = QueryExtractResult(
                 url=selected[idx].url,
@@ -943,222 +1013,24 @@ class WebSearchClient:
             if result is not None
         ]
 
-    def _search_pending_with_provider(
+    def _ask(
         self,
-        provider: str,
-        pending: Sequence[int],
-        selected: Sequence[SearchRequest],
-        results: list[QuerySearchResult | None],
+        door: _Door,
+        idx: int,
+        selected: Sequence[Any],
+        results: list[Any],
         errors: list[list[str]],
         fallbacks: list[list[SearchFallbackEvent]],
-    ) -> list[int]:
-        if provider == EXA_PROVIDER:
-            return self._search_pending_one_by_one(
-                provider,
-                pending,
-                selected,
-                results,
-                errors,
-                fallbacks,
-                lambda request, key: self._exa_search(
-                    request.query, request.guided_query, api_key=key
-                ),
-                self.exa_pool,
-                self.exa_entries,
-            )
-        if provider == GEMMA4_PROVIDER:
-            return self._search_pending_gemma4(
-                pending, selected, results, errors, fallbacks
-            )
-        if provider == TAVILY_PROVIDER:
-            return self._search_pending_one_by_one(
-                provider,
-                pending,
-                selected,
-                results,
-                errors,
-                fallbacks,
-                lambda request, key: self._tavily_search(request.query, api_key=key),
-                self.tavily_pool,
-                self.tavily_entries,
-            )
-        raise ValueError(f"Unknown search provider '{provider}'")
+    ) -> bool:
+        """Put request `idx` to `door`; True when `results` now has its answer."""
 
-    def _search_pending_one_by_one(
-        self,
-        provider: str,
-        pending: Sequence[int],
-        selected: Sequence[SearchRequest],
-        results: list[QuerySearchResult | None],
-        errors: list[list[str]],
-        fallbacks: list[list[SearchFallbackEvent]],
-        call: Callable[[SearchRequest, str], QuerySearchResult],
-        pool: ApiKeyPool,
-        entries: Sequence[SearchApiKey],
-    ) -> list[int]:
-        next_pending: list[int] = []
-        for idx in pending:
+        if door.pool.available_entries():
             self._pace()
-            result = self._try_pool(
-                pool,
-                entries,
-                provider,
-                lambda key, req=selected[idx]: call(req, key),
-                errors=errors[idx],
-                fallbacks=fallbacks[idx],
-                label=_request_text(selected[idx]),
-            )
-            if result is not None:
-                results[idx] = _with_fallbacks(result, fallbacks[idx])
-            else:
-                next_pending.append(idx)
-        return next_pending
-
-    def _search_pending_gemma4(
-        self,
-        pending: Sequence[int],
-        selected: Sequence[SearchRequest],
-        results: list[QuerySearchResult | None],
-        errors: list[list[str]],
-        fallbacks: list[list[SearchFallbackEvent]],
-    ) -> list[int]:
-        next_pending: list[int] = []
-        for batch in _chunks(list(pending), GEMMA4_SEARCH_BATCH_QUERY_LIMIT):
-            self._pace()
-            batch_errors: list[str] = []
-            batch_fallbacks: list[SearchFallbackEvent] = []
-            batch_requests = [selected[idx] for idx in batch]
-            batch_results = self._try_pool(
-                self.gemma_pool,
-                self.gemma_entries,
-                GEMMA4_PROVIDER,
-                lambda key, reqs=batch_requests: self._gemma4_search_many(
-                    reqs, api_key=key
-                ),
-                errors=batch_errors,
-                fallbacks=batch_fallbacks,
-                label=" | ".join(_request_text(req) for req in batch_requests),
-            )
-            if batch_results is not None:
-                for idx, result in zip(batch, batch_results):
-                    results[idx] = _with_fallbacks(
-                        result, [*fallbacks[idx], *batch_fallbacks]
-                    )
-            else:
-                for idx in batch:
-                    errors[idx].extend(batch_errors)
-                    fallbacks[idx].extend(batch_fallbacks)
-                    next_pending.append(idx)
-        return next_pending
-
-    def _extract_pending_with_provider(
-        self,
-        provider: str,
-        pending: Sequence[int],
-        selected: Sequence[ExtractRequest],
-        results: list[QueryExtractResult | None],
-        errors: list[list[str]],
-        fallbacks: list[list[SearchFallbackEvent]],
-    ) -> list[int]:
-        if provider == EXA_PROVIDER:
-            return self._extract_pending_one_by_one(
-                provider,
-                pending,
-                selected,
-                results,
-                errors,
-                fallbacks,
-                lambda request, key: self._exa_extract(
-                    request.url, request.guided_query, api_key=key
-                ),
-                self.exa_pool,
-                self.exa_entries,
-            )
-        if provider == GEMMA4_PROVIDER:
-            return self._extract_pending_gemma4(
-                pending, selected, results, errors, fallbacks
-            )
-        if provider == TAVILY_PROVIDER:
-            return self._extract_pending_one_by_one(
-                provider,
-                pending,
-                selected,
-                results,
-                errors,
-                fallbacks,
-                lambda request, key: self._tavily_extract(
-                    request.url, request.guided_query, api_key=key
-                ),
-                self.tavily_pool,
-                self.tavily_entries,
-            )
-        raise ValueError(f"Unknown extract provider '{provider}'")
-
-    def _extract_pending_one_by_one(
-        self,
-        provider: str,
-        pending: Sequence[int],
-        selected: Sequence[ExtractRequest],
-        results: list[QueryExtractResult | None],
-        errors: list[list[str]],
-        fallbacks: list[list[SearchFallbackEvent]],
-        call: Callable[[ExtractRequest, str], QueryExtractResult],
-        pool: ApiKeyPool,
-        entries: Sequence[SearchApiKey],
-    ) -> list[int]:
-        next_pending: list[int] = []
-        for idx in pending:
-            self._pace()
-            result = self._try_pool(
-                pool,
-                entries,
-                provider,
-                lambda key, req=selected[idx]: call(req, key),
-                errors=errors[idx],
-                fallbacks=fallbacks[idx],
-                label=_request_text(selected[idx]),
-            )
-            if result is not None:
-                results[idx] = _extract_with_fallbacks(result, fallbacks[idx])
-            else:
-                next_pending.append(idx)
-        return next_pending
-
-    def _extract_pending_gemma4(
-        self,
-        pending: Sequence[int],
-        selected: Sequence[ExtractRequest],
-        results: list[QueryExtractResult | None],
-        errors: list[list[str]],
-        fallbacks: list[list[SearchFallbackEvent]],
-    ) -> list[int]:
-        if not pending:
-            return []
-        self._pace()
-        batch_errors: list[str] = []
-        batch_fallbacks: list[SearchFallbackEvent] = []
-        batch_requests = [selected[idx] for idx in pending]
-        batch_results = self._try_pool(
-            self.gemma_pool,
-            self.gemma_entries,
-            GEMMA4_PROVIDER,
-            lambda key, reqs=batch_requests: self._gemma4_extract_many(
-                reqs, api_key=key
-            ),
-            errors=batch_errors,
-            fallbacks=batch_fallbacks,
-            label=" | ".join(_request_text(req) for req in batch_requests),
-        )
-        if batch_results is not None:
-            for idx, result in zip(pending, batch_results):
-                results[idx] = _extract_with_fallbacks(
-                    result, [*fallbacks[idx], *batch_fallbacks]
-                )
-            return []
-        for idx in pending:
-            errors[idx].extend(batch_errors)
-            fallbacks[idx].extend(batch_fallbacks)
-        return list(pending)
+        result = self._try_door(door, selected[idx], errors=errors[idx], fallbacks=fallbacks[idx])
+        if result is None:
+            return False
+        results[idx] = replace(result, fallbacks=tuple(fallbacks[idx]))
+        return True
 
     def _pace(self) -> None:
         # Sleeping under the lock is the point: concurrent callers queue up
@@ -1180,28 +1052,134 @@ class WebSearchClient:
         api_key: str,
         headers: Mapping[str, str],
         key_error_statuses: set[int],
+        timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
-        timeout = httpx.Timeout(
-            self.timeout_seconds,
-            connect=min(SEARCH_CONNECT_TIMEOUT_SECONDS, self.timeout_seconds),
+        response = self._post(
+            url,
+            payload=payload,
+            api_key=api_key,
+            headers=headers,
+            key_error_statuses=key_error_statuses,
+            timeout_seconds=timeout_seconds,
         )
+        data = response.json()
+        return data if isinstance(data, Mapping) else {}
+
+    def _post(
+        self,
+        url: str,
+        *,
+        payload: Mapping[str, Any],
+        api_key: str,
+        headers: Mapping[str, str],
+        key_error_statuses: set[int],
+        timeout_seconds: float | None = None,
+    ) -> Any:
+        seconds = timeout_seconds or self.timeout_seconds
+        if not api_key:
+            seconds = min(seconds, KEYLESS_TIMEOUT_SECONDS)
+        timeout = httpx.Timeout(seconds, connect=min(SEARCH_CONNECT_TIMEOUT_SECONDS, seconds))
         with track_reach(url), self.client_factory(timeout=timeout) as client:
             response = client.post(url, json=dict(payload), headers=dict(headers))
         if response.status_code in key_error_statuses:
             body = _error_body(response.text, api_key)
-            raise _KeyUnusableError(f"HTTP {response.status_code}: {body}")
+            raise _KeyUnusableError(
+                f"HTTP {response.status_code}: {body}",
+                status_code=response.status_code,
+                keyless=not api_key,
+                retry_after=response.headers.get("retry-after"),
+            )
         if response.status_code >= 400:
             body = _error_body(response.text, api_key)
             raise _ProviderHTTPError(response.status_code, body)
-        data = response.json()
-        return data if isinstance(data, Mapping) else {}
+        return response
 
-    def _exa_search(
-        self, query: str, guided_query: str, *, api_key: str
-    ) -> QuerySearchResult:
-        highlight_query = (guided_query or query).strip()
+    def _mcp_call(self, url: str, tool: str, arguments: Mapping[str, Any]) -> str:
+        """What one MCP tool call answered, asked without a key."""
+
+        response = self._post(
+            url,
+            payload={
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments},
+            },
+            api_key="",
+            headers={"Accept": "application/json, text/event-stream"},
+            key_error_statuses=_DEFAULT_KEY_ERROR_STATUSES,
+        )
+        text, failed = _mcp_text(response.text)
+        if failed and "rate limit" in text.lower():  # Exa's comes as a tool error in a 200 too (2026-12-25), over in seconds
+            raise _KeyUnusableError(
+                f"tool call failed: {text[:200]}", status_code=429, keyless=True,
+                retry_after=response.headers.get("retry-after", "2"),
+            )
+        if failed or not text:
+            raise RuntimeError(f"tool call failed: {text[:200]}")
+        return text
+
+    def _nimble_search(self, request: SearchRequest, api_key: str) -> QuerySearchResult:
+        # No parameter for a goal; `country: JP, locale: ja` brought it no closer to Exa (2026-12-25).
+        data = self._post_json(
+            NIMBLE_SEARCH_URL,
+            payload={"query": request.query, "max_results": self.max_results},
+            api_key=api_key,
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            key_error_statuses=_DEFAULT_KEY_ERROR_STATUSES,
+        )
+        return _search_result(
+            request, NIMBLE_PROVIDER, data, lambda item: str(item.get("description") or ""))
+
+    def _parallel_search_keyless(self, request: SearchRequest, _api_key: str) -> QuerySearchResult:
+        text = self._mcp_call(PARALLEL_MCP_URL, "web_search", {
+            "objective": (request.guided_query or request.query).strip(),
+            "search_queries": [request.query],
+            "session_id": self._parallel_session,
+        })
+        # The tool takes no result count and answers with ten.
+        return _search_result(
+            request, PARALLEL_PROVIDER, _json_mapping(text), _parallel_snippet, limit=self.max_results)
+
+    def _parallel_search(self, request: SearchRequest, api_key: str) -> QuerySearchResult:
+        # `mode` is left at its default, `advanced`, the most thorough one.
+        data = self._post_json(
+            PARALLEL_SEARCH_URL,
+            payload={
+                "objective": (request.guided_query or request.query).strip(),
+                "search_queries": [request.query],
+                "advanced_settings": {"max_results": self.max_results},
+            },
+            api_key=api_key,
+            headers={"x-api-key": api_key},
+            key_error_statuses=_DEFAULT_KEY_ERROR_STATUSES,
+        )
+        return _search_result(request, PARALLEL_PROVIDER, data, _parallel_snippet)
+
+    def _exa_search_keyless(self, request: SearchRequest, _api_key: str) -> QuerySearchResult:
+        goal = (request.guided_query or request.query).strip()
+        text = self._mcp_call(EXA_MCP_URL, "web_search_advanced_exa", {
+            "query": request.query,
+            "objective": goal,
+            "numResults": self.max_results,
+            "type": "auto",
+            "enableHighlights": True,
+            "highlightsQuery": goal,
+        })
+        return _search_result(request, EXA_PROVIDER, _json_mapping(text), _exa_snippet)
+
+    def _exa_extract_keyless(self, request: ExtractRequest, _api_key: str) -> QueryExtractResult:
+        arguments: dict[str, Any] = {"urls": [request.url], "maxCharacters": EXA_FETCH_MAX_CHARACTERS}
+        if request.guided_query.strip():
+            arguments["query"] = request.guided_query.strip()
+        # "# <title>", a few "Name: value" lines, a blank line, the page.
+        head, _, content = self._mcp_call(EXA_MCP_URL, "web_fetch_exa", arguments).partition("\n\n")
+        if not head.startswith("# ") or not content.strip():
+            raise RuntimeError(f"no page text: {head[:200]}")
+        return QueryExtractResult(
+            url=request.url, provider=EXA_PROVIDER, title=head.split("\n", 1)[0][2:].strip(), content=content.strip())
+
+    def _exa_search(self, request: SearchRequest, api_key: str) -> QuerySearchResult:
+        highlight_query = (request.guided_query or request.query).strip()
         payload = {
-            "query": query,
+            "query": request.query,
             "numResults": self.max_results,
             "type": "deep",
             "contents": {
@@ -1217,20 +1195,11 @@ class WebSearchClient:
             headers={"x-api-key": api_key},
             key_error_statuses=_EXA_KEY_ERROR_STATUSES,
         )
-        items = tuple(
-            SearchResultItem(
-                title=str(item.get("title", "")),
-                url=str(item.get("url", "")),
-                snippet=_exa_snippet(item),
-            )
-            for item in data.get("results", [])
-            if isinstance(item, Mapping)
-        )
-        return QuerySearchResult(query=query, provider="exa", items=items)
+        return _search_result(request, EXA_PROVIDER, data, _exa_snippet)
 
-    def _tavily_search(self, query: str, *, api_key: str) -> QuerySearchResult:
+    def _tavily_search(self, request: SearchRequest, api_key: str) -> QuerySearchResult:
         payload = {
-            "query": query,
+            "query": request.query,
             "auto_parameters": True,
             "include_answer": "advanced",
             "max_results": self.max_results,
@@ -1239,34 +1208,20 @@ class WebSearchClient:
             TAVILY_SEARCH_URL,
             payload=payload,
             api_key=api_key,
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else _TAVILY_KEYLESS_HEADERS,
             key_error_statuses=_TAVILY_KEY_ERROR_STATUSES,
         )
-        items = tuple(
-            SearchResultItem(
-                title=str(item.get("title", "")),
-                url=str(item.get("url", "")),
-                snippet=str(item.get("content", "")),
-            )
-            for item in data.get("results", [])
-            if isinstance(item, Mapping)
-        )
-        return QuerySearchResult(
-            query=query,
-            provider="tavily",
-            items=items,
-            answer=str(data.get("answer") or ""),
-        )
+        return _search_result(
+            request, TAVILY_PROVIDER, data, lambda item: str(item.get("content") or ""))
 
-    def _exa_extract(
-        self, url: str, guided_query: str, *, api_key: str
-    ) -> QueryExtractResult:
+    def _exa_extract(self, request: ExtractRequest, api_key: str) -> QueryExtractResult:
+        url = request.url
         payload: dict[str, Any] = {
             "ids": [url],
             "summary": True,
             "maxAgeHours": EXA_MAX_AGE_HOURS,
         }
-        guided = (guided_query or "").strip()
+        guided = request.guided_query.strip()
         if guided:
             payload["highlights"] = {"query": guided}
         data = self._post_json(
@@ -1279,34 +1234,32 @@ class WebSearchClient:
         item = next(
             (row for row in data.get("results", []) if isinstance(row, Mapping)), {}
         )
-        return QueryExtractResult(
-            url=url,
-            provider="exa",
-            title=str(item.get("title", "")),
-            content=_exa_snippet(item),
-        )
+        content = _exa_snippet(item)
+        if not content:
+            raise RuntimeError("exa contents returned no content")
+        return QueryExtractResult(url=url, provider="exa", title=str(item.get("title", "")), content=content)
 
-    def _tavily_extract(
-        self, url: str, guided_query: str, *, api_key: str
-    ) -> QueryExtractResult:
+    def _tavily_extract(self, request: ExtractRequest, api_key: str) -> QueryExtractResult:
+        url = request.url
         payload: dict[str, Any] = {
             "urls": [url],
             "chunks_per_source": TAVILY_EXTRACT_CHUNKS_PER_SOURCE,
         }
-        guided = (guided_query or "").strip()
+        guided = request.guided_query.strip()
         if guided:
             payload["query"] = guided
         data = self._post_json(
             TAVILY_EXTRACT_URL,
             payload=payload,
             api_key=api_key,
-            headers={"Authorization": f"Bearer {api_key}"},
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else _TAVILY_KEYLESS_HEADERS,
             key_error_statuses=_TAVILY_KEY_ERROR_STATUSES,
         )
         item = next(
-            (row for row in data.get("results", []) if isinstance(row, Mapping)), None
+            (row for row in data.get("results", []) if isinstance(row, Mapping)), {}
         )
-        if item is None:
+        content = str(item.get("raw_content") or item.get("content") or "").strip()
+        if not content:
             failed = data.get("failed_results") or []
             reason = ""
             if failed and isinstance(failed[0], Mapping):
@@ -1314,10 +1267,16 @@ class WebSearchClient:
             raise RuntimeError(
                 "tavily extract returned no content" + (f": {reason}" if reason else "")
             )
-        content = str(item.get("raw_content") or item.get("content") or "")
         return QueryExtractResult(url=url, provider="tavily", content=content)
 
-    def _gemma4_generate_grounded(self, prompt: str, *, api_key: str) -> dict[str, Any]:
+    def _gemma4_ask(self, prompt: str, *, api_key: str) -> tuple[str, dict[str, Any]]:
+        """One grounded answer: its text and Google's grounding metadata.
+
+        Thinking is off: on 2026-12-25 a grounded query took 3-13 s without it, 27-56 s with it (Gemma 4 31B: 50-140 s).
+        Google hands over no result text of its own, only links and which sentence of the answer rests on which, so the
+        model has to write down what it found: told to search and stop, it returns nothing to use.
+        """
+
         from .routing.config import GEMINI_FREE_TIER, ModelEndpoint
         from .token_budget import default_token_counter
 
@@ -1329,253 +1288,79 @@ class WebSearchClient:
             (entry.key_id for entry in self.gemma_entries if entry.key == api_key),
             _key_id_for_secret(api_key),
         )
-        estimated_input = default_token_counter().count_text(prompt)
-        rate_ticket = self.gemma_rate_limiter.acquire(
-            endpoint, estimated_input, key_id=key_id
+        self.gemma_rate_limiter.acquire(
+            endpoint, default_token_counter().count_text(prompt), key_id=key_id
         )
-        payload = {
-            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-            "tools": [{"google_search": {}}],
-            "generationConfig": {
-                "maxOutputTokens": GEMMA4_MAX_OUTPUT_TOKENS,
-                "temperature": 0.2,
+        response = self._post_json(
+            GEMMA4_GENERATE_URL,
+            payload={
+                "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+                "tools": [{"google_search": {}}],
+                "generationConfig": {
+                    "maxOutputTokens": GEMMA4_MAX_OUTPUT_TOKENS,
+                    "temperature": 0.2,
+                    "thinkingConfig": {"thinkingLevel": "minimal"},
+                },
             },
+            api_key=api_key,
+            headers={"x-goog-api-key": api_key},
+            key_error_statuses=_GEMMA4_KEY_ERROR_STATUSES,
+            timeout_seconds=min(GEMMA4_TIMEOUT_SECONDS, self.timeout_seconds),
+        )
+        text = _gemma4_response_text(response)
+        grounding = gemini_grounding_metadata(response)
+        if not text or not gemini_grounding_chunks(grounding):
+            raise _UngroundedAnswer("Gemma4 answered without a search result")
+        return text, {
+            "web_search_queries": gemini_grounding_queries(grounding),
+            "grounding_chunks": gemini_grounding_chunks(grounding),
         }
 
-        def error(status_code: int, body: str) -> Exception:
-            body = _error_body(body, api_key)
-            if status_code in _GEMMA4_KEY_ERROR_STATUSES:
-                return _KeyUnusableError(f"HTTP {status_code}: {body}")
-            return _ProviderHTTPError(status_code, body)
+    def _gemma4_search(self, request: SearchRequest, api_key: str) -> QuerySearchResult:
+        query, guided_query = request.query, request.guided_query
+        text, metadata = self._gemma4_ask(
+            _gemma4_prompt(
+                query,
+                "Then list what the results say, one line per source: the source's title, then its facts relevant to "
+                f"{guided_query.strip() or 'the query'}, in the source's own words and language, not translated. "
+                "At most 8 lines.",
+            ),
+            api_key=api_key,
+        )
+        return QuerySearchResult(
+            query=query,
+            provider=GEMMA4_PROVIDER,
+            items=tuple(
+                SearchResultItem(title=chunk["title"], url=chunk["url"], snippet="")
+                for chunk in metadata["grounding_chunks"][: self.max_results]
+            ),
+            answer=text,
+            metadata=metadata,
+        )
 
-        # Streamed and hedged like every other generation call (`llm_runtime`):
-        # the deadline is on each request, and after the soft share of it in
-        # silence a backup goes out beside the first.
-        def send(progress: StreamProgress) -> Mapping[str, Any]:
-            return stream_within_deadline(
-                GEMMA4_GENERATE_URL,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-                deadline_seconds=self.gemma_timeout_seconds,
-                assembler=GeminiAssembler(progress, error),
-                error_for_status=lambda response: error(response.status_code, response.text),
-                progress=progress,
-                client_factory=self.client_factory,
-            )
+    def _gemma4_extract(self, request: ExtractRequest, api_key: str) -> QueryExtractResult:
+        url, guided_query = request.url, request.guided_query
+        # Percent-escapes decoded: the model copies the address into its search.
+        decoded = unquote(url)
+        text, metadata = self._gemma4_ask(
+            _gemma4_prompt(
+                decoded,
+                "Then write down what the page at that address says"
+                + (f" about: {guided_query.strip()}" if guided_query.strip() else "")
+                + f". Only that page counts; if the results do not include it, answer {_GEMMA4_PAGE_NOT_FOUND}.",
+            ),
+            api_key=api_key,
+        )
+        # A source's title is its site's domain: with none of this site's among them, the text is about other pages.
+        host = "." + (urlsplit(url).hostname or "").lower()
+        on_site = any(
+            chunk["title"] and host.endswith("." + chunk["title"].lower().removeprefix("www."))
+            for chunk in metadata["grounding_chunks"]
+        )
+        if _GEMMA4_PAGE_NOT_FOUND in text or not on_site:
+            raise RuntimeError("Gemma4 did not find this page")
+        return QueryExtractResult(url=url, provider=GEMMA4_PROVIDER, content=text, metadata=metadata)
 
-        silence = self.gemma_timeout_seconds * settings.API_SOFT_TIMEOUT_FRACTION.resolve()
-
-        def on_backup(progress: StreamProgress) -> None:
-            current_reporter().warning(
-                "llm-api-soft-timeout",
-                f"{GEMMA4_MODEL}: nothing arrived for {silence:.0f}s (soft timeout; "
-                f"{progress.describe()}); sent a backup request and kept this one "
-                f"open, each up to {self.gemma_timeout_seconds:.0f}s.",
-            )
-            # The whole input again, so TPM too; never settled, as nobody
-            # reads the backup's usage unless it wins.
-            self.gemma_rate_limiter.acquire(endpoint, estimated_input, key_id=key_id)
-
-        def on_end(request: HedgedRequest[Mapping[str, Any]]) -> None:
-            if request.error is None and (request.backup or request.backup_sent_after is not None):
-                winner = "the backup" if request.backup else "the original request"
-                elapsed = time.monotonic() - request.progress.started
-                current_reporter().warning(
-                    "llm-api-backup-outcome",
-                    f"{GEMMA4_MODEL}: {winner} answered, {elapsed:.0f}s after it was sent.",
-                )
-            failed = request.error is not None and not isinstance(request.error, StreamCancelled)
-            if failed and request.progress.header_at is not None:
-                keep_partial_text(
-                    request.progress,
-                    {
-                        "model": GEMMA4_MODEL,
-                        "why": " ".join(redact_credentials(str(request.error)).split())[:500],
-                    },
-                )
-
-        data = hedge_on_silence(
-            send, silence_seconds=silence, on_backup=on_backup, on_end=on_end
-        )
-        actual_input = _gemma4_prompt_tokens(data)
-        self.gemma_rate_limiter.settle(
-            endpoint,
-            actual_input_tokens=actual_input or estimated_input,
-            estimated_input_tokens=estimated_input,
-            key_id=key_id,
-            ticket=rate_ticket,
-        )
-        return dict(data)
-
-    def _gemma4_search_many(
-        self, requests: Sequence[SearchRequest], *, api_key: str
-    ) -> list[QuerySearchResult]:
-        if not requests:
-            return []
-        response = self._gemma4_generate_grounded(
-            _gemma4_search_prompt(requests), api_key=api_key
-        )
-        text = _gemma4_response_text(response)
-        grounding = gemini_grounding_metadata(response)
-        chunks = gemini_grounding_chunks(grounding)
-        supports = _gemma4_grounding_supports(grounding)
-        retried_without_visible_thinking = False
-        if not chunks:
-            response = self._gemma4_generate_grounded(
-                _gemma4_search_prompt(requests, include_thinking=False),
-                api_key=api_key,
-            )
-            text = _gemma4_response_text(response)
-            grounding = gemini_grounding_metadata(response)
-            chunks = gemini_grounding_chunks(grounding)
-            supports = _gemma4_grounding_supports(grounding)
-            retried_without_visible_thinking = True
-        if not chunks:
-            raise RuntimeError("Gemma4 returned no usable grounding chunks")
-        rows = _gemma4_rows_by_request(
-            text,
-            tag="gemma4_search_results",
-            row_key="results",
-            expected_ids=[f"q{idx + 1}" for idx in range(len(requests))],
-        )
-        metadata_base = _gemma4_metadata(
-            grounding,
-            chunks,
-            supports,
-            retried_without_visible_thinking=retried_without_visible_thinking,
-        )
-        results: list[QuerySearchResult] = []
-        for idx, request in enumerate(requests):
-            row = rows.get(f"q{idx + 1}")
-            if not row:
-                # The model answered some of the batch and not this one. Saying
-                # so is what lets the caller fall through to Tavily for it:
-                # a result with no `error` counts as success, drops out of
-                # `pending`, and never reaches another provider. Worse, an
-                # absent row used to take the "no sources listed" path and
-                # inherit *the whole batch's* grounding chunks, so one query's
-                # sources were served as another's -- with a summary that was
-                # really the raw model text.
-                results.append(
-                    QuerySearchResult(
-                        query=request.query,
-                        provider=GEMMA4_PROVIDER,
-                        items=(),
-                        answer="",
-                        error="gemma4 returned no row for this query",
-                        metadata=dict(metadata_base),
-                    )
-                )
-                continue
-            summary = str(row.get("summary") or row.get("answer") or "").strip()
-            source_indices = _gemma4_source_indices(row, chunks)
-            items = _gemma4_items_for_indices(
-                chunks,
-                supports,
-                source_indices,
-                fallback_snippet=summary or text,
-            )
-            results.append(
-                QuerySearchResult(
-                    query=request.query,
-                    provider=GEMMA4_PROVIDER,
-                    items=tuple(items),
-                    answer=summary,
-                    metadata={
-                        **metadata_base,
-                        "model_row": _compact_model_row(row),
-                    },
-                )
-            )
-        return results
-
-    def _gemma4_extract_many(
-        self, requests: Sequence[ExtractRequest], *, api_key: str
-    ) -> list[QueryExtractResult]:
-        if not requests:
-            return []
-        response = self._gemma4_generate_grounded(
-            _gemma4_extract_prompt(requests), api_key=api_key
-        )
-        text = _gemma4_response_text(response)
-        grounding = gemini_grounding_metadata(response)
-        chunks = gemini_grounding_chunks(grounding)
-        supports = _gemma4_grounding_supports(grounding)
-        retried_without_visible_thinking = False
-        if not chunks:
-            response = self._gemma4_generate_grounded(
-                _gemma4_extract_prompt(requests, include_thinking=False),
-                api_key=api_key,
-            )
-            text = _gemma4_response_text(response)
-            grounding = gemini_grounding_metadata(response)
-            chunks = gemini_grounding_chunks(grounding)
-            supports = _gemma4_grounding_supports(grounding)
-            retried_without_visible_thinking = True
-        if not chunks:
-            raise RuntimeError("Gemma4 returned no usable grounding chunks")
-        rows = _gemma4_rows_by_request(
-            text,
-            tag="gemma4_extract_results",
-            row_key="results",
-            expected_ids=[f"u{idx + 1}" for idx in range(len(requests))],
-        )
-        metadata_base = _gemma4_metadata(
-            grounding,
-            chunks,
-            supports,
-            retried_without_visible_thinking=retried_without_visible_thinking,
-        )
-        results: list[QueryExtractResult] = []
-        for idx, request in enumerate(requests):
-            row = rows.get(f"u{idx + 1}")
-            if not row:
-                # Same reasoning as the search path: without an error this
-                # counts as a successful extract, so the URL never falls
-                # through to another provider -- and `content or text` handed
-                # back the entire raw model response, which for a URL the model
-                # never discussed is another page's content under this one's
-                # heading. That goes into the context pack and, via
-                # knowledge_hints, into the knowledge base.
-                results.append(
-                    QueryExtractResult(
-                        url=request.url,
-                        provider=GEMMA4_PROVIDER,
-                        error="gemma4 returned no row for this url",
-                        metadata={
-                            **metadata_base,
-                            "decoded_url": unquote(request.url),
-                        },
-                    )
-                )
-                continue
-            content = str(
-                row.get("content")
-                or row.get("summary")
-                or row.get("answer")
-                or ""
-            ).strip()
-            source_indices = _gemma4_source_indices(row, chunks)
-            support_text = _gemma4_support_text_for_indices(supports, source_indices)
-            if support_text:
-                content = "\n".join(part for part in (content, support_text) if part)
-            title = str(row.get("title") or "").strip()
-            if not title and source_indices:
-                title = chunks[source_indices[0]].get("title", "")
-            results.append(
-                QueryExtractResult(
-                    url=request.url,
-                    provider=GEMMA4_PROVIDER,
-                    title=title,
-                    content=content or text,
-                    metadata={
-                        **metadata_base,
-                        "decoded_url": unquote(request.url),
-                        "model_row": _compact_model_row(row),
-                    },
-                )
-            )
-        return results
 
 def _exa_snippet(item: Mapping[str, Any]) -> str:
     """Clean an Exa search/contents row to text (summary + highlights).
@@ -1601,71 +1386,14 @@ def _exa_snippet(item: Mapping[str, Any]) -> str:
     return "\n".join(parts)
 
 
-def _json_dumps_compact(data: Any) -> str:
-    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+_GEMMA4_PAGE_NOT_FOUND = "PAGE_NOT_FOUND"
 
 
-def _gemma4_search_prompt(
-    requests: Sequence[SearchRequest], *, include_thinking: bool = True
-) -> str:
-    rows = [
-        {
-            "id": f"q{idx + 1}",
-            "query": request.query,
-            "search_goal": request.guided_query or "",
-        }
-        for idx, request in enumerate(requests)
-    ]
-    thinking = (
-        f"{GEMMA4_THINKING_PREFIX}\nUse medium-depth thinking.\n"
-        if include_thinking
-        else ""
-    )
+def _gemma4_prompt(query: str, then: str) -> str:
     return (
-        thinking
-        + "Search the web for each query in this JSON array. If search_goal is non-empty, "
-        "focus the summary on that goal. First answer each item in a numbered list with "
-        "source names. Then include compact JSON inside <gemma4_search_results> tags "
-        "with this shape: "
-        '{"results":[{"id":"q1","query":"...","summary":"...","sources":[{"title":"...","url":"..."}]}]}。\n'
-        f"Queries JSON:\n{_json_dumps_compact(rows)}"
+        f"Use the Google Search tool once with exactly this query: {query}\n{then}\n"
+        "No introduction, no analysis, no further searches."
     )
-
-
-def _gemma4_extract_prompt(
-    requests: Sequence[ExtractRequest], *, include_thinking: bool = True
-) -> str:
-    rows = [
-        {
-            "id": f"u{idx + 1}",
-            "url": unquote(request.url),
-            "original_url": request.url,
-            "extract_goal": request.guided_query or "",
-        }
-        for idx, request in enumerate(requests)
-    ]
-    thinking = (
-        f"{GEMMA4_THINKING_PREFIX}\nUse medium-depth thinking.\n"
-        if include_thinking
-        else ""
-    )
-    return (
-        thinking
-        + "Search the web for each URL in this JSON array. The url field has percent-escapes "
-        "decoded into standard characters; copy and search that decoded URL to avoid transcription "
-        "errors. If extract_goal is non-empty, focus extraction on it. Return concise extracted "
-        "content as JSON inside <gemma4_extract_results> tags with this shape: "
-        '{"results":[{"id":"u1","url":"...","title":"...","content":"...","sources":[{"title":"...","url":"..."}]}]}。\n'
-        f"URLs JSON:\n{_json_dumps_compact(rows)}"
-    )
-
-
-def _gemma4_prompt_tokens(response: Mapping[str, Any]) -> int:
-    usage = response.get("usageMetadata") or response.get("usage_metadata") or {}
-    if not isinstance(usage, Mapping):
-        return 0
-    value = usage.get("promptTokenCount") or usage.get("prompt_token_count")
-    return int(value) if isinstance(value, (int, float)) else 0
 
 
 def _gemma4_response_text(response: Mapping[str, Any]) -> str:
@@ -1681,11 +1409,9 @@ def _gemma4_response_text(response: Mapping[str, Any]) -> str:
     parts = content.get("parts")
     if not isinstance(parts, Sequence):
         return ""
-    texts: list[str] = []
-    for part in parts:
-        if isinstance(part, Mapping) and part.get("text") is not None:
-            texts.append(str(part.get("text") or ""))
-    return "\n".join(texts).strip()
+    return "".join(
+        str(part.get("text") or "") for part in parts if isinstance(part, Mapping) and not part.get("thought")
+    ).strip()
 
 
 # The three readers below are about the *Gemini response shape*, not about the
@@ -1721,29 +1447,6 @@ def gemini_grounding_chunks(metadata: Mapping[str, Any]) -> list[dict[str, str]]
     return chunks
 
 
-def _gemma4_grounding_supports(metadata: Mapping[str, Any]) -> list[dict[str, Any]]:
-    raw_supports = metadata.get("groundingSupports") or metadata.get("grounding_supports") or []
-    supports: list[dict[str, Any]] = []
-    if not isinstance(raw_supports, Sequence):
-        return supports
-    for support in raw_supports:
-        if not isinstance(support, Mapping):
-            continue
-        segment = support.get("segment")
-        text = ""
-        if isinstance(segment, Mapping):
-            text = str(segment.get("text") or "").strip()
-        raw_indices = (
-            support.get("groundingChunkIndices")
-            or support.get("grounding_chunk_indices")
-            or []
-        )
-        indices = [int(idx) for idx in raw_indices if isinstance(idx, (int, float))]
-        if text or indices:
-            supports.append({"text": text, "groundingChunkIndices": indices})
-    return supports
-
-
 def gemini_grounding_queries(metadata: Mapping[str, Any]) -> list[str]:
     """The queries the model actually ran, in the order it reports them."""
 
@@ -1755,183 +1458,96 @@ def gemini_grounding_queries(metadata: Mapping[str, Any]) -> list[str]:
     return [str(item) for item in raw_queries]
 
 
-def _gemma4_metadata(
-    metadata: Mapping[str, Any],
-    chunks: Sequence[Mapping[str, str]],
-    supports: Sequence[Mapping[str, Any]],
-    *,
-    retried_without_visible_thinking: bool = False,
-) -> dict[str, Any]:
-    return {
-        "web_search_queries": gemini_grounding_queries(metadata),
-        "grounding_chunks": [dict(chunk) for chunk in chunks],
-        "grounding_supports": [
-            {
-                "text": str(support.get("text") or ""),
-                "groundingChunkIndices": list(support.get("groundingChunkIndices") or []),
-            }
-            for support in supports
-        ],
-        "retried_without_visible_thinking": retried_without_visible_thinking,
-    }
+class _NothingFound(RuntimeError):
+    """The provider ran the query and its list of results is empty."""
 
 
-def _extract_tagged_json(text: str, tag: str) -> Any:
-    match = re.search(
-        rf"<{re.escape(tag)}>\s*(.*?)\s*</{re.escape(tag)}\s*>",
-        text or "",
-        flags=re.DOTALL | re.IGNORECASE,
-    )
-    if match:
-        return json.loads(match.group(1).strip())
-    decoder = json.JSONDecoder()
-    for match in re.finditer(r"[\{\[]", text or ""):
-        try:
-            parsed, _ = decoder.raw_decode((text or "")[match.start() :])
-            return parsed
-        except json.JSONDecodeError:
-            continue
-    return {}
-
-
-def _gemma4_rows_by_request(
-    text: str,
-    *,
-    tag: str,
-    row_key: str,
-    expected_ids: Sequence[str],
-) -> dict[str, Mapping[str, Any]]:
-    try:
-        parsed = _extract_tagged_json(text, tag)
-    except json.JSONDecodeError:
-        parsed = {}
-    rows: Any = []
-    if isinstance(parsed, Mapping):
-        rows = parsed.get(row_key) or parsed.get("items") or []
-    elif isinstance(parsed, list):
-        rows = parsed
-    by_id: dict[str, Mapping[str, Any]] = {}
-    if isinstance(rows, Sequence):
-        # Position is only trustworthy when the model returned a row for every
-        # request. A *partial* unlabelled answer -- rows for q1 and q3, say --
-        # would otherwise be read as q1 and q2, serving one query's findings as
-        # another's. Anything shorter is matched by explicit id only, and the
-        # requests with no row are reported as failures so they can fall
-        # through to the next provider.
-        positional = len(rows) == len(expected_ids)
-        for idx, row in enumerate(rows):
-            if not isinstance(row, Mapping):
-                continue
-            declared = str(row.get("id") or "").strip()
-            row_id = declared or (expected_ids[idx] if positional else "")
-            if row_id:
-                by_id[row_id] = row
-    return by_id
-
-
-def _normalize_url_for_match(url: str) -> str:
-    return unquote(url or "").rstrip("/").lower()
-
-
-def _gemma4_source_indices(
-    row: Mapping[str, Any],
-    chunks: Sequence[Mapping[str, str]],
-) -> list[int]:
-    sources = row.get("sources") if isinstance(row, Mapping) else None
-    if not isinstance(sources, Sequence) or isinstance(sources, (str, bytes)):
-        return list(range(len(chunks)))
-    wanted_urls: list[str] = []
-    wanted_titles: list[str] = []
-    for source in sources:
-        if not isinstance(source, Mapping):
-            continue
-        url = str(source.get("url") or source.get("uri") or "").strip()
-        title = str(source.get("title") or "").strip()
-        if url:
-            wanted_urls.append(_normalize_url_for_match(url))
-        if title:
-            wanted_titles.append(title.lower())
-    indices: list[int] = []
-    for idx, chunk in enumerate(chunks):
-        chunk_url = _normalize_url_for_match(str(chunk.get("url") or ""))
-        chunk_title = str(chunk.get("title") or "").lower()
-        if (
-            chunk_url
-            and any(url == chunk_url or url in chunk_url or chunk_url in url for url in wanted_urls)
-        ) or (chunk_title and any(title in chunk_title or chunk_title in title for title in wanted_titles)):
-            indices.append(idx)
-    return indices or list(range(len(chunks)))
-
-
-def _gemma4_support_text_for_indices(
-    supports: Sequence[Mapping[str, Any]],
-    indices: Sequence[int],
-) -> str:
-    wanted = set(indices)
-    parts: list[str] = []
-    seen: set[str] = set()
-    for support in supports:
-        support_indices = set(support.get("groundingChunkIndices") or [])
-        text = str(support.get("text") or "").strip()
-        if text and wanted.intersection(support_indices) and text not in seen:
-            seen.add(text)
-            parts.append(text)
-    return "\n".join(parts)
-
-
-def _gemma4_items_for_indices(
-    chunks: Sequence[Mapping[str, str]],
-    supports: Sequence[Mapping[str, Any]],
-    indices: Sequence[int],
-    *,
-    fallback_snippet: str,
-) -> list[SearchResultItem]:
-    items: list[SearchResultItem] = []
-    for idx in indices:
-        if idx < 0 or idx >= len(chunks):
-            continue
-        chunk = chunks[idx]
-        snippet = _gemma4_support_text_for_indices(supports, [idx]) or fallback_snippet
-        items.append(
-            SearchResultItem(
-                title=str(chunk.get("title") or ""),
-                url=str(chunk.get("url") or ""),
-                snippet=snippet,
-            )
-        )
-    return items
-
-
-def _compact_model_row(row: Mapping[str, Any]) -> dict[str, Any]:
-    if not isinstance(row, Mapping):
-        return {}
-    compact: dict[str, Any] = {}
-    for key in ("id", "query", "url", "title", "summary", "answer"):
-        value = row.get(key)
-        if value is not None:
-            compact[key] = str(value)[:1000]
-    sources = row.get("sources")
-    if isinstance(sources, Sequence) and not isinstance(sources, (str, bytes)):
-        compact["sources"] = [
-            {
-                "title": str(source.get("title") or "")[:300],
-                "url": str(source.get("url") or source.get("uri") or "")[:1000],
-            }
-            for source in sources
-            if isinstance(source, Mapping)
-        ][:10]
-    return compact
+class _UngroundedAnswer(RuntimeError):
+    """Gemma4 lost its search on the way (an empty turn, or text with no source), which happens at random and mostly
+    comes back within two seconds."""
 
 
 class _KeyUnusableError(RuntimeError):
-    """Provider key rejected (auth/quota); disable it and fall back."""
+    """The provider refused the key, not the request as such; try the next key, then the next provider.
+
+    What the status is worth:
+
+    * 429 comes back on its own when it is a rate limit, so it walks the backoff ladder first.
+    * 403 does not say whose fault it is. Exa answers a query its content policy blocks with one, Gemini has given them
+      to valid keys and taken the same call a moment later, and a proxy sends its own. One more try, and never a lock.
+    * 401, 402, Tavily's 432/433: bad key or credits spent. The same answer comes back, so the key is locked at once.
+
+    Without a key any of them shuts the door for as long as its `Retry-After` says (Nimble's free day, Tavily's burst), an
+    hour when it says nothing (Exa's 403 to a proxied connection); a wait of seconds is waited out first.
+    """
+
+    def __init__(
+        self, message: str, *, status_code: int, keyless: bool = False, retry_after: str | None = None
+    ) -> None:
+        super().__init__(message)
+        #: How long to leave the door alone, by the provider's own word; None: the pool's default.
+        self.retry_after: float | None = None
+        if keyless:
+            if (retry_after or "").strip().isdigit():
+                self.retry_after = min(max(float(retry_after), 1.0), 24 * 3600.0)
+            self.locks = True
+            self.retries = KEYLESS_WAITS if (self.retry_after or float("inf")) <= KEYLESS_WAIT_SECONDS else 0
+            return
+        self.locks = status_code != 403
+        self.retries = {429: 1_000, 403: 1}.get(status_code, 0)
+
+
+def _search_result(
+    request: SearchRequest,
+    provider: str,
+    data: Mapping[str, Any],
+    snippet: Callable[[Mapping[str, Any]], str],
+    *,
+    limit: int | None = None,
+) -> QuerySearchResult:
+    """A provider's `results` rows as ours.
+
+    Nothing at all is a failure, so the next door is asked: an endpoint may change its answer without notice, and an
+    empty success would read as "the web has nothing on this"."""
+
+    items = tuple(
+        SearchResultItem(title=str(item.get("title") or ""), url=str(item.get("url") or ""), snippet=snippet(item))
+        for item in data.get("results") or []
+        if isinstance(item, Mapping)
+    )
+    answer = str(data.get("answer") or "")
+    if not items and not answer:
+        # Without the list itself the endpoint said something else, which is no word on what the web has.
+        raise (_NothingFound if isinstance(data.get("results"), list) else RuntimeError)("answered with no results")
+    return QuerySearchResult(query=request.query, provider=provider, items=items[:limit], answer=answer)
+
+
+def _parallel_snippet(item: Mapping[str, Any]) -> str:
+    return "\n".join(str(text) for text in item.get("excerpts") or [])
+
+
+def _mcp_text(body: str) -> tuple[str, bool]:
+    """What a `tools/call` said, from a plain JSON-RPC body or its one SSE event, and whether that is an error."""
+
+    line = next((line[5:] for line in body.split("\n") if line.startswith("data:")), body)
+    message = json.loads(line)
+    if "error" in message:
+        return str(message["error"]), True
+    result = message.get("result") or {}
+    text = "".join(str(part.get("text") or "") for part in result.get("content") or [])
+    return text, bool(result.get("isError"))
+
+
+def _json_mapping(text: str) -> Mapping[str, Any]:
+    data = json.loads(text)
+    return data if isinstance(data, Mapping) else {}
 
 
 def _error_body(text: str, api_key: str) -> str:
     """The start of an error body, safe to quote: the key goes before the cut,
     so a key that straddles it cannot leave its first half behind."""
 
-    return text.replace(api_key, "[redacted]")[:200]
+    return (text.replace(api_key, "[redacted]") if api_key else text)[:200]
 
 
 class _ProviderHTTPError(RuntimeError):
@@ -1947,13 +1563,13 @@ def _worth_retrying(exc: BaseException) -> bool:
     """Whether the same request on the same key could plausibly succeed.
 
     The rule every API caller shares (`api_http.is_retryable_http_error`: a
-    dropped connection, a timeout, 408/409/425/429/5xx), plus a Gemma4 stream that
-    broke off mid-answer. Everything else -- a 400, an answer with no usable
+    dropped connection, a timeout, 408/409/425/429/5xx), plus a Gemma4 answer
+    that skipped its search. Everything else -- a 400, an answer with no usable
     content -- comes back the same way, and retrying it only spent the
     backoff (about a minute at the default `max_retries`).
     """
 
-    return isinstance(exc, StreamInterrupted) or is_retryable_http_error(exc)
+    return isinstance(exc, _UngroundedAnswer) or is_retryable_http_error(exc)
 
 
 def _is_timeout(exc: BaseException) -> bool:
@@ -1987,10 +1603,12 @@ def search_result_sections(
     sections: List[tuple[str, str]] = []
     for result in results:
         lines = [f"--- query: {result.query} ---"]
-        if result.error:
+        if result.unserved:
             lines.append(
-                f"（搜索失败：{_cap_soft(result.error, _ERROR_TEXT_MAX_TOKENS, count_tokens)}）"
+                f"（搜索失败：{_cap_soft(result.unserved, _ERROR_TEXT_MAX_TOKENS, count_tokens)}）"
             )
+        elif result.error:
+            lines.append("（没有搜到结果）")
         else:
             lines.append(f"provider: {result.provider}")
             if result.answer:
@@ -2105,6 +1723,73 @@ def render_extract_results(
     )
 
 
+class SearchUnservedError(RuntimeError):
+    """A query of a preparation task or a window could be asked of no provider: the run stops there, unless
+    `--accept-flawed` (owner 2026-12-25)."""
+
+
+#: The reason a preparation accepted in that state is `flawed` for.
+SEARCH_FAILED = "search_failed"
+
+
+def unserved_searches(raw_response: Any) -> list[str]:
+    """`QuerySearchResult.unserved` of each query an agent's session put through the harness's `web_search`, one it
+    asked again and got served left out; empty where it made none, or searched with its own tool, whose failures the
+    harness cannot see."""
+
+    agent = raw_response.get("agent") if isinstance(raw_response, Mapping) else None
+    events = agent.get("events") if isinstance(agent, Mapping) else None
+    rows = [(str(event.get("query") or ""), str(event["unserved"])) for event in events or ()
+            if isinstance(event, Mapping) and "unserved" in event]
+    served = {query for query, reason in rows if query and not reason}
+    return [reason for query, reason in rows if not reason or query not in served]
+
+
+def search_failed(raw_response: Any) -> bool:
+    """An agent's answer whose session had a search fail: not one to replay, since a resume is there to search."""
+
+    return any(unserved_searches(raw_response))
+
+
+def _nobody_asked(fallbacks: Sequence[SearchFallbackEvent]) -> str:
+    """The error of a request sent to no provider: all of them resting, or none there to ask."""
+
+    resting = [event.provider for event in fallbacks if event.reason == "all_pool_keys_locked" and event.detail]
+    if resting:
+        return f"every provider is resting after a refusal or a spent quota: {', '.join(dict.fromkeys(resting))}"
+    return "no provider available: none is enabled (config.toml [providers]) with a key it needs"
+
+
+def settle_searches(unserved: Sequence[str], *, where: str, accept_flawed: bool) -> str:
+    """What one preparation task's or window's searches came to; ``unserved``: per query, `QuerySearchResult.unserved`.
+
+    "" when each was asked. Otherwise, one being enough (what comes after would most likely fail too, owner
+    2026-12-25): `SearchUnservedError`, or under ``accept_flawed`` a warning and the reason, for the caller to mark
+    what it makes without them (nothing of it goes into the knowledge base).
+    """
+
+    failed = [reason for reason in unserved if reason]
+    if not failed:
+        return ""
+    # The first: it met the refusals, after which the providers rest and later queries are sent nowhere.
+    reason = redact_credentials(" ".join(failed[0].split()))
+    reason = reason if len(reason) <= _UNSERVED_REASON_CHARS else reason[: _UNSERVED_REASON_CHARS - 1] + "…"
+    what = f"{where}的 {len(unserved)} 条联网搜索有 {len(failed)} 条没搜成（{reason}）"
+    if not accept_flawed:
+        raise SearchUnservedError(
+            f"{what}。网络恢复或额度重置后用原命令再跑，会从这里重新搜；免费额度用完的可以填自己的搜索 Key。"
+            "不想等就加 --accept-flawed（或在 config.toml 写 [run] accept_flawed = true）继续："
+            "没搜成的不带结果，专名可能不准，这部分也不写进知识库")
+    current_reporter().warning(
+        "search-failed", f"{what}，按 --accept-flawed 继续", impact="没搜成的不带结果，专名可能不准；这部分不写进知识库",
+        action="删掉译后字幕、不带 --accept-flawed 再续跑（配置里开着就写 --no-accept-flawed），就会重新搜")
+    return reason
+
+
+#: How much of a search's error the messages of `settle_searches` quote.
+_UNSERVED_REASON_CHARS = 300
+
+
 def search_results_metadata(results: Sequence[QuerySearchResult]) -> List[dict[str, Any]]:
     """Compact per-query metadata for task artifacts (no full snippets)."""
 
@@ -2160,26 +1845,6 @@ def _compact_provider_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
             for chunk in chunks
             if isinstance(chunk, Mapping)
         ][:10]
-    supports = metadata.get("grounding_supports")
-    if isinstance(supports, Sequence) and not isinstance(supports, (str, bytes)):
-        compact["grounding_supports"] = [
-            {
-                "text": str(support.get("text") or "")[:500],
-                "groundingChunkIndices": list(
-                    support.get("groundingChunkIndices") or []
-                )[:10],
-            }
-            for support in supports
-            if isinstance(support, Mapping)
-        ][:20]
-    model_row = metadata.get("model_row")
-    if isinstance(model_row, Mapping):
-        compact["model_row"] = dict(model_row)
-    decoded_url = metadata.get("decoded_url")
-    if decoded_url:
-        compact["decoded_url"] = str(decoded_url)
-    if metadata.get("retried_without_visible_thinking"):
-        compact["retried_without_visible_thinking"] = True
     return compact
 
 

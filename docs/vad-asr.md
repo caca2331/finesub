@@ -25,7 +25,7 @@ python -m finesub.speech.recognition.cli.vad_asr out/input/input-vocal.ogg \
 | `input` | 必填 | vocal audio |
 | `--output` | `<input>-aligned.json` | aligned JSON 路径 |
 | `--model` | `large-v3-turbo` | Whisper 模型 |
-| `--device` | `cuda` | 无 CUDA 时告警并回退 CPU |
+| `--device` | `cuda` | 没有能用的卡时建任务就停下，写明 `cpu` 才在 CPU 上跑；只有 CTranslate2 用不了卡时告警并在 CPU 上识别 |
 | `--gpu-tier` | `auto` | 选 `entry`/`standard`/`high` 资源档（`auto` 读驱动定档）并写入 metadata |
 | `--language` | 自动检测 | Whisper 语言覆盖 |
 | `--gap` | `0.3` 秒 | ASR 合批组尾静音时长（inter-interval 静音为自适应，不受此参数控制） |
@@ -433,12 +433,13 @@ Whisper 链路**不修**这种情况，改成一行 `Note:`，建议换一个直
 - `--vad-silero-assist` 开启时，silero 概率**搭车**在 energy 的流式 block 上算
   （`SileroProbCollector` 实现 `energy.WaveformObserver`），不再二次解码/归一化，
   也不再常驻整段波形。详见 [`vad-energy.md`](vad-energy.md#waveformobserver-钩子)。
-- Whisper 默认使用 CUDA；CPU 仅为回退路径。回退由 `speech/runtime/device.py` 的
-  `resolve_device()` 统一判定，**两种情况都回退**：没有可用 CUDA，以及有卡但装好的 torch
+- Whisper 默认使用 CUDA。torch 没有能用的卡时任务在建立时就停下（`speech/runtime/device.py` 的
+  `slow_steps_refusal`），**两种情况都算**：没有可用 CUDA，以及有卡但装好的 torch
   没有它的 kernel（老卡，`is_available()` 为 True 却在第一次真算时炸）。判定拿设备的计算能力
   比 `torch.cuda.get_arch_list()`，所以支持范围跟着 torch pin 走；用户可读的型号表在
-  `README.md`。两种回退都往 stderr 打一条 `Warning:`，`--device cpu` 显式指定则不告警。
-- CPU 回退按整机线程数并行，无需任何旋钮。这依赖 patched CT2 wheel 用 **oneDNN** 作 CPU GEMM
+  `README.md`。显式 `--device cpu` / `--gpu-tier cpu` 照跑、不告警。卡能用、但 CTranslate2 用不了它
+  （Intel 卡、装错 wheel）时识别在 CPU 上跑，由 `resolve_asr_device` 告警，建任务时先问它一次，所以开工前就看得到。
+- 在 CPU 上识别时按整机线程数并行，无需任何旋钮。这依赖 patched CT2 wheel 用 **oneDNN** 作 CPU GEMM
   后端：`4.8.1+wtrefine1.cu128` 用的 Ruy 会在模型析构时死锁（产物落盘后进程再也不返回，
   0.3.2 的现场故障）。**换 wheel 前先读**
   [`ct2-patches/README.md`](../tools/wt_refine_port/ct2-patches/README.md) 的后端对照表与最小验收

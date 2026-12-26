@@ -44,7 +44,7 @@ FineSub 路由分四层：
 补充规则：
 - **未绑定格子的回落规则**：本预设内先沿难度往高档找（`efficiency → intermediate → quality`），**本预设内往高档找不到绑定，就回落到 `default` 预设**（`quality` 档只查 `quality` 自己，所以自定义预设常直接绑 `/quality`，`intermediate` 和 `efficiency` 自动沿用）。
 - **同名规则**：一个名字既是模型组又是模型名时优先用模型组（仅在优先模型里同时撞上出厂 `gemini-*` 或 `conversational-agent` 时报歧义错）。
-- **总闸门 `execution_policy`**：在 `[llm]` 下设置，只限制 **LLM 路由后端**（只能屏蔽、不能新增成员）——默认 `agent-text-preferred` 不限制；`api-only` 禁止调本机 Agent；`agent-only` 禁止调 LLM 外部 API 并关闭 Gemma 4 检索（**云端转写 `--asr` 与 Exa / Tavily 搜索仍可发请求**；搭配出厂 `default` 预设会因无可用 LLM 候选而直接报错）。
+- **总闸门 `execution_policy`**：在 `[llm]` 下设置，只限制 **LLM 路由后端**（只能屏蔽、不能新增成员）——默认 `agent-text-preferred` 不限制；`api-only` 禁止调本机 Agent；`agent-only` 禁止调 LLM 外部 API 并关闭 Gemma 4 检索（**云端转写 `--asr`、Exa、Parallel、Nimble、Tavily 仍可发请求**；搭配出厂 `default` 预设会因无可用 LLM 候选而直接报错）。
 
 ### 开关、预设与优先模型的覆盖顺序
 

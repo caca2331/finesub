@@ -207,7 +207,8 @@ def _model(requested: str):
 
         device = resolve_device(requested, context="the forced aligner (--asr-aligner)")
         if device_type(device) == "xpu":
-            # Only ever run on CUDA (bf16) and the CPU; an Intel card would be an unmeasured third dtype and backend.
+            # Run on CUDA (bf16), the CPU and a Mac's GPU (fp32: the CPU's own boundaries; bf16 moves 1.9% of them by
+            # more than 0.02 s); an Intel card would be unmeasured.
             current_reporter().warning(
                 "cpu-fallback", "the forced aligner (--asr-aligner) has not been run on an Intel GPU; it runs on the CPU.",
                 impact="对齐这一步会慢一些")
@@ -247,9 +248,11 @@ def _drop() -> None:
 
     _LOADED = _LOADED_FOR = None
     gc.collect()
-    torch = sys.modules.get("torch")
-    if torch is not None:
-        torch.cuda.empty_cache()  # a no-op where CUDA was never initialised (a CPU run)
+    if "torch" in sys.modules:
+        from ..runtime.device import empty_device_cache
+
+        for family in ("cuda", "mps"):  # a no-op where that GPU was never initialised (a CPU run)
+            empty_device_cache(family)
 
 
 def aligned_units(segments: Sequence[dict], *, all_segments: Sequence[dict], pcm16k: np.ndarray, device: str = "cuda",

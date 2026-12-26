@@ -134,7 +134,7 @@
 | --- | --- | --- |
 | `llm_harness_behavior.md` | LLM 运行时 canonical 总入口，是一页索引：跨主题硬红线，加「触发词 → 主题文件 → 代码入口」表。主题文件平铺在 `llm_harness_behavior/`，由索引页链到，不在这里逐个登记 | 规范 |
 | `llm_harness_routing.md` | 路由 dev 侧：模型事实/池/路由链、thinking 档位换算、模型配置与限流。使用者向见 `manual/guide/model-routing.md`、`manual/reference/routing-and-custom-models.md` | 规范 |
-| `llm_harness_research.md` | 本地检索代理（Exa→Gemma4 grounded→Tavily 降级链）、准备任务（一条对话，按轴收放请求通道；取代了旧的 r1/r2 两轮）、超长素材分块调查 | 规范 |
+| `llm_harness_research.md` | 本地检索代理（Exa→Parallel→Nimble→Tavily→Gemma4 grounded 降级链）、准备任务（一条对话，按轴收放请求通道；取代了旧的 r1/r2 两轮）、超长素材分块调查 | 规范 |
 | `llm_local_agent.md` | Agent 执行后端唯一入口：各家 one-shot transport 契约、durable task 协议、tier 冻结、会话档位接线（[§12.1 会话形态](llm_local_agent.md#121-会话形态四档已决定什么还差什么接在哪)） | 规范 |
 | `llm_agent_tool_protocol.md` | agent 工具化协议现行规格：工具表与 request id、必读块台账、审计包、各家 driver 接线 | 规范 |
 | `experiments/llm_local_agent_experiments.md` | 长驻会话准则与实测：会话复用 A/B、缓存写入门槛成因与复测、Claude Code 反向信号 | 实验记录 |

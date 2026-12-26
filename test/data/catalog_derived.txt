@@ -32,6 +32,7 @@ fact  gemini-free-3_8-flash                envelope=194000   pool=GEMINI_FREE
 fact  gemini-free-4-helium                 envelope=194000   pool=GEMINI_FREE
 fact  gemini-free-4-hydrogen               envelope=194000   pool=GEMINI_FREE
 fact  gemini-free-decision-2               envelope=50000    pool=GEMINI_FREE
+fact  gemini-free-gemma-4-26b              envelope=16000    pool=GEMINI_FREE
 fact  gemini-free-gemma-4-31b              envelope=16000    pool=GEMINI_FREE
 fact  gemini-paid-3_5-flash-lite           envelope=983040   pool=GEMINI_PAID
 fact  gemini-paid-3_8-flash                envelope=983040   pool=GEMINI_PAID

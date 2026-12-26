@@ -347,11 +347,10 @@ class GeminiAssembler(SSEAssembler):
     fields and each candidate's fields are the last value seen; parts are
     merged: adjacent text parts with the same ``thought`` flag join into one,
     and signature-only empty parts are dropped (nothing downstream reads
-    ``thoughtSignature``, and Gemma4 joins parts with ``"\\n"``).
+    ``thoughtSignature``).
 
     `error_factory(code, body)` builds the exception for an in-stream error
-    event, so the main path raises `GeminiAPIError` and Gemma4 its own key
-    errors from the same assembler.
+    event.
     """
 
     def __init__(self, progress: StreamProgress, error_factory: Callable[[int, str], Exception]) -> None:

@@ -123,7 +123,7 @@ def test_windows_left_unmerged_or_asked_again_are_notes_in_the_stage_summary_not
     reporter = SimpleNamespace(summary=lambda stage, metrics: said.append(("summary", dict(metrics))),
                                warning=lambda *args, **kwargs: said.append(("warning", args)))
     run = SimpleNamespace(token_rows=[], flawed_windows={}, progress=None, repair_rounds=0, content_filter_recoveries=0,
-                          unmerged_windows=["0003", "0001"], older_prompt_windows={}, replayed_flawed={},
+                          unmerged_windows=["0003", "0001"], older_prompt_windows={}, replayed_flawed={}, replayed_unsearched=[],
                           redone_windows=[("0004", ["unmerged"]), ("0002", ["zero_thinking", "unmerged"])],
                           inline_proofread=False, proofread_windows={}, speaker_book=None)
     with reporting_to(reporter):

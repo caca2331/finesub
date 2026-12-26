@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from .chunk_assemble import SAMPLE_RATE, SEGMENTATION_DURATION, SEGMENTATION_STEP_RATIO
-from .ts_runtime import jit_fusion_disabled, loaded_model, tf32_disabled
+from .ts_runtime import fbank_device, jit_fusion_disabled, loaded_model, tf32_disabled
 
 #: `PyannoteAudioPretrainedSpeakerEmbedding.min_num_samples` for this checkpoint, probed rather
 #: than assumed: fewer samples than this and the embedder raises instead of returning something.
@@ -98,7 +98,7 @@ def embed(model_path: str | Path, waveform, segmentation, *, device: str = "cuda
 
     with (loaded_model(model_path, device) as model, jit_fusion_disabled(),
           tf32_disabled(), torch.inference_mode()):
-        audio = waveform.to(device)
+        audio = waveform.to(fbank_device(device))
         pending_audio: list = []
         pending_mask: list = []
         pending_index: list = []
@@ -106,7 +106,7 @@ def embed(model_path: str | Path, waveform, segmentation, *, device: str = "cuda
         def flush():
             if not pending_audio:
                 return
-            fbank = compute_fbank(torch.stack(pending_audio))
+            fbank = compute_fbank(torch.stack(pending_audio)).to(device)
             weights = torch.stack(pending_mask)
             for (index, speaker), vector in zip(pending_index, model(fbank, weights).cpu().numpy()):
                 out[index, speaker] = vector

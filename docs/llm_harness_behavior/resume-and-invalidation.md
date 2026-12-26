@@ -27,7 +27,7 @@
   1. 匹配 `task_fingerprint` 与不含词条签名的 `input_hash_core`（完整 `input_hash`、注入词条 keys、`knowledge_version` 仅作审计，不门控回放）。
   2. 将原始响应按记录里实际保存的 `variant`（旧记录缺 `variant` 时才用 `capability_tier` 兼容回落）重过**当前** `validate_correction_window_output`。记录中点名的 `variant` 或档位已删除（如旧 `capableB`）时视为校验不过、重做，不报错。
   3. 回放一律传入 `spk_any_track=True`（只验 `spk` 形式，不验当时串行接力可见的轨集：续跑 refit 或并行续跑时看不到当时接力过来的轨）；`single-judged` 窗若当时因 `spk` 修复用尽被照收，按记录的 `spk_unchecked=True` 照样回放。
-  4. 带 `flawed` 的记录（`--accept-flawed` 放行的窗）只在本次也开着时回放，按放行时的放宽校验；关着就重问（补的原文只是用户同意之后的占位）。
+  4. 带 `flawed` 的记录（`--accept-flawed` 放行的窗）只在本次也开着时回放，按放行时的放宽校验；关着就重问（补的原文只是用户同意之后的占位）。带 `unsearched: "window"` 的（窗口自己的搜索有没搜成的）同样如此；`"preparation"` 的照常回放，它要重做的是准备任务。
 - **窗口级 `input_hash_core` 覆盖项**（`src/finesub/llm/stages/correction/commit.py::_window_input_hash`）：渲染后的只读前文 CSV + 本窗输入 CSV（含列布局、`gap` 方向、局部编号、`turn` 接缝、`capableC-tracked` 的 `track` 列）+ 分组固定标记（`window.grouped` 时，使同块分组窗与回退单 pass 窗永不互放）+ 窗口长度比例（`scale=<Thresholds.at(window.length_scale).scale>`）+ 渲染后的旁轨块（启用旁轨的任务即使切片为空也带，未启用旁轨的任务哈希不变）。
 
 ### 失效键白名单与故意排除项
@@ -66,7 +66,7 @@
 - **审计项不作废**：`prompt_version`（记的是纠错的 `PROMPT_VERSION`，非准备任务自身，不告警；超长素材分块调查同此）、`execution_identity`、知识库内容/开关、`collect_task_feedback`、媒体/窗口几何、difficulty、continuity 均不作废已提交调查。`side_tracks_hash` 亦为审计项：增删改媒体旁轨后续跑不重跑准备任务，但告警 `research-side-tracks-changed` 提示删除产物及 `-cNN` 分块文件以重读。
 - **损坏备份策略**：读盘失败、结构不兼容或含无 source-id 区间笔记（`load_research_context` 拒收）时，覆盖前通过 `src/finesub/llm/research.py::backup_unrecoverable_json` 复制为同目录 `*.invalid[.N]` 并告警 `research-context-unrecoverable`；**备份失败则拒绝覆盖**。fast context 规则不变。
 
-- **放行过的背景资料**（`src/finesub/llm/research.py::_prepared`）：准备任务失败而 `--accept-flawed` 开着时，落盘的背景（或分块）标 `flawed`，同样只在开着时复用，关着就重做；已提交的纠错窗不跟着重做。
+- **放行过的背景资料**（`src/finesub/llm/research.py::_prepared`）：准备任务失败或有搜索没搜成、而 `--accept-flawed` 开着时，落盘的背景（或分块）标 `flawed`，同样只在开着时复用，关着就重做；已提交的纠错窗不跟着重做。
 
 ## 任务级模式锁存 correction-mode
 

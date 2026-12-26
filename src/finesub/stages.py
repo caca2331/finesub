@@ -725,7 +725,7 @@ def _recall_repair(paths: PipelinePaths, *, squeeze: str, gap: str, qwen_verify:
         from .speech.runtime.resources import get_resource_profile
 
         whisper = resolve_asr_device(device or "cuda", gpu_allowed=bool(get_resource_profile(gpu_tier).gpu))
-        return whisper, tail_verify_device(whisper)
+        return whisper, tail_verify_device("mlx" if backend() == "mlx-refine" else whisper)
 
     def backend() -> str:
         from .speech.recognition.asr_backend import resolve_backend
@@ -754,12 +754,11 @@ def _diarization_device(device: str | None, gpu_tier: str) -> str:
     if not get_resource_profile(gpu_tier).gpu:
         requested = "cpu"
     chosen = resolve_device(requested, context="speaker diarization")
-    # CUDA is the only card this stage has been accepted on. An Intel GPU is not
-    # a backend any of these chains ship for it, so putting the timeline there
-    # would be an unmeasured algorithm change -- exactly what an execution-form
-    # port must not do -- and the honest answer is the CPU one. The rest of the
-    # run still resolves to `xpu`; only the labels stay here.
-    if is_gpu_device(chosen) and device_type(chosen) != "cuda":
+    # An Intel GPU has never run this chain, so putting the timeline there would
+    # be an unmeasured algorithm change -- exactly what an execution-form port
+    # must not do -- and the honest answer is the CPU one. The rest of the run
+    # still resolves to `xpu`; only the labels stay here.
+    if device_type(chosen) == "xpu":
         chosen = "cpu"
     if not is_gpu_device(chosen):
         current_reporter().warning(

@@ -200,15 +200,27 @@ Separator 的 `batch_size` 在当前依赖中无效，固定为 1；“实例数
   Windows ROCm 另有两处兼容处理：加载 CTranslate2 前的 OpenMP 共存见
   [CT2 分发「Windows ROCm 导入准备」](ct2-distribution.md#windows-rocm-导入准备)，分离器的注意力回退见
   [分离器优化「Windows ROCm 注意力兼容」](experiments/separator-optimization.md#windows-rocm-注意力兼容)。
-- **Apple（MPS）**：Apple Silicon 本地识别默认走实验性 MLX 后端，`auto` 固定落 `standard`。
-  未移植的 torch 阶段仍在 CPU 上执行；显式 CPU 请求使用 CTranslate2 CPU。
+- **Apple**：Apple Silicon 本地识别默认走实验性 MLX 后端，本地 MOSS 也有 MLX 引擎（[`joint-asr.md`](joint-asr.md)「显存与速度」），`auto` 固定落 `standard`。
+  其余阶段的设备名是 `mps`，凡在 CPU 上要花上几分钟的都在它上面。下表是 M5 Pro 上每小时音频的分钟数（2026-12-23，一份 20 分钟日语素材的前 10 分钟；对齐与裁判按送进模型的音频算），「差异」是对 CPU 的：
+
+  | 步骤 | 怎么跑 | CPU | GPU | 差异 |
+  | --- | --- | ---: | ---: | --- |
+  | 人声分离 | 网络用 MLX 手写（`separator/metal.py`，fp16），STFT 在 torch CPU 上；分块与同档的 N 卡相同，一次跑一块 | 73 | 4 | 见[分离器优化「Mac 的 GPU」](experiments/separator-optimization.md#mac-的-gpu2026-12-23) |
+  | 说话人分离的声纹 | torch；用 CPU 那份 TorchScript，滤波器组留在 CPU（Kaldi 要 float64） | 12.5 | 1.2 | 余弦相似度 1.000000 |
+  | 说话人时间线（Nemotron-3） | torch | 0.6 | 0.2 | 相同 |
+  | Qwen 裁判 | torch，float32 | 4.7 | 1.0 | 20 段文字全同 |
+  | 强制对齐 | torch，float32（bf16 快到 0.5，但 1.9% 的边界移动超过 0.02 s） | 3.4 | 0.9 | 边界全同 |
+
+  VAD、Silero、唱歌检测与分句模型留在 CPU，都不到一分钟。裁判与对齐在 Mac 上用 fp32：torch 2.13 之前，MPS 上半精度的 SDPA 带 `is_causal=True` 时因果掩码错位，前面的位置看得到后面的，不报错，裁判输出乱码（PyTorch issue 195910）。生产的 2.14.1 上没有这个问题，裁判 20 段里 fp16 与 CPU 全同、bf16 差 2 段，每段约快一倍；裁判本来只要约 1 分钟，没有改用。
+  Metal 用不了或没装 MLX 时，`slow_steps_refusal` 同样让分离与本地识别在开工前停下；显式 CPU 请求照旧（识别用 CTranslate2 CPU）。
+  内存是统一的，GPU 上的权重也算进进程的内存峰值，所以超预算的告警在 Mac 上拿进程峰值与 `ram_limit` + `gpu_limit` 之和比。
 
 ## Intel（XPU，2026-10-22）
 
 Intel 卡走自己的设备名 `xpu`：`accelerator()` 认 `intel`，其余阶段只拿 `gpu_device()` / `is_gpu_device()`
 的令牌，不直接问 `torch.xpu`（守卫同上）。`device_type(None)` 恒为 `"cpu"`：`None` 只表示「这个阶段没把东西放上卡」，
 要默认加速器的调用方写 `"cuda"`（`run_vocal_separation` 的默认值就是它），由 `resolve_device` 在只有 Intel 卡的机器上
-映射成 `"xpu"`。把 `None` 读成「默认加速器」时，没有可用卡的机器上回退会被当成用户选了 CPU，告警就没了。
+映射成 `"xpu"`。
 
 `warn_if_an_installed_card_is_unused()` 只在 `is_xpu()` 为真时才把 Intel 卡算进去，也就是用户装了 XPU 版 torch、
 卡却用不上（驱动、`ZE_AFFINITY_MASK`，或卡不在 PyTorch 的 Intel GPU 支持列表里）；这时 action 带上支持范围
@@ -225,7 +237,7 @@ Intel 核显，多数（Iris Xe、UHD）XPU 版也用不了；NVIDIA 笔记本�
   所以报出的总量再大也不放行更大的档位。显式 `--gpu-tier` 仍按用户说的来，没跟着这个上限走。
 - **谁上卡**：torch 侧的三处——分离器、silero 辅助（`resolve_silero_device`）与语言重解的 Qwen 裁判
   （`lang_redecode.referee_device`）；识别由 CTranslate2 决定，而 CTranslate2 没有 Intel GPU 后端，所以它留在 CPU，
-  `resolve_asr_device` 输出 `cpu-fallback` 告警（每个 reporter 一次：recall repair 会再问一遍，批处理每个任务换一个
+  `resolve_asr_device` 输出 `cpu-fallback` 告警（建任务时就问一次，开工前看得到；每个 reporter 一次：recall repair 会再问一遍，批处理每个任务换一个
   reporter）——「每个阶段各问各的后端」这条设计第一次碰到一家厂商只被其中一个后端支持的情况。
   **`--qwen-verify` 的尾段二次校验不在名单里**：`tail_verify_device` 按解析后的识别设备派生，Intel 上落
   CPU + float32——换设备就是换数值路径（CPU-float32 对 GPU-bf16 在 `asr-align.md`「待标定」里还没量过），
@@ -292,10 +304,10 @@ worker」不蕴含「有余量也不该花」**。压在 `standard` 等于连显
 已在最小档时不会建议「改用更小的档位」——那句话在最需要出路的场合毫无用处；那时只留
 「关掉占显存的程序」和 `--device cpu`。
 
-没有可用 CUDA 设备时**不告警**：那台机器在 CPU 路上，`resolve_device` 已经说过一次了。
+没有可用显卡时**不告警**显存：要跑分离或本地识别的任务在建立时就停下了（`device.slow_steps_refusal`），写明 CPU 的是用户自己选的。
 
-没有可用 CUDA 设备时回落到最小档 `entry`，且**不额外告警**——`resolve_device` 已经每个阶段
-警告过一次 CPU 回退，再说一遍只是换个说法重复。
+`auto` 在驱动报不出显卡的机器上落 `cpu` 档，在有卡但这个 torch 认不出大小时落 `entry`；`slow_steps_refusal` 看用户给的原值，
+不看解析后的档位，否则前一种会被当成用户选了 CPU。
 
 ### 预留曲线：`容量 / 8 + 0.5`
 

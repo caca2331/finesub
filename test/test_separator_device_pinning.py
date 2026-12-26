@@ -13,6 +13,7 @@ import sys
 import types
 from pathlib import Path
 
+import pytest
 import torch
 
 from finesub.reporting import reporting_to
@@ -101,6 +102,42 @@ def test_the_cpu_request_keeps_the_weights_on_the_cpu(monkeypatch) -> None:
     assert separator.device_at_load == separator.torch_device_cpu
     assert separator.onnx_execution_provider == ["CPUExecutionProvider"]
     assert separator.use_autocast is False
+
+
+def test_on_a_mac_the_network_is_swapped_for_mlxs_and_torchs_weights_go(monkeypatch) -> None:
+    """Loaded on the CPU (the library alone would pick MPS), read into the MLX network, and emptied."""
+
+    _install_fake_audio_separator(monkeypatch)
+    loaded = torch.nn.Linear(2, 2)
+    monkeypatch.setattr(vocal_separation.accel, "install_axis_attention", lambda model: pytest.fail("torch's tier"))
+    seen: list[int] = []
+
+    class Network(torch.nn.Module):
+        def __init__(self, model) -> None:
+            super().__init__()
+            seen.append(model.weight.numel())
+
+    metal = types.ModuleType("metal")
+    metal.Network = Network
+    package = sys.modules[vocal_separation.__package__]
+    monkeypatch.setitem(sys.modules, f"{vocal_separation.__package__}.metal", metal)
+    monkeypatch.setattr(package, "metal", metal, raising=False)
+    fake = sys.modules["audio_separator.separator"].Separator
+    load = fake.load_model
+
+    def load_model(self, **kwargs) -> None:
+        load(self, **kwargs)
+        self.model_instance.model_run = loaded
+
+    monkeypatch.setattr(fake, "load_model", load_model)
+
+    separator = _build("mps")
+
+    assert separator.device_at_load == separator.torch_device_cpu
+    assert separator.use_autocast is False
+    assert isinstance(separator.model_instance.model_run, Network) and seen == [4]
+    assert loaded.weight.numel() == 0
+    assert vocal_separation._pinned_separator_device(separator) == "mps"
 
 
 def test_a_renamed_xpu_pin_falls_back_to_the_cpu_and_says_so(monkeypatch) -> None:

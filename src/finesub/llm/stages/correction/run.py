@@ -450,6 +450,13 @@ def _warn_replayed_flawed(run: CorrectionRun) -> None:
             f"沿用了以前按 --accept-flawed 照收的 {len(run.replayed_flawed)} 个纠错窗（{'、'.join(sorted(run.replayed_flawed))}）",
             impact=f"其中 {sum(run.replayed_flawed.values())} 条没有纠错，照用识别原文；这次没有重问",
             action="删掉译后字幕、不带 --accept-flawed 再跑（配置里开着就写 --no-accept-flawed），只重问这些窗")
+    if run.replayed_unsearched:
+        current_reporter().warning(
+            "correction-unsearched-kept",
+            f"沿用了以前有联网搜索没搜成、按 --accept-flawed 放行的 {len(run.replayed_unsearched)} 个纠错窗"
+            f"（{'、'.join(sorted(run.replayed_unsearched))}）",
+            impact="这些窗缺了搜索结果，专名可能不准，也不写进知识库；这次没有重搜",
+            action="删掉译后字幕、不带 --accept-flawed 再跑（配置里开着就写 --no-accept-flawed），只重做这些窗")
 
 
 @dataclass(frozen=True)

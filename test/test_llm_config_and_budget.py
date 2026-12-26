@@ -127,7 +127,7 @@ def test_model_catalog_loads_gemini_tier_facts() -> None:
     # AI Studio's deprecation (2026-10-11) and 3.7 Flash once its quota merged
     # into 3.8's (2026-10-23), so the full-Flash rows are free 3.8 / 3.6 and
     # paid 3.8; free Gemini 4 Hydrogen joined on release (2026-11-12), free Gemini 4 Helium on 2026-12-18.
-    assert len(free_entries) == 8
+    assert len(free_entries) == 9
     assert len(paid_entries) == 2
     assert [(entry.fact_id, entry.api_model_id) for entry in local_entries] == [
         ("local-codex-gpt-6-luna", "gpt-6-luna"),
@@ -279,6 +279,7 @@ def test_thinking_budget_derives_from_level_share_of_output_limit() -> None:
 #: floor, turns the window test red instead of hiding in a WB exclusion. Gemma
 #: is the Gemini exception already in the catalog.
 OUTPUT_BELOW_FLOOR = {
+    "gemini-free-gemma-4-26b": 32_768,
     "gemini-free-gemma-4-31b": 32_768,
 }
 

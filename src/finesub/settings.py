@@ -163,7 +163,7 @@ class Setting:
 
 #: `--accept-flawed`: whether the run goes on past what its retries could not put right -- a transcribed stretch in the
 #: wrong language, a correction window no answer passed for -- or stops there (owner 2026-12-22). Never past the
-#: network, a spent quota or a missing key.
+#: network, a spent quota or a missing key, except where only web searches fail on them (owner 2026-12-25).
 ACCEPT_FLAWED = Setting("run", "accept_flawed", bool, default=False, doc="docs/manual/reference/rerun-and-batch.md")
 
 # ------------------------------------------------------------------ recognition

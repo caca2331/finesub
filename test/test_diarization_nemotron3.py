@@ -235,6 +235,28 @@ def test_only_active_embeds_the_speaking_pairs_in_the_same_batches(monkeypatch):
     assert batches == [2] * 6, "without it every (chunk, track) pair is embedded, as DiariZen does"
 
 
+def test_a_macs_gpu_takes_the_cpu_build_and_its_filterbank_stays_on_the_cpu(monkeypatch):
+    """The CUDA build carries CUDA constants, and Kaldi's filterbank needs float64, which that GPU has not."""
+    from finesub.speech.diarization import ts_runtime
+
+    loads = []
+
+    class Model:
+        def eval(self):
+            return self
+
+        def to(self, device):
+            loads.append(device)
+            return self
+
+    monkeypatch.setattr(ts_runtime, "load_torchscript", lambda path, map_location: loads.append(map_location) or Model())
+    assert backend.embedding_file("mps") == backend.embedding_file("cpu") != backend.embedding_file("cuda")
+    ts_runtime.load_on("x.ts", "mps")
+    ts_runtime.load_on("x.ts", "cuda")
+    assert loads == ["cpu", "mps", "cuda"]
+    assert [ts_runtime.fbank_device(d) for d in ("mps", "cuda", "cpu")] == ["cpu", "cuda", "cpu"]
+
+
 # --- the registry and fetching ---------------------------------------------------------------------
 
 def test_nemotron3_is_the_default():

@@ -43,6 +43,7 @@ name = "本机 Codex"
 
 [llm.presets.my-agent.defaults]
 media = "text"
+retrieval = "native"   # 用 Codex / Claude Code 自带的联网搜索
 
 [llm.presets.my-agent.bindings]
 "correction-text/quality" = "local-codex-gpt-6-luna"
@@ -51,6 +52,8 @@ media = "text"
 ```
 
 换成 Claude Code 时把三行模型名改成 `local-claude-sonnet`（或 `local-claude-opus`）即可。想让 Codex 边听音频边纠错，把模型写成 `local-codex-gpt-6_3-astra`（另绑 `correction-mm/quality`）、`media` 写 `"audio"`（要看画面写 `"video"`），并先[单独登录](#codex-单独登录)。未绑定的 `intermediate` / `efficiency` 格会自动向上沿用 `quality` 的绑定。
+
+`retrieval = "native"` 走订阅自带的搜索，不占搜索服务的免费额度；搜几次由模型自己定，FineSub 限制不了。想改用本地搜索，删掉这一行，或单次加 `--llm-retrieval local`。
 
 #### Codex 单独登录
 

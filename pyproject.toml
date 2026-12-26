@@ -39,21 +39,18 @@ asr = [
   #
   # The CUDA build is cu130: torch bundles cublas64_13 and the patched CT2 is
   # built against CUDA 13 to load exactly that (driver >= 580, Turing and newer).
-  # 2.11 is the last release with a matching torchaudio - it stops there - and
-  # 2.12 changed one ASR transcription in testing.
-  #
-  # 2.9/2.10/2.11 were each run end to end. Against the 2.9 corpus, 2.11 leaves
-  # ASR text identical and separation within 2.75e-4 (SNR 74.42dB, well inside
-  # E0's 71.4dB bar) - close but not bit-identical, so benchmark numbers taken
-  # on 2.9 do not transfer exactly. See README_DEV.md "torch 版本范围".
+  # torchaudio stops at 2.11.0; that build declares no torch constraint and the
+  # few functions used here work under 2.14. 2.14 is also the last line with
+  # cu130 builds, and 2.16 removes the TorchScript loading that Silero and the
+  # voiceprints need. See README_DEV.md "torch 版本范围".
   #
   # Install from download.pytorch.org/whl/cu130: the CUDA builds carry a +cu130
   # local label, and PyPI may serve a build without CUDA.
-  "torch==2.11.0",
+  "torch==2.14.1",
   "torchaudio==2.11.0",
-  "torchvision==0.26.0",
+  "torchvision==0.29.1",
   # Ships a bundled TinyCC, so the compiled path needs no Visual Studio.
-  "triton-windows==3.6.0.post26 ; platform_system == 'Windows'",
+  "triton-windows==3.8.0.post29 ; platform_system == 'Windows'",
   "numpy",
   "soundfile",
   # fw-refine is the only ASR backend, so these are not optional. Pinned exactly:
@@ -82,9 +79,12 @@ asr = [
   # the 8s chunk to 2s: four times the forward passes and a different stem,
   # with no error. Lift the cap only together with the demix runner.
   "audio-separator<0.47",
+  # audio-separator imports it and does not ask for it; librosa stopped bringing it at 1.0
+  "audioread",
   "numba",
-  # Two-signal VAD post-pass (--vad-silero-assist, on by default); ships its model.
-  "silero-vad",
+  # Two-signal VAD post-pass (--vad-silero-assist, on by default) and where the one-pass backends cut and time their
+  # lines; ships its model. Pinned: 6.3 misses more speech (docs/ledgers/decisions.md).
+  "silero-vad==6.2.1",
   # Second-model verification evidence (--qwen-verify, docs/vad-asr.md):
   # Qwen3-ASR-0.6B-hf through native transformers (~100MB pip increment;
   # the 1.5GB model downloads to the HF cache on first use, like the
@@ -112,14 +112,14 @@ asr = [
 # `[asr]` with AMD's Windows torch line instead of the CUDA one. AMD publishes
 # Windows ROCm wheels only at repo.radeon.com, and that line stops at 2.9.1
 # (rocm-rel-7.2.1, checked 2026-09-17) -- so `[asr]` would replace the user's
-# ROCm torch with the CUDA-less PyPI 2.11.0, silently, and the card would go
+# ROCm torch with the CUDA-less PyPI build, silently, and the card would go
 # unused. None of the four bindings above holds here: the HIP CTranslate2 never
 # loads cuBLAS, triton is not used (Windows ROCm runs the separator eager), and
 # AMD ships the matching torchaudio/torchvision itself. 2.9 is also the line the
 # benchmark corpus was taken on (README_DEV.md "torch 版本范围").
 #
 # ⚠ This extra is temporary by construction: when AMD's Windows line reaches
-# 2.11.0, delete it and send Windows + AMD back to `[asr]` (owner 2026-09-17).
+# the `[asr]` version, delete it and send Windows + AMD back to `[asr]` (owner 2026-09-17).
 #
 # ⚠ Everything except the torch line must stay identical to `[asr]` --
 # `test_the_amd_windows_extra_differs_from_asr_only_in_the_torch_line` fails
@@ -140,8 +140,9 @@ asr-win-rocm = [
   "onnx",
   "sentencepiece>=0.2.2",
   "audio-separator<0.47",
+  "audioread",
   "numba",
-  "silero-vad",
+  "silero-vad==6.2.1",
   "transformers>=5.13,<6",
   "opencc-python-reimplemented==0.1.7",
   "pykakasi==2.3.0",
@@ -154,11 +155,10 @@ asr-win-rocm = [
 ]
 # `[asr]` with Intel's XPU torch line instead of the CUDA one. The XPU wheels
 # are published only on download.pytorch.org/whl/xpu, so `[asr]` would replace
-# the user's XPU torch with the CUDA-less PyPI 2.11.0, silently, and the card
-# would go unused. That index carries the whole line -- checked 2026-10-22:
-# win_amd64 torch 2.6.0 through 2.14.1, torchaudio up to 2.11.0, torchvision up
-# to 0.29.1 -- so the 2.11.0 `[asr]` pins have +xpu builds and this extra differs
-# from `[asr]` only by the local tag and the dropped triton line. Of the four
+# the user's XPU torch with the CUDA-less PyPI build, silently, and the card
+# would go unused. It stays at 2.11.0, the version that was run on a real card
+# (Arc 130T, 2026-10-22), while `[asr]` is at 2.14.1: the index has 2.14.1+xpu
+# too, so move this once someone with an Intel card has run it. Of the four
 # torch bindings, only one is ever load-bearing here: CTranslate2 has no Intel
 # GPU backend at all, so ASR stays on the CPU; XPU runs the separator eager, and
 # Intel publishes the matching torchaudio/torchvision itself.
@@ -188,8 +188,9 @@ asr-win-xpu = [
   "onnx",
   "sentencepiece>=0.2.2",
   "audio-separator<0.47",
+  "audioread",
   "numba",
-  "silero-vad",
+  "silero-vad==6.2.1",
   "transformers>=5.13,<6",
   "opencc-python-reimplemented==0.1.7",
   "pykakasi==2.3.0",
@@ -248,7 +249,7 @@ runtime = [
 # (beside `[harness,dev]`) and runs the root suite, so a module-level import of an
 # `[asr]`-only package that the suite reaches turns that job red.
 cloud = [
-  "torch==2.11.0",
+  "torch==2.14.1",
   "torchaudio==2.11.0",
   "numpy",
   "soundfile",
@@ -257,7 +258,7 @@ cloud = [
   "httpx",
   # Transcribe Live, which the Gemini repair asks (speech/joint/live.py): a WebSocket, which httpx does not speak.
   "websocket-client",
-  "silero-vad",
+  "silero-vad==6.2.1",
   # Gemini's sentence-boundary model (speech/joint/sbd.py): ONNX on the CPU, its
   # graph re-exported once with the pre-threshold tensor as an output.
   "onnx",

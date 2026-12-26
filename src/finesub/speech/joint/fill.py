@@ -17,8 +17,8 @@ the rest of the source is costed on its real cuts and overlaps, and the plans ar
 
 A cut piece ends at a limit T or at the middle of a pause in the REACH s before it (owner 2026-11-22); the next starts OVERLAP[0] s
 before that end or at the middle of a pause up to OVERLAP[1] s before it. T is the key's room or PART_SECONDS; where
-that would leave the key under MIN_ROOM, also the point that leaves it exactly MIN_ROOM; for the paid key also the
-hour (or the source's end) past its room, billed, and the points where the rest fits whole into another key's free
+that would leave the key under MIN_ROOM, also the point that leaves it exactly MIN_ROOM; for the paid key also
+PART_SECONDS (or the source's end) past its room, billed, and the points where the rest fits whole into another key's free
 room (both owner 2026-11-10). A key with less than MIN_ROOM s of room takes only a piece that ends the source (rooms
 are judged rounded to 0.1 s). A
 later free end never costs more on rules 1-2; a billed one bills less the earlier it ends while the rest lands on
@@ -41,8 +41,9 @@ from typing import Sequence
 
 from .cuts import OVERLAP, REACH, Breaks, ranked
 
-#: A call's longest audio, overlap included.
-PART_SECONDS = 3600.0
+#: A call's longest audio, overlap included. The server takes 60 min; 58 also fits a day's credit of 40 (one hour at
+#: 40 credits an hour) that one user reported instead of the usual 50 (owner 2026-12-25).
+PART_SECONDS = 3480.0
 #: Room below this takes no cut piece (owner 2026-11-09).
 MIN_ROOM = 600.0
 #: Pauses tried per cut (besides the latest) and per start, for the piece about to go out: the best ranked.

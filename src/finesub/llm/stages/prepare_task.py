@@ -44,8 +44,8 @@ from ..knowledge.base import (
     load_index_texts,
 )
 from ..output_tags import (
-    extract_single_tag_block,
     find_top_level_tag_blocks,
+    last_complete_answer,
     parse_guided_line_items,
     parse_line_items,
 )
@@ -83,11 +83,14 @@ from ..session_checkpoint import SessionCheckpointStore
 from .task_graph import resolve_execution_strategy, window_requests
 from ..token_budget import TokenCounter, default_token_counter
 from ..web_search import (
+    SEARCH_FAILED,
     SearchRequest,
     WebSearchClient,
     extract_results_metadata,
     render_search_results,
     search_results_metadata,
+    settle_searches,
+    unserved_searches,
 )
 
 #: Artifact kinds of the two turns. ``_call_and_parse`` derives the exchange
@@ -137,8 +140,11 @@ def parse_prepare_reply(
     that never picked is invalid, not reused."""
 
     if find_top_level_tag_blocks(text, "context_pack"):
+        # A reply can hold the request blocks too, before the delivery or after it, and those have a
+        # `<keep_entries>` of their own: the delivery's is the first one from the delivery on.
+        delivery = text[last_complete_answer(text, ("context_pack",)) or 0 :]
         style_choice = (
-            style_catalog.choose(find_top_level_tag_blocks(text, STYLE_SELECTION_TAG))
+            style_catalog.choose(find_top_level_tag_blocks(delivery, STYLE_SELECTION_TAG))
             if style_catalog is not None
             else None
         )
@@ -146,14 +152,12 @@ def parse_prepare_reply(
             raw=text,
             context_pack=parse_round2_output(text),
             task_update_feedback=(
-                extract_round_task_feedback(text, count_tokens=count_tokens)
+                extract_round_task_feedback(delivery, count_tokens=count_tokens)
                 if collect_task_feedback
                 else ""
             ),
             keep_entries_raw=tuple(
-                parse_line_items(
-                    extract_single_tag_block(text, "keep_entries", required=False)
-                )
+                parse_line_items(next(iter(find_top_level_tag_blocks(delivery, "keep_entries")), "").strip())
             ),
             style_choice=style_choice,
         )
@@ -248,6 +252,22 @@ def _fill_requests(
     }
 
 
+def _no_fill() -> Dict[str, Any]:
+    """`_fill_requests`'s shape for a task that asked for nothing."""
+
+    return {
+        "entry_details": {},
+        "entry_text": "",
+        "entry_report": {},
+        "missing_entries": [],
+        "ignored_keep_entries": [],
+        "dropped_entry_keys": [],
+        "search_results": [],
+        "search_text": "",
+        "search_report": {},
+    }
+
+
 def _opening_inputs(
     extra_info: str,
     *,
@@ -310,12 +330,18 @@ def _record_delivery(
     token_rows: List[Dict[str, Any]],
     delivery_raw: List[Any],
     collect_task_feedback: bool,
+    search_failure: str,
+    chunk_label: str,
     task_artifact_dir: str | Path | None,
     task_id: str,
 ) -> Dict[str, Any]:
-    """What the task leaves behind once it has delivered; returns the token report."""
+    """What the task leaves behind once it has delivered; returns the token report. ``search_failure``: accepted
+    without all its searches (`settle_searches`), so it says nothing to the knowledge base."""
 
-    if collect_task_feedback and reply.task_update_feedback and task_artifact_dir:
+    if search_failure and task_artifact_dir:  # after the turns' own records, which take it off the task report
+        append_task_artifact(task_artifact_dir, kind="research_flawed", task_id=task_id,
+                             payload={"chunk": chunk_label, "reasons": [SEARCH_FAILED], "error": search_failure})
+    if collect_task_feedback and not search_failure and reply.task_update_feedback and task_artifact_dir:
         append_task_artifact(
             task_artifact_dir,
             kind="research_task_feedback",
@@ -400,7 +426,8 @@ def run_prepare_task(
     earlier_chunks: str = "",
     # The media tracks' items in this transcript's stretch (`research.research_side_tracks`), "" for none.
     side_tracks: str = "",
-    # `--accept-flawed`: a delivery whose only fault is its style pick is taken without one.
+    # `--accept-flawed`: a delivery whose only fault is its style pick is taken without one, and the task goes on
+    # when a search of its could not be asked (`settle_searches`).
     accept_flawed: bool = False,
 ) -> Dict[str, Any]:
     """Run the preparation task; return the research-context payload."""
@@ -572,19 +599,12 @@ def run_prepare_task(
                            plain_retry=not first_block.units)
     report_ladder_outcome(first_outcome, what="preparation task")
     messages, reply = first_outcome.result
+    settle = partial(settle_searches, where=f"准备任务{f'分块 {chunk_label}' if chunk_label else ''}",
+                     accept_flawed=accept_flawed)
+    search_failure = settle(unserved_searches(delivery_raw[-1] if delivery_raw else None))
 
     requests = reply.requests or ResearchRound1Result()
-    fill: Dict[str, Any] = {
-        "entry_details": {},
-        "entry_text": "",
-        "entry_report": {},
-        "missing_entries": [],
-        "ignored_keep_entries": [],
-        "dropped_entry_keys": [],
-        "search_results": [],
-        "search_text": "",
-        "search_report": {},
-    }
+    fill = _no_fill()
     if not reply.delivered:
         fill = _fill_requests(
             requests,
@@ -616,6 +636,8 @@ def run_prepare_task(
                 },
             )
 
+        search_failure = settle([result.unserved for result in fill["search_results"]])
+
         def _second_turn(search_text: str) -> PrepareReply:
             history = [
                 *messages,
@@ -645,6 +667,8 @@ def run_prepare_task(
         token_rows=token_rows,
         delivery_raw=delivery_raw,
         collect_task_feedback=collect_task_feedback,
+        search_failure=search_failure,
+        chunk_label=chunk_label,
         task_artifact_dir=task_artifact_dir,
         task_id=task_id,
     )
@@ -669,6 +693,7 @@ def run_prepare_task(
         correct_only=profile.correct_only,
         token_report=token_report,
         extra_info=extra_info,
+        searched=not search_failure,
     )
 
 
@@ -721,12 +746,14 @@ def _payload(
     correct_only: bool,
     token_report: Mapping[str, Any],
     extra_info: str = "",
+    searched: bool = True,
 ) -> Dict[str, Any]:
     """The payload persisted as ``research-context.json``.
 
     ``rounds.round1`` / ``rounds.round2`` say "did the ask half / the digest
     half happen"; ``rounds.task_flow`` and ``rounds.tool_round`` say what
     actually ran. ``extra_info``: the user's notes, which may name a game glossary (`glossary_store.selection`).
+    ``searched`` False: a search of its could not be asked, accepted under `--accept-flawed`.
     """
 
     entry_details = fill["entry_details"]
@@ -750,6 +777,7 @@ def _payload(
     else:
         keep_entries = sorted(entry_details)[:KB_WINDOW_TOTAL_ENTRIES]
     context_pack = reply.context_pack or ContextPack()
+    reasons = [*([] if searched else [SEARCH_FAILED]), *(["style_pick"] if reply.unpicked else [])]
     return {
         "context_pack": context_pack.to_dict(),
         "keep_entries": keep_entries,
@@ -787,5 +815,5 @@ def _payload(
         # a resume and every window read the same pick (auto-style plan §5).
         **({"style_selection": style_choice.to_dict()} if style_choice is not None else {}),
         **({"glossary_selection": glossary_selection} if glossary_selection else {}),
-        **({"flawed": {"reasons": ["style_pick"]}} if reply.unpicked else {}),
+        **({"flawed": {"reasons": reasons}} if reasons else {}),
     }

@@ -52,6 +52,68 @@ def test_manifest_model_preflight_only_checks_pending_whisper(monkeypatch, tmp_p
         pipeline._refuse_local_asr_that_cannot_run(str(tmp_path / "sample.wav"), output, {"model_name": "medium"}, stage)
 
 
+@pytest.mark.parametrize("options, stage, there, refused", [
+    ({}, "raw-srt", (), True),
+    ({}, "vocal", (), True),
+    ({}, "vocal", ("vocal_audio",), False),  # separated already
+    ({}, "raw-srt", ("vocal_audio",), True),  # recognition is still to run
+    ({}, "raw-srt", ("aligned_json",), False),
+    ({}, "aligned", ("stable_json",), True),
+    ({"separate": False}, "vocal", (), False),  # a transcode
+    ({"separate": False}, "raw-srt", (), True),
+    ({"asr": "mai2"}, "vocal", (), True),  # stopping at the vocal separates, whoever would transcribe
+    ({"asr": "moss-local"}, "vocal", (), True),
+    ({"asr": "mai2"}, "raw-srt", (), False),
+])
+def test_a_task_whose_slow_steps_have_no_card_is_stopped_when_built(
+    monkeypatch, tmp_path, reported, options, stage, there, refused
+):
+    from finesub.speech.runtime import device
+
+    monkeypatch.setattr(device, "slow_steps_refusal", lambda tier, dev: "no card")
+    monkeypatch.setattr(device, "resolve_asr_device", lambda *a, **k: "cuda")
+    source, output = tmp_path / "talk.wav", tmp_path / "o" / "talk.srt"
+    source.write_bytes(b"")
+    paths = pipeline.default_pipeline_paths(source, output_path=output)
+    paths.vocal_audio.parent.mkdir(parents=True)
+    for name in there:
+        getattr(paths, name).write_text("{}")
+    row = {"source": str(source), "output": str(output), "stage": stage, "asr": "local", **options}
+    if refused:
+        with pytest.raises(ValueError, match="talk.wav: no card"):
+            pipeline.build_item(row)
+    else:
+        pipeline.build_item(row)
+
+
+def test_separation_turned_off_in_the_config_needs_no_card_at_the_vocal(monkeypatch, tmp_path, reported):
+    from finesub.speech.runtime import device
+
+    monkeypatch.setattr(device, "slow_steps_refusal", lambda tier, dev: "no card")
+    monkeypatch.setattr(pipeline.settings, "SEPARATE", types.SimpleNamespace(resolve=lambda given: given is True))
+    (tmp_path / "talk.wav").write_bytes(b"")
+    row = {"source": str(tmp_path / "talk.wav"), "output": str(tmp_path / "talk.srt"), "stage": "vocal"}
+    pipeline.build_item(row)
+    with pytest.raises(ValueError, match="no card"):
+        pipeline.build_item({**row, "separate": True})
+
+
+def test_recognition_on_the_cpu_of_a_machine_with_a_card_is_said_when_the_task_is_built(
+    monkeypatch, tmp_path, reported
+):
+    from finesub.speech.runtime import device
+
+    monkeypatch.setattr(device, "xpu_usable", lambda: True)
+    monkeypatch.setattr(device, "cuda_usable", lambda: False)
+    (tmp_path / "talk.wav").write_bytes(b"")
+    row = {"source": str(tmp_path / "talk.wav"), "output": str(tmp_path / "talk.srt"), "gpu_tier": "standard",
+           "asr": "local"}
+    pipeline.build_item({**row, "stage": "vocal"})
+    assert reported.codes() == []
+    pipeline.build_item({**row, "stage": "raw-srt"})
+    assert reported.codes() == ["cpu-fallback"] and "1–2 倍" in reported.warnings[0].impact
+
+
 def _item(label: str, stages: dict) -> BatchItem:
     return BatchItem(label=label, stages=stages, payload=label)
 

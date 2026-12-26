@@ -40,7 +40,7 @@ uv pip install yt-dlp
 python -m venv .venv
 .venv\Scripts\activate
 
-pip install torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu130
+pip install torch==2.14.1 torchaudio==2.11.0 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
 pip install -e ".[asr,harness]"
 pip install --force-reinstall --no-deps "https://github.com/caca2331/finesub/releases/download/ct2-4.8.1%2Bfinesub0.8.0/ctranslate2-4.8.1+finesub0.8.0.cu130-cp312-cp312-win_amd64.whl"
 ```
@@ -52,12 +52,12 @@ pip install --force-reinstall --no-deps "https://github.com/caca2331/finesub/rel
 | 平台 + 硬件 | PyTorch 装法 | 项目 extra | 补丁版 CTranslate2 文件名特征 |
 | --- | --- | --- | --- |
 | Linux（含 WSL2）+ NVIDIA | `--index-url https://download.pytorch.org/whl/cu130` | `.[asr,harness]` | `cu130` + `manylinux` |
-| Linux + AMD | `--index-url https://download.pytorch.org/whl/rocm7.1`（系统另需 ROCm 7.2） | `.[asr,harness]` | `rocm7.2` + `manylinux` |
+| Linux + AMD | `--index-url https://download.pytorch.org/whl/rocm7.2`（系统另需 ROCm 7.2） | `.[asr,harness]` | `rocm7.2` + `manylinux` |
 | Windows + AMD（Win11 / RX 7000、9000 或 Strix APU） | 从 `repo.radeon.com/rocm/windows/rocm-rel-7.2.1/` 先装 ROCm SDK 四件，再装 `2.9.1+rocm7.2.1` 三件套 | `.[asr-win-rocm,harness]` | `rocm7.2` + `win_amd64` |
 | Windows + Intel Arc（Arc A/B 独显或带 Arc 核显的 Core Ultra / Python 3.12） | `--index-url https://download.pytorch.org/whl/xpu` 装 `2.11.0+xpu` 三件套 | `.[asr-win-xpu,harness]` | `cu130` + `win_amd64`（识别在 CPU 上跑，不依赖 N 卡驱动） |
-| macOS（Apple Silicon） | 直接装 PyPI `torch==2.11.0 torchaudio==2.11.0 torchvision==0.26.0` | `.[asr,harness]` | `cpu` + `macosx`（本地识别默认走 MLX，`--device cpu` 时用它；其余阶段在 CPU 上） |
+| macOS（Apple Silicon） | 直接装 PyPI `torch==2.14.1 torchaudio==2.11.0 torchvision==0.29.1` | `.[asr,harness]` | `cpu` + `macosx`（只有 `--device cpu` 时的识别用它；默认识别与人声分离走 MLX，其余较慢的步骤走 PyTorch 的 MPS） |
 
-> **AMD 显卡补充**：Linux + AMD 同时带有 PyTorch 的 ROCm 7.1 运行库与系统 ROCm 7.2；Windows + AMD 的补丁 wheel 直接读取第 1 步装的 ROCm SDK，**不用改 `PATH`**。两份 ROCm 补丁 wheel 均缺少实卡验收；结果异常时先加 `--device cpu` 对照，识别报错可改用同平台的 `cu130` wheel 让识别退回 CPU，人声分离与校验依然走 GPU 加速。
+> **AMD 显卡补充**：Linux + AMD 同时带有 PyTorch 自带的 ROCm 7.2 运行库与系统 ROCm 7.2；Windows + AMD 的补丁 wheel 直接读取第 1 步装的 ROCm SDK，**不用改 `PATH`**。两份 ROCm 补丁 wheel 均缺少实卡验收；结果异常时先加 `--device cpu` 对照，识别报错可改用同平台的 `cu130` wheel 让识别退回 CPU，人声分离与校验依然走 GPU 加速。
 
 <details>
 <summary>展开查看 Windows + AMD / Intel 显卡的完整安装命令</summary>
@@ -107,7 +107,7 @@ pip install -e ".[cloud,harness]"
 pip install -e ".[asr,cloud,harness]"
 ```
 
-- **Linux 纯 CPU 环境**：请先执行 `pip install torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cpu`，再装 `.[cloud,harness]`，避免默认拉下 CUDA 版 torch。
+- **Linux 纯 CPU 环境**：请先执行 `pip install torch==2.14.1 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cpu`，再装 `.[cloud,harness]`，避免默认拉下 CUDA 版 torch。
 - 首次使用任一云端转写后端时，会自动下载一个各家共用的约 **1.1 GB** 分句模型（仅装 `[cloud]` 时因无 `transformers`，`--asr-aligner auto` 会静默跳过强制对齐）。
 
 ## 安装补丁版 CTranslate2
@@ -128,7 +128,7 @@ FineSub 的高精度词级时间轴依赖打过补丁的 CTranslate2，**PyPI �
 
 ```powershell
 # 1. 确认 torch 带对应平台后缀且检测到显卡
-#    期望后缀：NVIDIA +cu130 / Linux AMD +rocm7.1 / Win AMD +rocm7.2.1 / Intel +xpu / macOS 无后缀
+#    期望后缀：NVIDIA +cu130 / Linux AMD +rocm7.2 / Win AMD +rocm7.2.1 / Intel +xpu / macOS 无后缀
 python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 #    Intel Arc 显卡改跑下面这行：
 # python -c "import torch; print(torch.__version__, torch.xpu.is_available(), torch.xpu.get_device_name(0))"

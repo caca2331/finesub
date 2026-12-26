@@ -1157,6 +1157,24 @@ def test_on_demand_tools_install_only_when_the_command_needs_them(
     assert installed == ["yt-dlp"]
 
 
+def test_a_failed_update_leaves_the_installed_downloader_in_use(tmp_path: Path, monkeypatch, capsys) -> None:
+    shell = _manifest_shell(tmp_path, monkeypatch)
+    root = shell.paths.runtime / "yt-dlp"
+    (root / "2026.1.1" / "yt_dlp").mkdir(parents=True)
+    (root / "2026.1.1" / "yt_dlp" / "__init__.py").write_bytes(b"")
+    shell.resources._write_pointer(root / "current.json", "2026.1.1")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("no route")
+
+    monkeypatch.setattr(shell.resources, "install", fail)
+
+    shell._ensure_capabilities(["https://example.test/v"])
+
+    assert shell._yt_dlp_python_path() == [root / "2026.1.1"]
+    assert "this run uses 2026.1.1" in capsys.readouterr().err
+
+
 def test_the_token_counter_is_fetched_for_llm_runs_only(
     tmp_path: Path, monkeypatch
 ) -> None:

@@ -24,9 +24,11 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import difflib
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -68,6 +70,7 @@ from finesub_bootstrap.locks import (
 )
 from finesub_bootstrap import runtime_health, secrets
 from finesub_bootstrap.migrations import apply_pending
+from finesub_bootstrap.run_options import RUN_OPTIONS
 from finesub_bootstrap.processes import no_window
 from finesub_bootstrap.paths import (
     BIG_DATA_NAMES,
@@ -421,6 +424,29 @@ def render_usage() -> str:
     return USAGE_HEADER + "\n".join(rows) + "\n"
 
 
+def run_arguments_problem(arguments: Sequence[str]) -> str:
+    """What makes this command line no run at all, or "". Only what is certain: the pipeline's parser judges the rest."""
+
+    runnable = _runs_several(arguments) or bool({"-h", "--help"} & set(arguments))
+    for token in arguments:
+        if token == "--":
+            return ""
+        # As argparse reads them: a token with a space, a lone dash or a negative number is a value, not an option.
+        if not token.startswith("-") or " " in token or re.fullmatch(r"-|-\d+(\.\d*)?|-\.\d+", token):
+            runnable = True  # a source, or an option's value: which one takes knowing the parser
+            continue
+        name = token.split("=", 1)[0]
+        known = (
+            any(option.startswith(name) for option in RUN_OPTIONS)
+            if token.startswith("--")
+            else token[:2] in RUN_OPTIONS
+        )
+        if not known:
+            close = difflib.get_close_matches(name, RUN_OPTIONS, n=1)
+            return f"没有 {name} 这个选项" + (f"，是不是 {close[0]}？" if close else "。")
+    return "" if runnable else "没有给要转写的文件或网址。"
+
+
 @dataclass(frozen=True, slots=True)
 class _RunPlan:
     """Where one pipeline run writes, and where its result is wanted."""
@@ -470,12 +496,15 @@ def _runs_several(arguments: Sequence[str]) -> bool:
     therefore not seen here; the pipeline still refuses it, loudly.
     """
 
-    if any(
-        argument == flag or argument.startswith(f"{flag}=")
-        for argument in arguments
-        for flag in _BATCH_FLAGS
-    ):
-        return True
+    for argument in arguments:
+        name = argument.split("=", 1)[0]
+        # Shortened as argparse allows: `--resume` is `--resume-batch`.
+        if name in _BATCH_FLAGS or (
+            name.startswith("--")
+            and len(meant := [option for option in RUN_OPTIONS if option.startswith(name)]) == 1
+            and meant[0] in _BATCH_FLAGS
+        ):
+            return True
     leading = 0
     for argument in arguments:
         if argument.startswith("-"):
@@ -669,6 +698,13 @@ class Shell:
         # covers the Pythons whose `shutil.which` ignores it), and inherited by
         # everything it starts.
         os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
+        if command not in COMMANDS_BY_NAME:
+            # Before the data directory, the lease and the runtime: on a new machine a mistyped option would
+            # otherwise ask where the data goes and download gigabytes before the pipeline's parser refuses it.
+            problem = run_arguments_problem(arguments)
+            if problem:
+                print(f"finesub: {problem}\n用法见 `finesub --help`。", file=sys.stderr)
+                return 2
         if command != "uninstall":
             # Cheap (one small JSON read) and needed before anything touches
             # personal data -- which is everything except tearing it down.
@@ -2199,14 +2235,26 @@ class Shell:
     def _ensure_resource(self, resource_id: str, reason: str) -> None:
         if self._system_tool(resource_id) is not None:
             return
-        if self.resources.status(resource_id).state == "ready":
+        self.resources.follow_upstream(resource_id)
+        status = self.resources.status(resource_id)
+        if status.state == "ready":
             self.resources.prune_other_versions(resource_id)
             return
         print(
-            f"{resource_id} is missing ({reason}); downloading it now.",
+            f"{resource_id} {status.installed_version} is being updated to {status.version}."
+            if status.usable
+            else f"{resource_id} is missing ({reason}); downloading it now.",
             file=sys.stderr,
         )
-        self.resources.install(resource_id, _print_progress, stage=_print_stage)
+        try:
+            self.resources.install(resource_id, _print_progress, stage=_print_stage)
+        except Exception as error:
+            if not status.usable:
+                raise
+            print(
+                f"\nWarning: {resource_id} could not be updated ({error}); this run uses {status.installed_version}.",
+                file=sys.stderr,
+            )
         print(file=sys.stderr)
 
     def _ensure_capabilities(self, arguments: Sequence[str]) -> None:
@@ -2347,9 +2395,8 @@ class Shell:
 
     def _yt_dlp_python_path(self) -> list:
         # Imported, not executed, so it joins PYTHONPATH rather than PATH.
-        if self.resources.active_version("yt-dlp") is None:
-            return []
-        return [self.resources.install_path("yt-dlp")]
+        directory = self.resources.active_path("yt-dlp")
+        return [] if directory is None else [directory]
 
     def _addon_report(self, addon: addons.Addon) -> str:
         if self.runtime.development_python is not None:

@@ -29,7 +29,8 @@ from ...routing.config import (
 )
 from ...exchange_log import ExchangeLogger
 from ...grouping import Grouping, expand_sources
-from ...knowledge.base import load_entry_texts
+from ...knowledge.base import append_task_artifact, load_entry_texts
+from ...knowledge.feedback import UNSEARCHED_ARTIFACT_KIND, UNSEARCHED_WINDOW
 from ...output_protocol import (
     CsvValidationResult,
     TranslatedCsvSegment,
@@ -262,13 +263,13 @@ class ResumeLedger:
         the variant the record names. A record naming a variant or tier that no longer exists (a deleted
         variant) counts as one that no longer passes: it is redone, never an error. Which prompt version
         answered it is not asked (`commit.window_prompt_version`). A window accepted flawed is replayed as it was
-        accepted, and only while the run accepts such windows."""
+        accepted, and only while the run accepts such windows; so is one of whose own searches some failed."""
 
         record = self.record(window.chunk_id) if self.enabled else None
         if not record or record.get("split_into"):
             return None
         flawed = bool(record.get("flawed"))
-        if flawed and not self.accept_flawed:
+        if (flawed or record.get("unsearched") == UNSEARCHED_WINDOW) and not self.accept_flawed:
             return None
         if record.get("input_hash_core") != _window_input_hash(window):
             return None
@@ -395,6 +396,8 @@ class RequestTurnProduct:
     #: entries), so the delivery turn recomposes the exact same opening.
     carried_entries_text: str = ""
     requested_search: bool = False
+    #: Why a search of the window's could not be asked, accepted under `--accept-flawed` (`web_search.settle_searches`).
+    search_failure: str = ""
     requested_entries: bool = False
     #: The request turn already delivered the window: the attempt loop
     #: validates this ``LLMCallResult`` as attempt 0 instead of calling.
@@ -542,6 +545,8 @@ class CorrectionRun:
     answered_flawed: int = 0
     #: windows an earlier run accepted flawed and this one replayed: the same count (`note_replay`)
     replayed_flawed: Dict[str, int] = field(default_factory=dict)
+    #: and those it accepted without all their searches
+    replayed_unsearched: List[str] = field(default_factory=list)
     _tally_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def count_repair_round(self) -> None:
@@ -593,11 +598,25 @@ class CorrectionRun:
         with self._tally_lock:
             self.proofread_windows[status] = self.proofread_windows.get(status, 0) + 1
 
+    def record_unsearched(self, window: SubtitleWindow, scope: str, error: str) -> None:
+        """Record that ``window`` stands without all its searches (``scope``: whose they were), for the knowledge update
+        to leave it out (`knowledge.materials.load_unsearched_windows`) and for the task report."""
+
+        if self.task_artifact_dir:
+            append_task_artifact(self.task_artifact_dir, kind=UNSEARCHED_ARTIFACT_KIND, task_id=self.task_id, payload={
+                "chunk_id": window.chunk_id, "scope": scope, "error": error,
+                "start": round(window.segments[0].start, 3), "end": round(window.segments[-1].end, 3)})
+
     def note_replay(self, window: SubtitleWindow) -> None:
         """Count a window replayed from the ledger when another prompt version answered it, or when it was accepted
-        flawed, as the drivers commit it: a record read but not replayed is not counted."""
+        flawed or without all its searches, as the drivers commit it: a record read but not replayed is not counted."""
 
         record = self.ledger.record(window.chunk_id) or {}
+        if record.get("unsearched"):  # again: a run since may have stopped on an answer that passed
+            self.record_unsearched(window, record["unsearched"], "kept from an earlier run")
+        if record.get("unsearched") == UNSEARCHED_WINDOW:
+            with self._tally_lock:
+                self.replayed_unsearched.append(window.chunk_id)
         if record.get("flawed"):
             with self._tally_lock:
                 self.replayed_flawed[window.chunk_id] = len(record["flawed"].get("uncorrected") or ())

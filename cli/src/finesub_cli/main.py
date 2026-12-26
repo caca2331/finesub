@@ -16,7 +16,9 @@ _VENDOR = Path(__file__).resolve().parent / "_vendor"
 #: What this front end says beyond the command list: where a managed install
 #: puts things. The commands themselves come from the shared table, so this
 #: help cannot drift from what dispatches.
-ENVIRONMENT_HELP = """
+ENVIRONMENT_HELP = """\
+  finesub --version                     Print the installed version
+
 Environment:
   FINESUB_HOME   Where the managed runtime and downloads live (default:
                  %LOCALAPPDATA%\\FineSub). Settings, API keys and the knowledge
@@ -137,7 +139,20 @@ def main(argv: list[str] | None = None) -> int:
     if not arguments or arguments[0] in {"-h", "--help", "help"}:
         print(usage(), end="")
         return 0 if arguments else 2
+    if arguments[0] == "--version":
+        print(f"finesub {installed_version() or '(source checkout)'}")
+        return 0
     _ensure_vendor_on_path()
+    from finesub_bootstrap.locks import LockFileError
+
+    try:
+        return _dispatch(arguments)
+    except LockFileError as error:
+        print(f"finesub: {error}", file=sys.stderr)
+        return 1
+
+
+def _dispatch(arguments: list[str]) -> int:
     shell = _shell()
     check = _update_check(shell.paths, arguments[0])
     if check is not None:

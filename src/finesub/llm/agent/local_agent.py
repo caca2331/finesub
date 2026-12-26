@@ -91,6 +91,8 @@ SENSITIVE_ENV_NAMES = frozenset(
         "GEMINI_PAID",
         "EXA_KEYS",
         "TAVILY_KEYS",
+        "PARALLEL_KEYS",
+        "NIMBLE_KEYS",
     }
 )
 ENV_ALLOWLIST = frozenset(

@@ -19,7 +19,8 @@ CPU 运行使用 patched CTranslate2；缺少其 trace 扩展必须报错。
 运行版本从已安装包读取，模型 revision 和 trace 来源只进入 metadata。
 
 Apple Silicon 的 `auto` 使用 `standard` 档；MLX 识别会提示该平台为实验状态。
-尚未移植的 torch 阶段继续使用 CPU。任务切换后端续跑时保留已有 partial，
+识别之后的 Qwen 裁判也在 GPU 上（torch 的 `mps`，float32），等 Whisper 放掉再加载：边解码边预载不省时间，峰值多 1.5 GiB。
+其余阶段在哪跑见 [`gpu-profiles.md`「厂商：AMD 与 Apple」](gpu-profiles.md#厂商amd-与-apple2026-09-17)。任务切换后端续跑时保留已有 partial，
 只记日志并在 aligned metadata 的 `backend_history` / `backend_note` 留下来源记录；
 旧 partial 没有这条记录时按 `fw-refine` 记（此前只有这一个后端），同一后端续跑不留 note；来源记录不进兼容键。
 stable 的补救按 aligned 记的后端重听，但这次运行不走 MLX 时（显式 CPU、没有 MLX 的机器）改用同一模型的 CT2 版；

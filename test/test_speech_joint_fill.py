@@ -75,58 +75,58 @@ def test_hard_cut_wins_over_a_pause_that_would_bill_more():
 
 
 def test_the_paid_keys_free_room_takes_a_cut_piece_when_that_saves_the_balance():
-    # codex's case: the free key's hour and the paid key's whole rest would bill 260 s
+    # codex's case: one full call on the free key and the paid key's whole rest would bill 380 s
     plan = F.plan(5000, [(0, 0)], [K(4100), K(1200, paid=True)], [])
-    assert spans(*plan) == [(0, 1200, 1), (1140, 4740, 0), (4680, 5000, 0)]
+    assert spans(*plan) == [(0, 1200, 1), (1140, 4620, 0), (4560, 5000, 0)]
     assert sum(p.billed for p in plan) == 0
 
 
 @pytest.mark.parametrize("keys, expected", [
-    ([K(4100), K(0, paid=True)], [(0, 3500.0, 0), (3440.0, 4040.0, 0), (3980.0, 5000, 1)]),  # 1020 s billed, not 1460
-    ([K(4100)], [(0, 3500.0, 0), (3440.0, 4040.0, 0)]),  # free mode: transcribed to 4040, not 3600
+    ([K(3980), K(0, paid=True)], [(0, 3380.0, 0), (3320.0, 3920.0, 0), (3860.0, 4880, 1)]),  # 1020 s billed, not 1460
+    ([K(3980)], [(0, 3380.0, 0), (3320.0, 3920.0, 0)]),  # free mode: transcribed to 3920, not 3480
 ])
 def test_a_cut_that_leaves_the_key_ten_minutes_is_tried(keys, expected):
     # codex's case: the three longest pauses each leave the key under MIN_ROOM
-    pauses = [(3590.0, 4.0), (3580.0, 3.0), (3570.0, 2.0), (3500.0, 1.0)]
-    assert spans(*F.plan(5000, [(0, 0)], keys, pauses)) == expected
+    pauses = [(3470.0, 4.0), (3460.0, 3.0), (3450.0, 2.0), (3380.0, 1.0)]
+    assert spans(*F.plan(4880, [(0, 0)], keys, pauses)) == expected
 
 
 @pytest.mark.parametrize("keys, expected", [
-    ([K(1000), K(4100), K(0, paid=True)], [(0, 1000, 0), (940, 4440, 1), (4380, 4980, 1), (4920, 6000, 2)]),
-    ([K(1000), K(4100)], [(0, 1000, 0), (940, 4440, 1), (4380, 4980, 1)]),
+    ([K(1000), K(3980), K(0, paid=True)], [(0, 1000, 0), (940, 4320, 1), (4260, 4860, 1), (4800, 5880, 2)]),
+    ([K(1000), K(3980)], [(0, 1000, 0), (940, 4320, 1), (4260, 4860, 1)]),
 ])
 def test_where_one_cut_lands_does_not_hide_a_later_keys_ten_minute_cut(keys, expected):
-    # codex's round-2 case: a pause at 900 would move key b's window onto the pause at 4330; the ten-minute limit
-    # makes b's cut not depend on where a's lands (billed 1080 s, not 1520; free mode reaches 4980 s, not 4540)
-    pauses = [(900.0, 1.0), (970.0, 4.0), (980.0, 3.0), (990.0, 2.0), (995.0, 0.1), (4330.0, 1.0)]
-    assert spans(*F.plan(6000, [(0, 0)], keys, pauses)) == expected
+    # codex's round-2 case: a pause at 900 would move key b's window onto the pause at 4210; the ten-minute limit
+    # makes b's cut not depend on where a's lands (billed 1080 s, not 1520; free mode reaches 4860 s, not 4420)
+    pauses = [(900.0, 1.0), (970.0, 4.0), (980.0, 3.0), (990.0, 2.0), (995.0, 0.1), (4210.0, 1.0)]
+    assert spans(*F.plan(5880, [(0, 0)], keys, pauses)) == expected
 
 
 def test_a_key_used_twice_still_lets_the_cut_go_on_a_pause():
     # keys compare by their room as planning began: the cut moving key a's later room does not outrank the seam
-    plan = F.plan(7200, [(0, 0)], [K(4235), K(4235)], [(3580.0, 2.0), (3510.0, 1.5)])
-    assert spans(*plan) == [(0, 3580.0, 0), (3510.0, 7110.0, 1), (7050.0, 7200, 0)]
+    plan = F.plan(6960, [(0, 0)], [K(4235), K(4235)], [(3460.0, 2.0), (3390.0, 1.5)])
+    assert spans(*plan) == [(0, 3460.0, 0), (3390.0, 6870.0, 1), (6810.0, 6960, 0)]
 
 
 @pytest.mark.parametrize("total, pauses", [
-    (4000, [(3481.0, 1.0), (3570.0, 4.0), (3580.0, 3.0), (3590.0, 2.0)]),  # codex's round-3 case: 3570 s billed before
-    (4000, []),
+    (3880, [(3361.0, 1.0), (3450.0, 4.0), (3460.0, 3.0), (3470.0, 2.0)]),  # codex's round-3 case: 3450 s billed before
+    (3880, []),
 ])
 def test_a_billed_piece_ends_where_the_rest_fits_a_key_too_small_to_cut(total, pauses):
-    # the rest from 3401 is 599 s, the small key's room: 3461 s billed (owner 2026-11-10: a hard cut is fine there)
-    assert spans(*F.plan(total, [(0, 0)], [K(599), K(0, paid=True)], pauses)) == [(0, 3461.0, 1), (3401.0, 4000, 0)]
+    # the rest from 3281 is 599 s, the small key's room: 3341 s billed (owner 2026-11-10: a hard cut is fine there)
+    assert spans(*F.plan(total, [(0, 0)], [K(599), K(0, paid=True)], pauses)) == [(0, 3341.0, 1), (3281.0, 3880, 0)]
 
 
-def test_a_rest_under_the_hour_is_billed_only_up_to_where_a_free_key_takes_the_rest():
+def test_a_rest_under_one_call_is_billed_only_up_to_where_a_free_key_takes_the_rest():
     assert spans(*F.plan(3000, [(0, 0)], [K(599), K(0, paid=True)], [(2930.0, 1.0)])) == [(0, 2461.0, 1), (2401.0, 3000, 0)]
 
 
 def test_free_pieces_after_a_billed_one_cost_the_same_put_first():
-    # codex's round-4 case: billed [0,3481] then 1122 s and 517 s free; the same 3481 s billed with the free hour first
-    plan = F.plan(5000, [(0, 0)], [K(1122), K(517), K(0, paid=True)],
-                  [(3481.0, 1.0), (3587.0, 4.0), (3592.0, 3.0), (3597.0, 2.0)])
-    assert spans(*plan) == [(0, 1122, 0), (1062.0, 4543.0, 2), (4483.0, 5000, 1)]
-    assert sum(p.billed for p in plan) == 3481
+    # codex's round-4 case: billed [0,3361] then 1122 s and 517 s free; the same 3361 s billed with the free hour first
+    plan = F.plan(4880, [(0, 0)], [K(1122), K(517), K(0, paid=True)],
+                  [(3361.0, 1.0), (3467.0, 4.0), (3472.0, 3.0), (3477.0, 2.0)])
+    assert spans(*plan) == [(0, 1122, 0), (1062.0, 4423.0, 2), (4363.0, 4880, 1)]
+    assert sum(p.billed for p in plan) == 3361
 
 
 def test_the_paid_keys_small_free_room_takes_no_free_cut_piece():
@@ -151,7 +151,7 @@ def test_a_billed_piece_on_a_paid_key_with_little_free_room_can_miss_the_cheapes
     assert all(p.billed or p.end == total or [K(200), K(paid_room)][p.key].room >= F.MIN_ROOM for p in plan)
 
 
-@pytest.mark.parametrize("room", [689, 690, 691, 3599, 3600, 3601, 4199, 4200, 4201])
+@pytest.mark.parametrize("room", [689, 690, 691, 3479, 3480, 3481, 4079, 4080, 4081])
 @pytest.mark.parametrize("paid", [False, True])
 def test_every_piece_keeps_the_rules_around_the_room_boundaries(room, paid):
     keys = [K(room), K(1500), *([K(300, paid=True)] if paid else [])]
@@ -173,7 +173,7 @@ def test_every_piece_keeps_the_rules_around_the_room_boundaries(room, paid):
 def test_pieces_the_balance_pays_come_after_the_free_ones():
     plan = F.plan(4 * 3600, [(0, 0)], [K(2000), K(3000), K(500, paid=True)], [])
     assert [p.key for p in plan[:2]] == [0, 1] and all(p.key == 2 for p in plan[2:])
-    assert all(p.end - p.start <= F.PART_SECONDS for p in plan)  # the hour includes the overlap
+    assert all(p.end - p.start <= F.PART_SECONDS for p in plan)  # the limit includes the overlap
 
 
 @pytest.mark.parametrize("room, expected", [
@@ -194,9 +194,9 @@ def test_without_a_paid_key_the_free_hours_fill_and_the_plan_stops_short():
     assert F.plan(3000, [(0, 0)], [K(100), K(200)], []) == []
 
 
-def test_a_long_source_is_cut_on_a_pause_within_the_hour():
-    plan = F.plan(5000, [(0, 0)], [K(0, paid=True)], [(3580.0, 2.0), (3550.0, 2.0)])  # 3550: past REACH
-    assert spans(*plan) == [(0, 3580.0, 0), (3520.0, 5000, 0)]
+def test_a_long_source_is_cut_on_a_pause_within_one_call():
+    plan = F.plan(5000, [(0, 0)], [K(0, paid=True)], [(3460.0, 2.0), (3430.0, 2.0)])  # 3430: past REACH
+    assert spans(*plan) == [(0, 3460.0, 0), (3400.0, 5000, 0)]
 
 
 def test_next_starts_are_the_minimum_overlap_and_pauses_up_to_ninety_seconds_back():

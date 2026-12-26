@@ -24,7 +24,7 @@ body:
     id: env
     attributes:
       label: 系统与显卡环境
-      placeholder: 例如：Windows 11 / RTX 4070（驱动 581.xx）/ finesub 0.9.0
+      placeholder: 例如：Windows 11 / RTX 4070（驱动 581.xx）/ finesub 0.10.0
     validations:
       required: true
 

@@ -26,9 +26,8 @@ def _parse_args() -> argparse.Namespace:
         help=(
             "Round fused intermediates the way eager AMP does. The right value "
             "is torch-version dependent, so re-measure it on any bump: on 2.9 "
-            "it was needed to keep a marginal VAD segment, on 2.11 it is the "
-            "only thing costing quality (2.85dB, plus a 10ms boundary shift). "
-            "Off by default for 2.11."
+            "it was needed to keep a marginal VAD segment, on 2.11 and 2.14.1 "
+            "it costs quality (2.85dB and 2.4dB SI-SDR), so it is off by default."
         ),
     )
     parser.add_argument(
@@ -40,7 +39,7 @@ def _parse_args() -> argparse.Namespace:
             "cuBLAS and fuse the epilogue into the winner. transformers "
             "(default): the two fp16 axes, whose validation error it does not "
             "move. all: also the band-wise modules -- measured 3.4dB worse "
-            "SI-SDR for 1.6% wall time, kept only to reproduce that. off: the "
+            "SI-SDR for 1.6%% wall time, kept only to reproduce that. off: the "
             "pre-2026-08-27 build."
         ),
     )

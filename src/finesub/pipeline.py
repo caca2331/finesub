@@ -209,7 +209,7 @@ def _add_joint_asr_arguments(parser: argparse.ArgumentParser) -> None:
             "the mix (the audio leaves this machine) -- mai2, scribe (ElevenLabs; both paid per hour), "
             "gemini / gemini-transcribe (GEMINI_FREE keys; GEMINI_PAID after them with [asr] gemini_transcribe_paid), moss / moss-pro (MOSS_PRO keys), qwen / qwen-asr (QWEN_ASR keys, "
             "Alibaba Cloud, paid per token) -- or moss-local (open MOSS on an "
-            "NVIDIA GPU of compute capability 8.0+, 1.7 GB download on first use), or moss-diarization-aligner "
+            "NVIDIA GPU of compute capability 8.0+ or an Apple Silicon Mac with 16 GB, 1.7 GB download on first use), or moss-diarization-aligner "
             "(the lines of --asr-rows, each line's speaker chosen by open MOSS on that GPU). A task keeps the "
             "backend its -aligned.json / -stable.json came from; see docs/manual/reference/asr-and-diarization.md."
         ),
@@ -718,9 +718,9 @@ def build_parser() -> argparse.ArgumentParser:
             "Go on past what the retries could not put right, keeping what there is and saying where, instead of "
             "stopping: a stretch moss-pro or qwen-asr wrote in the wrong language, a correction window that still "
             "fails validation or that the content filter blocks (its rows that pass are kept, the rest show the "
-            "recognised text), a preparation task that failed (default: off; config [run] accept_flawed). Give it "
-            "from the start, or when running a stopped task again. A failed network, a spent quota or a missing key "
-            "stops the task either way."
+            "recognised text), a preparation task that failed, web searches that failed (what is made without them "
+            "stays out of the knowledge base). Default: off; config [run] accept_flawed. Give it from the start, or "
+            "when running a stopped task again. Any other failed network, spent quota or missing key stops it anyway."
         ),
     )
     parser.add_argument(
@@ -1384,17 +1384,20 @@ def _refuse_a_heard_side_track_without_the_judge(source: str, shared: Mapping[st
 def _refuse_local_asr_that_cannot_run(
     source: str, output: Any, shared: Mapping[str, Any], asr_stage: str
 ) -> None:
-    """Stop a task whose local decode cannot run -- a Whisper `--model` the local backend cannot load
+    """Stop a task whose local steps cannot run -- vocal separation or recognition without a card or a CPU asked
+    for (`device.slow_steps_refusal`), a Whisper `--model` the local backend cannot load
     (`asr_backend.resolve_model_name`), or local MOSS (`moss-local`, `moss-diarization-aligner`) on a run that cannot
     (`moss_local.unusable_reason`: the card or transformers) -- when it
     is built -- before a download, a model fetch or a place in the asr queue. A startup row stops the run; a row
-    appended later is skipped. Only a task that will decode: at or past `aligned`, its `-aligned.json` not there
+    appended later is skipped. A recognition that will run on the CPU of a machine with a card is said here too.
+    Only a task that will decode (or, at `--stage vocal`, separate): at or past `aligned`, its `-aligned.json` not there
     (nor its `-stable.json`, unless it stops at aligned). A URL's products are not known before it downloads, so
     without an explicit output it counts as decoding with this run's `--asr`."""
 
     from .media.source import is_url
 
-    if PIPELINE_STAGE_ORDER[asr_stage] < PIPELINE_STAGE_ORDER["aligned"]:
+    decodes = PIPELINE_STAGE_ORDER[asr_stage] >= PIPELINE_STAGE_ORDER["aligned"]
+    if not decodes and not settings.SEPARATE.resolve(shared.get("separate")):
         return
     requested = shared.get("asr")
     if is_url(source) and not output:
@@ -1403,16 +1406,29 @@ def _refuse_local_asr_that_cannot_run(
         # resolved as `run_pipeline` resolves a local source, or a link to it would look for other products
         local = source if is_url(source) else Path(source).expanduser().resolve()
         paths = default_pipeline_paths(local, output_path=output)
-        if paths.aligned_json.exists() or (asr_stage != "aligned" and paths.stable_json.exists()):
+        if decodes and (paths.aligned_json.exists() or (asr_stage != "aligned" and paths.stable_json.exists())):
+            return
+        if not decodes and paths.resolve_vocal_audio().exists():
             return
         backend = joint_stage.task_backend(paths.stable_json, paths.aligned_json, requested)
-    if backend == joint_stage.LOCAL:
+    if not decodes or backend == joint_stage.LOCAL:  # stopping at the vocal, any backend's task separates
+        from .speech.runtime.device import resolve_asr_device, slow_steps_refusal
+
+        refusal = slow_steps_refusal(shared.get("gpu_tier"), shared.get("device"))
+        if refusal is not None:
+            raise ValueError(f"{source}: {refusal}")
+        if not decodes:
+            return
         from .speech.recognition import asr_backend
         try:
             asr_backend.resolve_model_name(shared.get("model_name") or asr_backend.DEFAULT_MODEL,
                                            asr_backend.resolve_backend(shared.get("device"), gpu_tier=shared.get("gpu_tier")))
         except ValueError as exc:
             raise ValueError(f"{source}: {exc}") from exc
+        from .speech.runtime.resources import get_resource_profile
+
+        # for its warning: the stage asks again
+        resolve_asr_device(shared.get("device") or "cuda", gpu_allowed=bool(get_resource_profile(shared.get("gpu_tier")).gpu))
     if backend not in joint_asr.LOCAL_MOSS_BACKENDS:
         return
     from .speech.joint import moss_local

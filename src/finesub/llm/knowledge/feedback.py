@@ -35,6 +35,10 @@ FEEDBACK_SCHEMA_VERSION = 3
 KNOWLEDGE_HINT_DIRECTIONS = ("new_entry", "replace_section", "append_lines")
 
 WINDOW_FEEDBACK_ARTIFACT_KIND = "correction_window_task_feedback"
+#: A window accepted without all its searches (`stages.correction.attempts._unsearched`); its ``scope``: whose they were.
+UNSEARCHED_ARTIFACT_KIND = "correction_window_unsearched"
+UNSEARCHED_WINDOW = "window"
+UNSEARCHED_PREPARATION = "preparation"
 RESEARCH_FEEDBACK_ARTIFACT_KIND = "research_task_feedback"
 
 # Research hints weigh double in entry-frequency scoring: the research round

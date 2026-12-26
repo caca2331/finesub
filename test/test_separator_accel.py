@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import tempfile
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -566,14 +570,16 @@ def test_aoti_install_failure_midway_restores_every_forward(tmp_path, monkeypatc
     }
     (package_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     for name in ("time", "frequency", "band_split"):
-        (package_dir / f"{name}.pt2").write_bytes(b"")
+        with zipfile.ZipFile(package_dir / f"{name}.pt2", "w") as archive:
+            archive.writestr(f"{name}/data/aotinductor/model/w.wrapper.pyd", name)
 
     monkeypatch.setattr(separator_aoti, "_device_arch", lambda: "sm00")
-    monkeypatch.setattr(separator_aoti, "_write_package_with_prefix", lambda data, dest: None)
     monkeypatch.setattr(separator_aoti, "_sweep_stale_extractions", lambda: None)
     monkeypatch.setattr(separator_aoti, "_populate_rotary_cache", lambda module, length: None)
     monkeypatch.setattr(separator_aoti, "_constant_map", lambda compiled, target: {})
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     loads = {"n": 0}
+    folders: list[Path] = []
 
     class Runner:
         def load_constants(self, *args, **kwargs):
@@ -584,6 +590,9 @@ def test_aoti_install_failure_midway_restores_every_forward(tmp_path, monkeypatc
 
     def fake_load(path):
         loads["n"] += 1
+        # A directory of our own: given a .pt2, torch 2.14 leaves its copy behind on Windows.
+        assert Path(path).is_dir() and list(Path(path).rglob("*.pyd"))
+        folders.append(Path(path))
         if loads["n"] == 3:
             raise RuntimeError("runner 3 would not load")
         return Runner()
@@ -598,7 +607,25 @@ def test_aoti_install_failure_midway_restores_every_forward(tmp_path, monkeypatc
     for module in (run.layers[0][0], run.layers[0][1], run.band_split):
         assert "forward" not in module.__dict__
         assert module.forward == originals[id(module)]
-    assert not hasattr(instance, "_separator_aoti_scratch")
+    assert not hasattr(run, "_separator_aoti_scratch")
+    assert not any(folder.exists() for folder in folders)
+
+    # And when all load: one folder per runner, kept for as long as the shared model is.
+    folders.clear()
+    loads["n"] = 10
+    assert separator_aoti.load_packages(instance, package_dir) == 3
+    assert len(set(folders)) == 3 and all(folder.is_dir() for folder in folders)
+    assert folders[0].parent.name.startswith(f"finesub_aoti_{os.getpid()}_")
+    run._separator_aoti_scratch.cleanup()
+
+
+def test_weights_inside_a_package_are_noticed(tmp_path) -> None:
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    for member, expected in (("time/data/weights/weight_0", True), ("time/data/aotinductor/model/w.pyd", False)):
+        with zipfile.ZipFile(tmp_path / "time.pt2", "w") as archive:
+            archive.writestr(member, "x")
+        assert separator_aoti._archive_contains_weights(tmp_path / "time.pt2") is expected
 
 
 def test_cl_exe_without_reachable_headers_is_not_a_toolchain(
@@ -633,6 +660,50 @@ def test_cl_exe_without_reachable_headers_is_not_a_toolchain(
     monkeypatch.setattr(separator_aoti.shutil, "which", lambda name: None)
     monkeypatch.setattr(separator_aoti, "_find_vcvars", lambda: Path("vcvars64.bat"))
     assert separator_aoti.cxx_toolchain_available() is True
+
+
+def test_the_build_forces_the_attribute_header_and_puts_the_environment_back(monkeypatch) -> None:
+    """torch 2.12+ writes a GCC attribute into every AOTI wrapper; cl.exe needs it defined away."""
+
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    monkeypatch.setenv("CL", "/W0")
+    monkeypatch.delenv("INCLUDE", raising=False)
+    with pytest.raises(RuntimeError, match="build died"):
+        with separator_aoti._gcc_attributes_ignored():
+            options, forced = os.environ["CL"].split(" /FI")
+            assert options == "/W0"
+            header = Path(os.environ["INCLUDE"]) / forced
+            assert "#define __attribute__(x)" in header.read_text(encoding="ascii")
+            raise RuntimeError("build died")
+    assert os.environ["CL"] == "/W0"
+    assert "INCLUDE" not in os.environ
+    assert not header.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="MSVC only")
+def test_msvc_compiles_what_inductor_writes(tmp_path) -> None:
+    from finesub.speech.preprocessing.separator import separator_aoti
+
+    if not separator_aoti.cxx_toolchain_available():
+        pytest.skip("no MSVC here")
+    source = tmp_path / "wrapper.cpp"
+    source.write_text(
+        "#include <array>\nstatic __attribute__((noinline)) void launch(int x){ (void)x; }\n"
+        "int main(){ launch(1); }\n",
+        encoding="ascii",
+    )
+    saved = dict(os.environ)
+    try:
+        compiler = separator_aoti._activate_msvc()
+        with separator_aoti._gcc_attributes_ignored():
+            done = subprocess.run(
+                [compiler, "/nologo", "/c", "/EHsc", str(source)], cwd=tmp_path, capture_output=True
+            )
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+    assert done.returncode == 0, done.stdout
 
 
 def _sdpa_flags() -> tuple[bool, ...]:
@@ -792,17 +863,37 @@ def test_unusable_package_warning_names_the_way_back(tmp_path, monkeypatch) -> N
     assert str(paths.root) in warnings[-1][1]["action"]
 
 
-def test_extraction_names_are_per_process_and_stale_ones_are_swept(
+def test_a_long_compiler_error_goes_to_a_file_not_to_the_user(tmp_path, monkeypatch) -> None:
+    paths = _paths(tmp_path)
+
+    def build(output_dir, **kwargs):
+        raise RuntimeError("C++ compile error\n\nCommand:\ncl wrapper.cpp\n" + "error C2065\n" * 200)
+
+    _fake_builder(monkeypatch, build=build)
+    messages: list[str] = []
+    monkeypatch.setattr(
+        accel,
+        "current_reporter",
+        lambda: SimpleNamespace(
+            warning=lambda code, message, **kw: messages.append(message),
+            progress=lambda *a, **kw: None,
+        ),
+    )
+
+    accel.apply_acceleration(object(), "aoti", paths)
+    log = paths.root / "aoti-error.log"
+    assert "C++ compile error" in messages[-1] and str(log) in messages[-1]
+    assert "C2065" not in messages[-1]
+    assert log.read_text(encoding="utf-8").count("error C2065") == 200
+
+
+def test_extractions_of_exited_processes_are_swept(
     tmp_path, monkeypatch
 ) -> None:
-    import os
 
     from finesub.speech.preprocessing.separator import separator_aoti
 
-    name = separator_aoti._extraction_name("time", "b0", "k3x9")
-    assert name == f"finesub_aoti_{os.getpid()}_k3x9_time_b0"
-
-    own = tmp_path / name
+    own = tmp_path / f"finesub_aoti_{os.getpid()}_ab12"
     live = tmp_path / "finesub_aoti_111_ab12_time_b0"
     dead = tmp_path / "finesub_aoti_222_ab12_time_b0"
     unrelated = tmp_path / "time_b0"
@@ -815,8 +906,6 @@ def test_extraction_names_are_per_process_and_stale_ones_are_swept(
 
 
 def test_process_alive_on_windows() -> None:
-    import os
-    import subprocess
     import sys
 
     if os.name != "nt":
@@ -827,4 +916,3 @@ def test_process_alive_on_windows() -> None:
     child = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"],
                            capture_output=True, text=True, check=True)
     assert not separator_aoti._process_alive(int(child.stdout))
-    assert separator_aoti._windows_temp_dir().is_dir()

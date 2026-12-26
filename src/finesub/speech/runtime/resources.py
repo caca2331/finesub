@@ -178,9 +178,9 @@ GPU_TIERS: tuple[TierSpec, ...] = (
         CPU_TIER,
         0.0,
         1,
-        "CPU only: no GPU work at all. Chosen automatically when the machine "
-        "has no CUDA device, and selectable by hand to leave the card to "
-        "something else",
+        "CPU only: no GPU work at all. Named by hand it runs vocal separation "
+        "and local recognition on the CPU, about 10 times slower; `auto` picks it on a "
+        "machine without a GPU, where those two then refuse to start",
         gpu=False,
     ),
     TierSpec(
@@ -188,7 +188,8 @@ GPU_TIERS: tuple[TierSpec, ...] = (
         3.0,
         1,
         "baseline GPU acceleration: needs 3GB free VRAM + 8GB RAM, 1 separator. "
-        "A machine whose GPU cannot be used at all lands here too and runs on CPU",
+        "A card PyTorch cannot use lands here too, and vocal separation and local "
+        "recognition refuse to start on it",
     ),
     TierSpec("standard", 6.5, 2, "mainstream card, needs 6.5GB free VRAM + 8GB RAM, 2 separators"),
     # Same separator count as `standard`, `high`'s VRAM figure. It exists
@@ -595,10 +596,10 @@ def warn_if_vram_is_short(
     downgrade = "" if profile.gpu_tier == smallest else f"改用 --gpu-tier {smallest}，"
     if device_type(device) == "xpu":
         # Intel runs CT2 on the CPU by design (no Intel GPU backend), so the
-        # CUDA sentence would name a failure this run cannot have. What an
-        # Intel OOM actually does is knock the torch stages back to the CPU.
+        # CUDA sentence would name a failure this run cannot have. An Intel OOM
+        # sends the referee back to the CPU and stops the separation.
         impact = (
-            "可能显存不足而中断；人声分离与裁判会退回 CPU 或变慢"
+            "可能显存不足而中断；裁判会退回 CPU"
             "（CTranslate2 没有 Intel GPU 后端，ASR 本来就在 CPU）"
         )
     else:
@@ -619,15 +620,19 @@ def resource_limit_violations(
     peak_ram_bytes: Optional[int],
     profile: ResourceProfile,
 ) -> list[str]:
+    from .device import is_apple_silicon
+
     violations: list[str] = []
+    # A Mac's memory is one: the process's figure holds what it put on the GPU too, so both halves are its budget.
+    ram_limit = profile.ram_limit_bytes + (profile.gpu_limit_bytes if is_apple_silicon() else 0)
     if peak_gpu_bytes is not None and peak_gpu_bytes > profile.gpu_limit_bytes:
         violations.append(
             f"peak_gmem exceeds the {profile.gpu_tier} tier limit "
             f"({_gib(peak_gpu_bytes)} > {_gib(profile.gpu_limit_bytes)})"
         )
-    if peak_ram_bytes is not None and peak_ram_bytes > profile.ram_limit_bytes:
+    if peak_ram_bytes is not None and peak_ram_bytes > ram_limit:
         violations.append(
             f"peak_mem exceeds the {profile.gpu_tier} tier limit "
-            f"({_gib(peak_ram_bytes)} > {_gib(profile.ram_limit_bytes)})"
+            f"({_gib(peak_ram_bytes)} > {_gib(ram_limit)})"
         )
     return violations

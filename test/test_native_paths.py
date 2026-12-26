@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib.util
 import locale
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -42,7 +43,9 @@ def test_torchscript_loads_from_a_non_ascii_directory(tmp_path: Path) -> None:
     archive = tmp_path / "模型目录" / "doubler.pt"
     _save_tiny_module(archive)
 
-    module = native_paths.load_torchscript(archive, map_location="cpu")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # torch 2.14 announces the end of TorchScript on every load
+        module = native_paths.load_torchscript(archive, map_location="cpu")
 
     assert module(torch.tensor([1.5])).item() == 3.0
 

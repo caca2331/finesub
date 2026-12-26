@@ -168,6 +168,18 @@ def test_parse_delivery_wins_and_requests_need_an_open_channel() -> None:
         parse_prepare_reply("<reasoning>x</reasoning>", allow_requests=True, expect_queries=False, expect_entries=False)
 
 
+@pytest.mark.parametrize("request_first", [True, False])
+def test_a_reply_holding_the_request_too_is_read_from_its_delivery(request_first) -> None:
+    request = REQUEST.replace("<keep_entries></keep_entries>", "<keep_entries>\n别的词条\n</keep_entries>")
+    both = parse_prepare_reply(
+        "\n".join((request, DELIVERY_WITH_FEEDBACK) if request_first else (DELIVERY_WITH_FEEDBACK, request)),
+        allow_requests=True, expect_queries=True, expect_entries=True, collect_task_feedback=True,
+    )
+
+    assert both.delivered and both.keep_entries_raw == ("主播A",)
+    assert "本名要更新" in both.task_update_feedback
+
+
 def test_session_contracts_cover_both_reply_shapes() -> None:
     assert not SESSION_CONTRACTS["prepare_task_delivery"].validate(DELIVERY)
     assert not SESSION_CONTRACTS["prepare_task_request"].validate(REQUEST)

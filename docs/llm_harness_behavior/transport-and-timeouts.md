@@ -19,7 +19,7 @@
 
 ### 可选 vs 必需分支、恢复与候选链交互
 
-- **可选环节（`HostBreaker.gate_optional`：`countTokens`、Exa / Tavily / Gemma4）**：判定后除探测外一律 `SKIP`，直接走替代品（启发式计数、下一检索源并记 `SearchFallbackEvent(reason="host_unreachable")`）。探测间隔从 `PROBE_INTERVAL_SECONDS` 指数翻倍封顶 `PROBE_INTERVAL_MAX_SECONDS`；同一 `(host, route)` 同时最多 1 个探测（由 `HostBreaker.probing` 在该次调用结束时释放，无论成功失败，其他请求成败不释放名额），探测本身不重试。
+- **可选环节（`HostBreaker.gate_optional`：`countTokens`、检索各家）**：判定后除探测外一律 `SKIP`，直接走替代品（启发式计数、下一检索源并记 `SearchFallbackEvent(reason="host_unreachable")`）。探测间隔从 `PROBE_INTERVAL_SECONDS` 指数翻倍封顶 `PROBE_INTERVAL_MAX_SECONDS`；同一 `(host, route)` 同时最多 1 个探测（由 `HostBreaker.probing` 在该次调用结束时释放，无论成功失败，其他请求成败不释放名额），探测本身不重试。
 - **必需环节（`HostBreaker.gate_required`：生成调用、媒体上传）**：无替代品，判定后返回 `ONCE`——每次调用仍试一次、不重试；正在退避中的调用在下次重试前见已判定即停。连接失败告终抛 `HostUnreachableError`（`route_failure_kind="unavailable"`），驱动候选链切往下一个 provider；若该次拿到了响应（429/5xx/400）则照常分类、记配额与换 key。
 - **并发恢复**：任何请求拿到响应即调用 `note_reached` 清零判定（无需重启）。发出时刻早于 `last_reached` 的迟到旧失败被丢弃，防止并发旧失败覆盖新成功。
 - **生成调用分类 `NO_RESPONSE_CONNECT`**：连接失败记 `NO_RESPONSE_CONNECT`，**不计入连续超时**、不触发连续超时中止、不置 sticky 耗尽、**不启动 combo 冷却**（冷却写 `.state` 跨进程生效，绝不能拿它记「连不上」）；combo 在 `PROBE` 阶段遇连接失败时经 `src/finesub/llm/rate_limit.py::ModelRateLimiter.release_combo_probe` 释放探测名额而不记耗尽。对冲请求中任一条拿到响应头即算连上。
@@ -27,18 +27,18 @@
 
 ### Connect 时限与 `TunnelWatch` 代理 CONNECT 监测
 
-- **分层 connect 时限**：`countTokens` 用 `src/finesub/llm/token_budget.py::COUNT_TOKENS_TIMEOUT`，Exa / Tavily 用检索自身短时限，其余（生成调用、Gemma4、上传、云端 ASR）共用 `src/finesub/api_http.py::CONNECT_TIMEOUT_SECONDS`（下载侧同值见 [`../download-routes.md#1-路线解析`](../download-routes.md#1-路线解析)）。connect 时限只管服务端开口前的 TCP / 代理 CONNECT / TLS，绝不截断服务端响应或长思考。
+- **分层 connect 时限**：`countTokens` 用 `src/finesub/llm/token_budget.py::COUNT_TOKENS_TIMEOUT`，检索各家用检索自身短时限，其余（生成调用、上传、云端 ASR）共用 `src/finesub/api_http.py::CONNECT_TIMEOUT_SECONDS`（下载侧同值见 [`../download-routes.md#1-路线解析`](../download-routes.md#1-路线解析)）。connect 时限只管服务端开口前的 TCP / 代理 CONNECT / TLS，绝不截断服务端响应或长思考。
 - **`TunnelWatch`（`src/finesub_bootstrap/http_client.py::TunnelWatch`）**：经 HTTP(S) 代理访问 HTTPS 时，httpcore 默认用**读超时**等代理的 `CONNECT` 回话——卡死的代理会拖满硬截止且归为 `ReadTimeout`（不计连接失败）。`api_http_client` 与下载侧 `create_client` 通过 `watch_tunnel` 钩子给每个 HTTPS 请求挂 `TunnelWatch`：仅在等待 `CONNECT` 回话期间将读超时临时改为 connect 时限，隧道建好后恢复，超时由 `in_tunnel_setup` 判为连接失败并在告警中写明「代理没有回应 CONNECT」。它识别 `CONNECT` 请求本身而非事件先后（兼容 `https://` 代理自身前置 TLS）。⚠ **维护约束**：实现依赖 httpcore `trace` 事件名，升级 httpcore 若改名会静默退回旧行为，由 `test_llm_api_reachability.py` 的真 socket 用例守卫。
 
 ---
 
 ## 流式调用与两段超时
 
-`src/finesub/llm/llm_runtime.py::api_timeouts` 仅管 REST 生成调用（Gemini / OpenAI 兼容 / Anthropic / 检索 Gemma4）；本地 agent 使用 `LOCAL_AGENT_TIMEOUT_SECONDS`，上传 / `countTokens` / Exa / Tavily 各有独立时限。
+`src/finesub/llm/llm_runtime.py::api_timeouts` 仅管 REST 生成调用（Gemini / OpenAI 兼容 / Anthropic）；本地 agent 使用 `LOCAL_AGENT_TIMEOUT_SECONDS`，上传 / `countTokens` / 检索各家（Gemma4 也在内，非流式）各有独立时限。
 
 ### 两段超时公式与口径不变量
 
-- **公式**：所有 REST 生成调用走 SSE 流式。硬超时 = `API_TIMEOUT_OVERHEAD_SECONDS + maxOutputTokens / API_TIMEOUT_FLOOR_TOKENS_PER_SECOND`（未传上限按 `API_TIMEOUT_DEFAULT_OUTPUT_TOKENS` 算），软超时 = `hard * API_SOFT_TIMEOUT_FRACTION`；三项可在 `config.toml [llm]` 覆盖：`api_timeout_overhead_seconds`、`api_timeout_floor_tokens_per_second`、`api_soft_timeout_fraction`（声明见 `src/finesub/settings.py`）。检索 Gemma4 硬超时固定 `src/finesub/llm/web_search.py::DEFAULT_GEMMA4_TIMEOUT_SECONDS`，软超时同比例。
+- **公式**：所有 REST 生成调用走 SSE 流式。硬超时 = `API_TIMEOUT_OVERHEAD_SECONDS + maxOutputTokens / API_TIMEOUT_FLOOR_TOKENS_PER_SECOND`（未传上限按 `API_TIMEOUT_DEFAULT_OUTPUT_TOKENS` 算），软超时 = `hard * API_SOFT_TIMEOUT_FRACTION`；三项可在 `config.toml [llm]` 覆盖：`api_timeout_overhead_seconds`、`api_timeout_floor_tokens_per_second`、`api_soft_timeout_fraction`（声明见 `src/finesub/settings.py`）。
 - **为什么随输出上限变、不用固定超时**：流式只看得出答案在来，看不出还要多久；思考中的模型出正文前可能一个字节都不发。所以按「最低可接受速度写满本次允许的输出量」定时限。一次尝试最长约软超时 + 硬超时，一窗最坏约三到四个硬超时。取舍理由见 [`../ledgers/llm_design_notes.md`「API 调用改流式的决策记录」](../ledgers/llm_design_notes.md#api-调用改流式的决策记录2026-10-2223)。
 - **口径红线**：`maxOutputTokens` 必须是**实际发出的上限**（已按剩余上下文钳位、含思考 token），**绝不能用规划输出估计 `output_reserve`**——回答允许超出规划估计，按估计定时限会腰斩正常长回答。
 

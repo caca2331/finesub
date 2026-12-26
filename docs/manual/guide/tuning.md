@@ -48,6 +48,6 @@ min_display_seconds = 0.6
 ## 大概要跑多久
 
 以 23.5 分钟日语视频为例，在 RTX 5070 Ti 上跑到 `raw-srt` 约需 **1 分 40 秒**（约 14 倍实时，其中人声分离约占四成、识别约占六成）。
-全程无显卡回退 CPU 大约慢 10 倍；LLM 阶段耗时主要取决于免费额度限速与窗口数，跑完后可在 `-metadata.json` 与 `.llm-artifacts/task-report.md` 里查看每步实际耗时。
+没有显卡、加 `--device cpu` 全程用 CPU 跑大约慢 10 倍；LLM 阶段耗时主要取决于免费额度限速与窗口数，跑完后可在 `-metadata.json` 与 `.llm-artifacts/task-report.md` 里查看每步实际耗时。
 
 > 需要查完整的识别侧/LLM 侧选项表、默认值、`[chunking]` 分块上限与重试拆窗规则？见 [命令行选项与配置全表](../reference/cli-options.md)（运行环境 `[runtime]` 开关见 [运行环境核对、重建与新版本提醒](../reference/agent-and-runtime.md#运行环境核对重建与新版本提醒)）。

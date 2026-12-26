@@ -97,6 +97,8 @@ def _tf32_disabled():
 
 def resolve_silero_device(device: str) -> str:
     resolved = resolve_device(device or "cpu", context="the silero assist")
+    if resolved == "mps":  # about a second per hour of audio on the CPU, and its thresholds were set there and on CUDA
+        resolved = "cpu"
     note_accelerated_stage("the silero assist", resolved)
     return resolved
 

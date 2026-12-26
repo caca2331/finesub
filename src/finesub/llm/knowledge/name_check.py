@@ -455,7 +455,7 @@ def name_check_route(client, *, search: Any = None) -> tuple[CheckRoute | None, 
         search = WebSearchClient(execution_settings=getattr(client, "execution_settings", None),
                                  max_results=LOCAL_RESULTS_PER_QUERY)
     if not search.has_provider():
-        return None, "没有能自己联网的模型，也没有配好 key 的搜索服务（Exa、Tavily 或 Gemini 免费 key）"
+        return None, "没有能自己联网的模型，也没有可用的搜索服务（config.toml 的 [providers] 把它们都关了）"
     return CheckRoute("local", search), ""
 
 

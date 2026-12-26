@@ -544,8 +544,8 @@ wheels = [{ url = "https://pypi.tuna.tsinghua.edu.cn/packages/65/71/0670843133a4
 
 [[packages]]
 name = "torch"
-version = "2.11.0+cu130"
-wheels = [{ url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torch-2.11.0%2Bcu130-cp312-cp312-win_amd64.whl", upload-time = 2026-04-27T20:03:28Z, hashes = { sha256 = "ef8beae16d781c3244ef28dc7bee6d8871c26bbde65d5bf66e902cb61972c4ab" } }]
+version = "2.14.1+cu130"
+wheels = [{ url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torch-2.14.1%2Bcu130-cp312-cp312-win_amd64.whl", upload-time = 2026-09-30T20:25:17Z, hashes = { sha256 = "0a09031e93632d14ef49553acd6211ece3ae9cdc0969a369b8c24e3cc4d15be9" } }]
 
 [[packages]]
 name = "torchaudio"
@@ -554,8 +554,8 @@ wheels = [{ url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torchaudio-2.
 
 [[packages]]
 name = "torchvision"
-version = "0.26.0+cu130"
-wheels = [{ url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torchvision-0.26.0%2Bcu130-cp312-cp312-win_amd64.whl", upload-time = 2026-04-09T23:21:53Z, hashes = { sha256 = "a3578f7c8e8a2724306c68c56873a1675fa7ce45471e18235c720a2ed242fe44" } }]
+version = "0.29.1+cu130"
+wheels = [{ url = "https://mirror.sjtu.edu.cn/pytorch-wheels/cu130/torchvision-0.29.1%2Bcu130-cp312-cp312-win_amd64.whl", upload-time = 2026-09-30T15:46:27Z, hashes = { sha256 = "14d3195e5e657fef46d08de0d3470da03a983fa383d8aa279e36e47e95d991c6" } }]
 
 [[packages]]
 name = "tqdm"
@@ -571,9 +571,9 @@ wheels = [{ url = "https://pypi.tuna.tsinghua.edu.cn/packages/6f/67/8d85ca232323
 
 [[packages]]
 name = "triton-windows"
-version = "3.6.0.post26"
+version = "3.8.0.post29"
 marker = "sys_platform == 'win32'"
-wheels = [{ url = "https://pypi.tuna.tsinghua.edu.cn/packages/62/1e/8d9814e67ba3f20094cf3c69e7815a491f20beb86469a647550ba86728b0/triton_windows-3.6.0.post26-cp312-cp312-win_amd64.whl", upload-time = 2026-03-10T02:51:40Z, size = 47402104, hashes = { sha256 = "189d8c57911aa9d2ff983a715e5c967b325f576307db60924cab22b501a36515" } }]
+wheels = [{ url = "https://pypi.tuna.tsinghua.edu.cn/packages/ec/bc/b027bba13beb00cd4993a33b7fa89a84ef3a42ecd05d8a0e346526a7dc80/triton_windows-3.8.0.post29-cp312-cp312-win_amd64.whl", upload-time = 2026-09-28T21:58:35Z, size = 52810080, hashes = { sha256 = "937ba2ee53b6e664709898537de3eb9eab427a498c04da58f2bd42e1af93e298" } }]
 
 [[packages]]
 name = "typer"

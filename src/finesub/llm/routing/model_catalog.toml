@@ -296,6 +296,19 @@ rpd = 20
 is_free = true
 capability = "low"
 
+# Only the local search chain calls this one (`web_search.GEMMA4_MODEL`): the entry is for its rate limits.
+[models.gemini-free-gemma-4-26b]
+provider_tier = "GEMINI_FREE"
+display_name = "Gemma 4 26B A4B"
+api_model_id = "gemini/gemma-4-26b-a4b-it"
+max_input_tokens = 16000
+max_output_tokens = 32768
+rpm = 15
+tpm = -1
+rpd = 1500
+is_free = true
+capability = "very-low"
+
 [models.gemini-free-gemma-4-31b]
 provider_tier = "GEMINI_FREE"
 display_name = "Gemma 4 31B"

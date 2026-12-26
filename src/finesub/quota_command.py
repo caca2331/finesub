@@ -5,7 +5,7 @@
 
 Lists the keys frozen in `key_freeze` -- ElevenLabs keys until their credits refresh, Gemini keys spent for the
 Pacific day on one model (`<provider tier>/<model>/<key>`), agent subscriptions (`agent/<pool>`, 2 h), search keys
-(`search/<provider>/<key>`, 24 h) -- and today's account of the Gemini and MOSS Pro keys (`speech/joint/quota.py`:
+(`search/<provider>/<key>`, 1 h; `keyless` is the allowance without a key, 1 min to 24 h) -- and today's account of the Gemini and MOSS Pro keys (`speech/joint/quota.py`:
 which are spent, and the audio each has taken). `thaw` clears a freeze or a spent flag; a name is a row as listed or
 a prefix of rows (`elevenlabs`, `GEMINI_FREE`, `agent`, `search/exa`, `moss-pro/<model>`). The hours MOSS Pro's
 account has counted stay: it still holds a key to its free hours until Beijing midnight. A key that really is

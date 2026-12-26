@@ -18,8 +18,8 @@ Only GPU placements are announced. CPU paths off Windows are also unverified,
 but "which stage ran on an accelerator nobody checked" is the question the
 notice answers; the CPU label lives in the documentation.
 
-Torch placements use `device.is_gpu_device`; MLX has an explicit Apple notice
-path without introducing a torch device family. After Intel, an
+Placements are read with `device.is_gpu_device`; ``"mlx"``, what the MLX ASR
+backend and local MOSS record as their device, is announced too. After Intel, an
 ``xpu`` placement is just as much an accelerator placement -- and on that
 hardware it is the unverified one that most needs saying -- while a ``cpu`` one
 still needs no notice.
@@ -77,9 +77,11 @@ def support_level(vendor: str, family: Optional[str] = None) -> str:
     return EXPERIMENTAL
 
 
-def note_accelerated_stage(stage: str, device: Optional[str]) -> Optional[str]:
+def note_accelerated_stage(stage: str, device: Optional[str], *,
+                           way_out: str = "加 --device cpu 退回 CPU") -> Optional[str]:
     """Announce, once per stage per run, a GPU placement below official support.
 
+    ``way_out`` is what to do when it misbehaves (not every stage runs on the CPU).
     Returns ``device`` unchanged, so a placement can be announced where it is
     assigned.
     """
@@ -92,7 +94,7 @@ def note_accelerated_stage(stage: str, device: Optional[str]) -> Optional[str]:
     if device == "mlx":
         from .device import Accelerator
         gpu = Accelerator("apple", "Apple Silicon (MLX)")
-    if device != "mlx" and not gpu.gpu_family:
+    if not gpu.vendor:
         return device
     family = platform_family()
     level = support_level(gpu.vendor, family)
@@ -111,7 +113,7 @@ def note_accelerated_stage(stage: str, device: Optional[str]) -> Optional[str]:
         f"{stage} runs on {gpu.name or gpu.vendor} ({gpu.vendor} on {family}), a "
         f"combination that is {label} for this pipeline",
         impact="结果可能与已验收的平台不同，也可能失败",
-        action=f"若有异常，加 --device cpu 退回 CPU；欢迎反馈：{FEEDBACK_URL}",
+        action=f"若有异常，{way_out}；欢迎反馈：{FEEDBACK_URL}",
     )
     if reporter_delivers(reporter):
         announced.add(stage)

@@ -168,6 +168,10 @@ class WindowContextNote:
         }
 
 
+#: `ContextPack.unsearched_source_ids` on disk.
+UNSEARCHED_KEY = "unsearched_source_ids"
+
+
 @dataclass(frozen=True)
 class ContextPack:
     """Research output injected into correction windows.
@@ -197,6 +201,9 @@ class ContextPack:
     #: a later chunk's objections to the names the earlier ones settled (`general_context.merge_name_tables`):
     #: kept for the user's report, read by no window
     name_disputes: tuple[Mapping[str, Any], ...] = ()
+    #: the lines whose preparation went on without all its searches (`--accept-flawed`, `web_search.settle_searches`):
+    #: read by no prompt; what is made of them stays out of the knowledge base
+    unsearched_source_ids: tuple[str, ...] = ()
     #: chunk selections by own chunks (and the whole view), computed once per pack
     _selections: dict = field(default_factory=dict, init=False, compare=False, repr=False)
 
@@ -226,6 +233,16 @@ class ContextPack:
         if not self.general_chunks:
             return self._single_text()
         return render_chunked_general(self.general_context, self._whole().shown, (), self.user_requests)
+
+    def searched(self) -> "ContextPack":
+        """Without the blocks of the chunks prepared without all their searches (``unsearched_source_ids``), for the
+        knowledge update. Their names stay in the whole-file table, which does not say whose they are."""
+        unsearched = set(self.unsearched_source_ids)
+        out = {chunk.chunk_id for chunk in self.general_chunks if chunk.first_source_id in unsearched}
+        if not out:
+            return self
+        return replace(self, general_chunks=tuple(c for c in self.general_chunks if c.chunk_id not in out),
+                       general_context={key: value for key, value in self.general_context.items() if key not in out})
 
     def general_blocks(self, source_ids: Sequence[str] | None = None) -> list[Mapping[str, Any]]:
         """The general context as blocks: the whole-file name table (when the chunks have one), then every
@@ -467,6 +484,7 @@ class ContextPack:
                if self.general_chunks else {}),
             **({USER_REQUESTS_KEY: list(self.user_requests)} if self.user_requests else {}),
             **({NAME_DISPUTES_KEY: [dict(item) for item in self.name_disputes]} if self.name_disputes else {}),
+            **({UNSEARCHED_KEY: list(self.unsearched_source_ids)} if self.unsearched_source_ids else {}),
             "window_contexts": [
                 *[note.to_dict() for note in self.window_contexts],
                 *[
@@ -540,6 +558,7 @@ class ContextPack:
             unbound_window_contexts=unbound,
             general_chunks=general_chunks,
             user_requests=user_requests,
+            unsearched_source_ids=tuple(str(source_id) for source_id in data.get(UNSEARCHED_KEY) or ()),
             name_disputes=tuple(disputes),
         )
 
